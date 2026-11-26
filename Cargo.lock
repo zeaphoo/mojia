@@ -1286,10 +1286,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "tokio",
  "tracing",
  "tracing-subscriber",
  "yunshu-core",
  "yunshu-engine",
+ "zbus",
+ "zvariant",
 ]
 
 [[package]]

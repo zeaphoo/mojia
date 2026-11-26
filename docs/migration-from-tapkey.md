@@ -136,9 +136,14 @@ ibus engine yunshu
 
 ## 后续
 
-1. 用真实 rime-ice 词典做性能/内存基准（prism mmap、启动时间）。
-2. 用户词典（`~/.local/share/yunshu/userdb`）+ 与 core 的 `user_dictionary` 对接。
-3. 补 `org.freedesktop.IBus.Service`（拆成独立的 wrapper 类型，规避 zbus
-   每类型单 interface 限制）。
-4. 配置：`~/.config/yunshu/config.yaml`（候选数、简繁、模糊音），加 `yunshu-cli config`。
-5. Windows TSF / macOS IMKit 适配器；届时把 `ibus/wire.rs` 之外的东西保持零平台依赖。
+1. `org.freedesktop.IBus.Service` 已补：用 `ServiceIface` 包装类型与
+   Engine/Factory 注册在同一路径，`Destroy` 时在独立 task 里 unexport，
+   规避 zbus "每类型单 interface" 限制与自删除死锁。已实测上下文关闭后
+   engine 对象消失（全局引擎对象例外，属正常）。
+2. `yunshu-cli selftest`：以普通应用身份走 ibus-daemon 验证端到端输入
+   （信号用 `gdbus monitor` 观察，因为 ibus 转发的信号 sender 字段是
+   well-known name，zbus 的严格解析会拒绝）。
+3. 用真实 rime-ice 词典做性能/内存基准（table 扁平化/mmap、启动时间）。
+4. 用户词典（`~/.local/share/yunshu/userdb`）+ 与 core 的 `user_dictionary` 对接。
+5. 配置：`~/.config/yunshu/config.yaml`（候选数、简繁、模糊音），加 `yunshu-cli config`。
+6. Windows TSF / macOS IMKit 适配器；届时应保持 `ibus/wire.rs` 之外零平台依赖。

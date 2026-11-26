@@ -51,6 +51,9 @@ cargo run -p yunshu-engine -- --register
 
 # 3. 切换引擎
 ibus engine yunshu
+
+# 4. 端到端自检（模拟普通应用经由 ibus-daemon 输入 nihao）
+yunshu-cli selftest
 ```
 
 `yunshu-engine --print-bus-address` 会打印它找到的 IBus 私有总线地址
@@ -59,16 +62,32 @@ ibus engine yunshu
 ## 安装（系统级）
 
 ```bash
-cargo build --release
+./scripts/install.sh                        # 使用内置 mini 词库
+./scripts/install.sh path/to/rime_ice.dict.yaml
+```
 
+脚本会：装二进制到 `/usr/local/bin`、写 `/usr/share/ibus/component/yunshu.xml`、
+以当前用户身份部署词典、重启 ibus。之后在
+GNOME 设置 → 键盘 → 输入源 → 添加「中文 (云书拼音)」。
+
+等价的手工步骤：
+
+```bash
+cargo build --release
 sudo install -Dm755 target/release/yunshu-engine /usr/local/bin/yunshu-engine
 sudo install -Dm755 target/release/yunshu-cli    /usr/local/bin/yunshu-cli
 sudo install -Dm644 data/yunshu.xml              /usr/share/ibus/component/yunshu.xml
-
-yunshu-cli deploy --mini        # 或 --dict <rime-ice.dict.yaml>
+yunshu-cli deploy --mini
 ibus restart
-# GNOME 设置 → 键盘 → 输入源 → 添加「中文 (云书拼音)」
 ```
+
+> `ibus-daemon` 启动组件时**不查 PATH**，所以 component XML 里的 `<exec>`
+> 必须是绝对路径；换 `PREFIX` 时请同步改 `data/yunshu.xml` 或让脚本替你做。
+>
+> Ubuntu 上的 ibus 只扫描 `/usr/share/ibus/component`（不扫描
+> `~/.local/share/ibus/component`），所以系统注册需要 root。
+> `yunshu-engine --register` 是无 root 的开发用替代，**只在本次
+> ibus-daemon 生命周期内有效**。
 
 ## 数据目录
 
@@ -94,10 +113,11 @@ ibus restart
 
 ## 已知限制
 
-- 未实现 `org.freedesktop.IBus.Service` 接口（zbus 不允许多个
-  `#[interface]` 挂在同一类型上）；ibus-daemon 关闭时的 `Destroy` 调用会失败，
-  不影响输入。
 - 候选窗口样式完全由系统面板决定（GNOME Shell / ibus-ui-gtk3），不可定制。
+- `PageUp/PageDown` 目前是 no-op；候选一次性放进一页。
+- 全局引擎对应的那个 engine 对象会随 daemon 存活（正常现象），
+  其他输入上下文的 engine 对象在上下文销毁时通过
+  `org.freedesktop.IBus.Service.Destroy` 回收。
 - 用户词典、简繁转换、emoji、云同步尚未接入。
 - `yunshu-core` 仍有大量移植期的 dead code 警告。
 

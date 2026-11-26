@@ -2,10 +2,24 @@
 
 pub mod engine;
 pub mod factory;
+pub mod service;
 pub mod wire;
 
 pub use engine::YunshuEngine;
 pub use factory::YunshuFactory;
+pub use service::ServiceIface;
+
+/// Interfaces exported by one engine object.
+pub const ENGINE_INTERFACES: &[&str] = &[
+    "org.freedesktop.IBus.Engine",
+    "org.freedesktop.IBus.Service",
+];
+
+/// Interfaces exported by the component factory.
+pub const FACTORY_INTERFACES: &[&str] = &[
+    "org.freedesktop.IBus.Factory",
+    "org.freedesktop.IBus.Service",
+];
 
 use anyhow::{Context, Result};
 use zbus::Connection;

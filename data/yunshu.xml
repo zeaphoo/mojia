@@ -13,7 +13,7 @@
 <component>
     <name>im.yunshu.Yunshu</name>
     <description>Yunshu Input Method</description>
-    <exec>yunshu-engine --ibus</exec>
+    <exec>/usr/local/bin/yunshu-engine --ibus</exec>
     <version>0.1.0</version>
     <author>yunshu developers</author>
     <license>MIT OR Apache-2.0</license>

@@ -23,11 +23,12 @@ pub enum UiEvent {
     Hide,
 }
 
-/// The per-context engine object.
-pub struct YunshuEngine {
-    /// Kept so the object can remove itself from the object server later.
-    #[allow(dead_code)]
-    object_path: String,
+/// Mutable state of one engine object.
+///
+/// Kept separately from `YunshuEngine` so that other interfaces (notably
+/// `org.freedesktop.IBus.Service`) can live at the same object path without
+/// zbus' one-`#[interface]`-per-type restriction.
+pub struct EngineState {
     engine: Mutex<PinyinEngine>,
     menu_cursor: Mutex<u32>,
     /// Cursor rectangle reported by the client, kept for future use.
@@ -35,15 +36,29 @@ pub struct YunshuEngine {
     cursor_rect: Mutex<(i32, i32, i32, i32)>,
 }
 
+/// The per-context engine object.
+pub struct YunshuEngine {
+    state: Arc<EngineState>,
+}
+
+impl std::ops::Deref for YunshuEngine {
+    type Target = EngineState;
+
+    fn deref(&self) -> &Self::Target {
+        &self.state
+    }
+}
+
 impl YunshuEngine {
-    pub fn new(dictionary: Option<Arc<Dictionary>>, object_path: String) -> Self {
+    pub fn new(dictionary: Option<Arc<Dictionary>>) -> Self {
         let schema = yunshu_core::Schema::default_pinyin();
         let engine = PinyinEngine::with_schema_shared(dictionary, schema);
         Self {
-            object_path,
-            engine: Mutex::new(engine),
-            menu_cursor: Mutex::new(0),
-            cursor_rect: Mutex::new((0, 0, 0, 0)),
+            state: Arc::new(EngineState {
+                engine: Mutex::new(engine),
+                menu_cursor: Mutex::new(0),
+                cursor_rect: Mutex::new((0, 0, 0, 0)),
+            }),
         }
     }
 

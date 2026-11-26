@@ -9,6 +9,8 @@ use zbus::zvariant::ObjectPath;
 use zbus::{fdo, Connection};
 
 use super::engine::YunshuEngine;
+use super::service::ServiceIface;
+use super::ENGINE_INTERFACES;
 
 const ENGINE_PATH_PREFIX: &str = "/org/freedesktop/IBus/Engine";
 
@@ -37,12 +39,23 @@ impl YunshuFactory {
         let object_path = ObjectPath::try_from(path.clone())
             .map_err(|e| fdo::Error::Failed(format!("bad object path: {e}")))?;
 
-        let engine = YunshuEngine::new(self.dictionary.clone(), path);
+        let engine = YunshuEngine::new(self.dictionary.clone());
         connection
             .object_server()
             .at(object_path.clone(), engine)
             .await
             .map_err(|e| fdo::Error::Failed(format!("failed to export engine: {e}")))?;
+
+        // The engine object also carries org.freedesktop.IBus.Service, which
+        // ibus-daemon calls when the input context is gone.
+        connection
+            .object_server()
+            .at(
+                object_path.clone(),
+                ServiceIface::new(object_path.as_str().to_owned(), ENGINE_INTERFACES),
+            )
+            .await
+            .map_err(|e| fdo::Error::Failed(format!("failed to export service: {e}")))?;
 
         tracing::info!(%object_path, "engine exported");
         Ok(object_path)

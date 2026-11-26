@@ -9,6 +9,8 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use yunshu_core::{compile_dict, save_compiled_dict};
 use yunshu_core::Dictionary;
+
+mod selftest;
 use yunshu_engine::dict::{data_dir, prism_path, table_path};
 
 /// Minimal dictionary shipped for smoke tests / first run.
@@ -42,6 +44,8 @@ enum Command {
     Info,
     /// Print the data directory.
     Path,
+    /// Talk to ibus-daemon like an application and verify end-to-end input.
+    Selftest,
 }
 
 fn main() -> Result<()> {
@@ -55,6 +59,7 @@ fn main() -> Result<()> {
             println!("{}", dir.display());
             Ok(())
         }
+        Command::Selftest => selftest::run(),
     }
 }
 

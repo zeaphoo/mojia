@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Parser;
-use yunshu_engine::ibus::YunshuFactory;
+use yunshu_engine::ibus::{ServiceIface, YunshuFactory, FACTORY_INTERFACES};
 use yunshu_engine::{bus, dict, BUS_NAME, FACTORY_PATH, VERSION};
 
 #[derive(Parser, Debug)]
@@ -63,6 +63,10 @@ async fn main() -> Result<()> {
     let connection = zbus::connection::Builder::address(address.as_str())?
         .name(BUS_NAME)?
         .serve_at(FACTORY_PATH, factory)?
+        .serve_at(
+            FACTORY_PATH,
+            ServiceIface::new(FACTORY_PATH, FACTORY_INTERFACES),
+        )?
         .build()
         .await?;
 
