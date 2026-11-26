@@ -1,0 +1,25 @@
+[package]
+name = "yunshu-engine"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Yunshu IBus engine (D-Bus component)"
+
+[lib]
+name = "yunshu_engine"
+path = "src/lib.rs"
+
+[[bin]]
+name = "yunshu-engine"
+path = "src/main.rs"
+
+[dependencies]
+yunshu-core = { path = "../yunshu-core" }
+anyhow = { workspace = true }
+clap = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+zbus = { workspace = true }
+zvariant = { workspace = true }
+tokio = { workspace = true }

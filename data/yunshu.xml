@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  IBus component definition for Yunshu.
+
+  Development install:
+    mkdir -p ~/.local/share/ibus/component
+    cp data/yunshu.xml ~/.local/share/ibus/component/
+    ibus restart
+
+  System install:
+    /usr/share/ibus/component/yunshu.xml
+-->
+<component>
+    <name>im.yunshu.Yunshu</name>
+    <description>Yunshu Input Method</description>
+    <exec>yunshu-engine --ibus</exec>
+    <version>0.1.0</version>
+    <author>yunshu developers</author>
+    <license>MIT OR Apache-2.0</license>
+    <homepage>https://github.com/zeaphoo/yunshu_ime</homepage>
+    <textdomain>yunshu</textdomain>
+    <engines>
+        <engine>
+            <name>yunshu</name>
+            <language>zh_CN</language>
+            <license>MIT OR Apache-2.0</license>
+            <author>yunshu developers</author>
+            <layout>us</layout>
+            <longname>云书拼音</longname>
+            <description>Yunshu Pinyin</description>
+            <rank>1</rank>
+            <symbol>书</symbol>
+        </engine>
+    </engines>
+</component>

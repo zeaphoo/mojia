@@ -1,0 +1,144 @@
+# 从 tapkey 迁移到 yunshu_ime
+
+记录迁移时的决策、丢弃的东西、以及对 `tapkey-core` 做的必要修复。
+
+## 背景
+
+`~/workspace/xornot/tapkey` 是一个约 2.9 万行的 Rust 输入法原型：
+
+- `tapkey-core`：librime 架构的 Rust 移植（prism / table / syllabifier /
+  script_translator / gear pipeline / dict compiler …），**核心资产**。
+- `tapkey-protocol`：私有 Unix socket + MsgPack 协议。
+- `tapkey-daemon`：Unix socket 后端 + 半成品 IBus 后端（`update_ui()` 只打日志，
+  没有真正 emit 信号）。
+- `tapkey-freya`：候选窗 UI 静态原型。
+
+## 决策
+
+目标形态：跨平台输入法，Linux 首发，**GNOME 优先**，**不自绘候选窗**。
+
+由此确定：
+
+1. Linux 前端 = IBus 引擎。GNOME Wayland 不允许替换 panel，自绘候选窗在
+   GNOME 上不可行；IBus 面板是唯一稳定可用的候选窗。
+2. **删掉独立 daemon 与私有 IPC**。`ibus-daemon` 负责拉起/重启引擎进程，
+   D-Bus 负责通信。Flatpak 应用也能通过 session/IBus 总线访问引擎，
+   私有 `$XDG_RUNTIME_DIR/tapkey/daemon.sock` 做不到这一点。
+3. 保留进程边界在 D-Bus：一个 `yunshu-engine` 进程，多个 Engine 对象。
+4. 词典编译是离线操作，放进 `yunshu-cli deploy`，不进引擎启动路径。
+5. 跨平台复用只做在 core：Windows TSF / macOS IMKit 将来各自包一层，
+   core 不出现 IBus/X11 类型。
+
+删掉/未迁移：
+
+| tapkey 组件 | 处理 |
+|---|---|
+| `tapkey-protocol` | 删除，D-Bus 取代私有协议 |
+| `backend/unix.rs`、`Backend` trait | 删除，只剩 IBus |
+| `SimpleEngine` | 删除，直接用 `PinyinEngine` |
+| `tapkey-freya` | 删除，候选窗交给 IBus panel |
+| `unsafe impl Send/Sync for TapkeyEngine` | 不迁移，改用 `Mutex<PinyinEngine>` |
+| IBus `update_ui()` 只打日志 | 重写为真实信号发送 |
+
+## 迁移中发现并修复的 core 问题
+
+### 1. Table 二进制序列化是空实现
+
+`dict_compiler::save_table` 只写了一个空 index（注释写着 “will be completed in
+a follow-up”），`load_table` 直接 `Ok(Table::new())`。也就是说 tapkey 的
+“编译词典 → 运行时加载”链路实际是坏的：`deploy` 打印 34 条词条，加载回来 0 条。
+
+修复：在 `table.rs` 增加 `index()` / `string_table()` / `from_parts()`，
+`StringTable::from_strings()`，并实现完整的递归序列化
+（HeadIndexNode / Entry / PhraseIndex::{Trunk,Tail}）。
+新增 `dict_compiler::tests::test_table_binary_roundtrip`。
+
+### 2. 引擎按上下文克隆整本词典
+
+`PinyinEngine.dictionary: Option<Dictionary>`，而 `Dictionary` 的 `Clone`
+会深拷贝 prism/table 的 Vec。每个输入框建一个 Engine 就会复制几十 MB。
+
+修复：改为 `Option<Arc<Dictionary>>`，新增
+`PinyinEngine::new_with_shared_dictionary` / `with_schema_shared`；
+`ScriptTranslator` / `TableTranslator` 同步改为 `Arc<Dictionary>`。
+
+### 3. IBus 序列化缺少 `IBusSerializable` 附件字典
+
+IBus 每个对象的 wire 格式是
+`(GTypeName, a{sv} attachments, <类字段…>)`。tapkey 的 `types.rs` 用普通
+`#[derive(Type)]` struct 直接编码，字段全部错位。
+
+修复：`yunshu-engine/src/ibus/wire.rs` 用 `StructureBuilder` 手写精确布局，
+并加了签名断言测试。注意 zvariant 的 `Value::new()` 对 `Value` 类型会再包一层
+variant，所以 attachments 字段必须直接传 `HashMap<String, Value>` 而不是
+`Value::from(HashMap)`。
+
+### 4. Table 多音节查询把短语记在了错误的 end_pos 上
+
+`Table::query_multi_syllable` 在 depth==1 时就把 trunk 下的所有短语
+（含 2/3 音节词）记到第一个音节的 end_pos 上，导致：
+- "nihao" 的候选顺序变成「你」在「你好」之前；
+- 依赖 end_pos 的分页/句子生成全部错位。
+
+修复：按音节图逐音节下降 trunk，命中节点时才以当前 graph end_pos
+记录 accessor；对超过 `INDEX_CODE_MAX_LENGTH` 的长词按 `LongEntry.extra_code`
+在图上继续匹配。新增 `match_extra_code` 辅助函数。
+
+### 5. `ScriptTranslation` 的迭代器从未产出候选
+
+`prepare_candidate()` 在整个文件里**没有任何调用者**，`peek()` 里还留着
+"peek 不能调用 &mut 方法"的注释。后果：
+- `peek()` 永远返回 None；
+- `next()` 只推进源、不准备下一个候选，`exhausted` 永远为 false，
+  测试 `test_script_translator_multiple_candidates` 死循环（跑不完）。
+
+修复：`evaluate()` 结束时准备第一个候选；`next()` 在推进后调用
+`prepare_candidate()`。现在 6 个 script_translator 测试全部通过。
+
+### 6. 测试 fixture 依赖 monorepo 外部路径
+
+`tests/librime_tests.rs` 用
+`CARGO_MANIFEST_DIR/../../../.links/librime/data/test` 找 fixture，
+迁移后路径失效，13 个 config 测试从"通过"变成"失败"。
+修复：把 fixture（120K）复制到 `crates/yunshu-core/tests/data/`，路径改为
+`CARGO_MANIFEST_DIR/tests/data`，仓库自包含。
+
+### 7. 其他
+
+- `Service::create_session()` 总是用 `Dictionary::empty()`，引擎根本不走
+  `Service`，直接持有 `PinyinEngine`。
+- 新增 `PinyinEngine::choose_candidate(index)`，让 `CandidateClicked`
+  可以选择第 10 个以后的候选（数字键只覆盖 1-9）。
+- 删掉 `main.rs` 里的 socket 路径/信号处理，改成 `tokio::signal`。
+- `ScriptTranslation` 等移植期 scaffolding 仍有很多 dead code；
+  `yunshu-core/src/lib.rs` 暂时 `#![allow(dead_code, ...)]`，后续清理。
+
+## 端到端验证方式（无需 root）
+
+```bash
+yunshu-cli deploy --mini           # 写 ~/.local/share/yunshu/*.bin
+yunshu-engine --register &         # 启动并注册到 ibus-daemon
+ibus engine yunshu
+```
+
+`--register` 通过 `org.freedesktop.IBus.RegisterComponent` 注册组件，仅用于开发；
+正式安装仍应把 `data/yunshu.xml` 放进 `/usr/share/ibus/component/`。
+
+已验证：
+
+- Factory `CreateEngine` 返回对象路径；
+- `ProcessKeyEvent(n i h a o)` 后发出
+  `UpdatePreeditText("nihao")` 与 `UpdateLookupTable(["你好","你","你们"])`；
+- 候选顺序正确（「你好」优先于「你」）；
+- 空格提交后发出 `CommitText("你好")`；
+- `RegisterComponent` 后 `SetGlobalEngine yunshu` 成功，`GlobalEngine`
+  返回正确的 `IBusEngineDesc`。
+
+## 后续
+
+1. 用真实 rime-ice 词典做性能/内存基准（prism mmap、启动时间）。
+2. 用户词典（`~/.local/share/yunshu/userdb`）+ 与 core 的 `user_dictionary` 对接。
+3. 补 `org.freedesktop.IBus.Service`（拆成独立的 wrapper 类型，规避 zbus
+   每类型单 interface 限制）。
+4. 配置：`~/.config/yunshu/config.yaml`（候选数、简繁、模糊音），加 `yunshu-cli config`。
+5. Windows TSF / macOS IMKit 适配器；届时把 `ibus/wire.rs` 之外的东西保持零平台依赖。

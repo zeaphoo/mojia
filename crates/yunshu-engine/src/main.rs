@@ -1,0 +1,107 @@
+//! yunshu-engine entry point.
+//!
+//! `ibus-daemon` spawns this process (see `data/yunshu.xml`), it owns a
+//! well-known name on the IBus bus and exports the factory. Everything else
+//! happens over D-Bus; there is no socket and no separate daemon.
+
+use std::path::PathBuf;
+
+use anyhow::Result;
+use clap::Parser;
+use yunshu_engine::ibus::YunshuFactory;
+use yunshu_engine::{bus, dict, BUS_NAME, FACTORY_PATH, VERSION};
+
+#[derive(Parser, Debug)]
+#[command(name = "yunshu-engine", about = "Yunshu IBus engine", version = VERSION)]
+struct Args {
+    /// Accepted for compatibility with the way ibus-daemon spawns engines.
+    #[arg(long)]
+    ibus: bool,
+
+    /// Override the data directory that holds the compiled dictionary.
+    #[arg(long, env = "YUNSHU_DATA_DIR")]
+    data_dir: Option<PathBuf>,
+
+    /// Print the IBus bus address that would be used, then exit.
+    #[arg(long)]
+    print_bus_address: bool,
+
+    /// Announce this component to the running ibus-daemon (development aid).
+    ///
+    /// The standard installation path is data/yunshu.xml in
+    /// /usr/share/ibus/component, which requires root.
+    #[arg(long)]
+    register: bool,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .without_time()
+        .init();
+
+    let args = Args::parse();
+
+    if args.print_bus_address {
+        println!("{}", bus::find_address()?);
+        return Ok(());
+    }
+
+    let data_dir = args.data_dir.unwrap_or_else(dict::data_dir);
+    let dictionary = dict::load(&data_dir);
+
+    let factory = YunshuFactory::new(dictionary);
+    let address = bus::find_address()?;
+    tracing::debug!(%address, "connecting to IBus bus");
+
+    // Register the object and the name in one step so no method call can
+    // arrive before the factory is exported.
+    let connection = zbus::connection::Builder::address(address.as_str())?
+        .name(BUS_NAME)?
+        .serve_at(FACTORY_PATH, factory)?
+        .build()
+        .await?;
+
+    tracing::info!(name = BUS_NAME, path = FACTORY_PATH, version = VERSION, "engine ready");
+
+    if args.register {
+        let exec = std::env::current_exe()
+            .map(|p| format!("{} --ibus", p.display()))
+            .unwrap_or_else(|_| "yunshu-engine --ibus".to_string());
+        yunshu_engine::ibus::register_component(&connection, &exec).await?;
+        tracing::info!(%exec, "component registered with ibus-daemon");
+    }
+
+    wait_for_shutdown().await;
+    tracing::info!("yunshu-engine exiting");
+    Ok(())
+}
+
+async fn wait_for_shutdown() {
+    use tokio::signal::unix::{signal, SignalKind};
+
+    let mut term = match signal(SignalKind::terminate()) {
+        Ok(s) => s,
+        Err(err) => {
+            tracing::warn!(error = %err, "cannot install SIGTERM handler");
+            return std::future::pending().await;
+        }
+    };
+    let mut int = match signal(SignalKind::interrupt()) {
+        Ok(s) => s,
+        Err(err) => {
+            tracing::warn!(error = %err, "cannot install SIGINT handler");
+            let _ = term.recv().await;
+            return;
+        }
+    };
+
+    tokio::select! {
+        _ = term.recv() => tracing::info!("SIGTERM received"),
+        _ = int.recv() => tracing::info!("SIGINT received"),
+    }
+}

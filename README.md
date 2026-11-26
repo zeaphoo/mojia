@@ -1,0 +1,107 @@
+# 云书输入法 / Yunshu IME
+
+跨平台中文输入法，Linux 首发。Linux 前端是 **IBus 引擎**（GNOME 首选），
+候选窗交给系统面板，不做自绘。
+
+```
+GTK/Qt/Electron 应用
+        │  IBus
+        ▼
+   ibus-daemon ── spawn ──► yunshu-engine (D-Bus 组件)
+                                 │
+                                 ▼
+                            yunshu-core（引擎逻辑）
+```
+
+没有常驻 daemon，没有私有 socket，没有自定义 IPC 协议：**D-Bus 就是 IPC，
+ibus-daemon 就是进程管理器**。
+
+## 仓库结构
+
+```
+crates/yunshu-core     输入法核心（librime 架构的 Rust 实现，迁移自 tapkey-core）
+crates/yunshu-engine   IBus 组件：Factory + Engine 对象，只做协议适配
+crates/yunshu-cli      离线维护命令（词典编译、数据检查）
+data/yunshu.xml        IBus component 定义
+data/mini.dict.yaml    最小词库，保证 clone 下来即可跑
+docs/                  设计记录
+```
+
+## 构建
+
+```bash
+cargo build --release
+cargo test -p yunshu-engine          # 协议/编码 + 端到端拼音冒烟测试
+```
+
+依赖：Rust 1.75+，Linux 下运行需要 `ibus`（`ibus-daemon`）。
+核心不依赖 GTK/Qt，也不依赖 X11/Wayland 头文件。
+
+## 运行（本地开发，无需 root）
+
+```bash
+# 1. 编译词典到 ~/.local/share/yunshu
+cargo run -p yunshu-cli -- deploy --mini
+#    或者使用自己的 rime 词典：
+#    cargo run -p yunshu-cli -- deploy --dict path/to/rime_ice.dict.yaml
+
+# 2. 启动引擎并注册到当前 ibus-daemon
+#    这是开发用的自注册；正式安装见下一节
+cargo run -p yunshu-engine -- --register
+
+# 3. 切换引擎
+ibus engine yunshu
+```
+
+`yunshu-engine --print-bus-address` 会打印它找到的 IBus 私有总线地址
+（IBus 默认不用 session bus，而是 `~/.cache/ibus/dbus-*`）。
+
+## 安装（系统级）
+
+```bash
+cargo build --release
+
+sudo install -Dm755 target/release/yunshu-engine /usr/local/bin/yunshu-engine
+sudo install -Dm755 target/release/yunshu-cli    /usr/local/bin/yunshu-cli
+sudo install -Dm644 data/yunshu.xml              /usr/share/ibus/component/yunshu.xml
+
+yunshu-cli deploy --mini        # 或 --dict <rime-ice.dict.yaml>
+ibus restart
+# GNOME 设置 → 键盘 → 输入源 → 添加「中文 (云书拼音)」
+```
+
+## 数据目录
+
+| 路径 | 内容 |
+|---|---|
+| `$YUNSHU_DATA_DIR` | 覆盖数据目录（测试用） |
+| `$XDG_DATA_HOME/yunshu` | 默认数据目录（通常 `~/.local/share/yunshu`） |
+| `pinyin.prism.bin` / `pinyin.table.bin` | `yunshu-cli deploy` 生成的二进制词典 |
+| `dicts/*.dict.yaml` | 源词典 |
+
+引擎**不在启动路径上编译词典**：`deploy` 离线完成，避免首键卡顿。
+
+## 架构要点
+
+- **一个进程、多个 Engine 对象**：`ibus-daemon` 启动一次 `yunshu-engine`，
+  每个输入上下文对应一个 `org.freedesktop.IBus.Engine` 对象。
+- **词典共享**：所有 Engine 共享同一个 `Arc<Dictionary>`，不会按上下文克隆
+  几十 MB 的 prism/table。
+- **按键/UI 解耦**：`yunshu-core` 只认自己的 `KeyEvent`/`KeyAction`；
+  keyval、修饰键、IBus 信号全部在 `yunshu-engine/src/ibus` 里转换。
+- **候选分页**：当前把候选一次性放进一个 page（GNOME 面板会自行布局），
+  `PageUp/PageDown` 目前是 no-op。
+
+## 已知限制
+
+- 未实现 `org.freedesktop.IBus.Service` 接口（zbus 不允许多个
+  `#[interface]` 挂在同一类型上）；ibus-daemon 关闭时的 `Destroy` 调用会失败，
+  不影响输入。
+- 候选窗口样式完全由系统面板决定（GNOME Shell / ibus-ui-gtk3），不可定制。
+- 用户词典、简繁转换、emoji、云同步尚未接入。
+- `yunshu-core` 仍有大量移植期的 dead code 警告。
+
+## 协议/许可
+
+MIT OR Apache-2.0。`yunshu-core` 是 librime（BSD-3-Clause）架构的再实现，
+保留上游归属说明。

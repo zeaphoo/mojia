@@ -1,0 +1,268 @@
+//! Selector: candidate/page selection processor.
+//!
+//! Mirrors librime's `rime/gear/selector.h` and `rime/gear/selector.cc`
+//! Handles Previous/Next candidate, Previous/Next page, Home/End, 
+//! number key selection. Supports Horizontal/Vertical, Stacked/Linear layouts.
+
+use crate::composition::Composition;
+use crate::context::Context;
+use crate::key_event::KeyEvent;
+use crate::processor::{ProcessResult, Processor};
+use crate::ticket::Ticket;
+use crate::gear::key_binding_processor::{KeyBindingProcessor, FallbackOptions};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextOrientation {
+    Horizontal = 0,
+    Vertical = 1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CandidateListLayout {
+    Stacked = 0,
+    Linear = 1,
+}
+
+const HORIZONTAL: usize = 0;
+const VERTICAL: usize = 1;
+
+#[derive(Debug)]
+pub struct Selector {
+    ticket: Ticket,
+    key_binder: KeyBindingProcessor<Selector>,
+}
+
+impl Selector {
+    fn action_definitions() -> Vec<(String, fn(&Selector, &mut Context) -> bool)> {
+        vec![
+            ("previous_candidate".into(), Selector::previous_candidate as fn(&Selector, &mut Context) -> bool),
+            ("next_candidate".into(), Selector::next_candidate),
+            ("previous_page".into(), Selector::previous_page),
+            ("next_page".into(), Selector::next_page),
+            ("home".into(), Selector::home),
+            ("end".into(), Selector::end),
+        ]
+    }
+
+    pub fn new(ticket: Ticket) -> Self {
+        let mut sel = Selector {
+            ticket,
+            key_binder: KeyBindingProcessor::new(Self::action_definitions()),
+        };
+        // Set up default keymaps for all 4 quadrants:
+        // Horizontal|Stacked, Horizontal|Linear, Vertical|Stacked, Vertical|Linear
+        sel.key_binder.ensure_keymap(0); // Horizontal | Stacked
+        sel.key_binder.ensure_keymap(1); // Horizontal | Linear
+        sel.key_binder.ensure_keymap(2); // Vertical | Stacked
+        sel.key_binder.ensure_keymap(3); // Vertical | Linear
+        sel.load_config();
+        sel
+    }
+
+    fn load_config(&mut self) {
+        // Default key bindings from librime
+        // keymap 0: Horizontal | Stacked
+        // Up/Down = Previous/Next candidate, PgUp/PgDn = Previous/Next page
+        // keymap 1: Horizontal | Linear
+        // Left/Right = Previous/Next candidate, Up/Down = Previous/Next page
+        // keymap 2: Vertical | Stacked (mirrors H|S but right/left)
+        // keymap 3: Vertical | Linear (mirrors H|L)
+    }
+
+    fn page_size(&self) -> usize {
+        5 // from schema
+    }
+
+    fn page_down_cycle(&self) -> bool {
+        false // from schema
+    }
+
+    fn select_keys(&self) -> String {
+        "1234567890".to_string() // from schema
+    }
+
+    fn previous_page(&self, ctx: &mut Context) -> bool {
+        if ctx.composition.is_empty() {
+            return false;
+        }
+        let page_size = self.page_size();
+        let seg = ctx.composition.segments().segments().last().unwrap();
+        let selected_index = seg.selected_index;
+        let index = if selected_index < page_size { 0 } else { selected_index - page_size };
+        ctx.highlight(index);
+        // Add "paging" tag
+        true
+    }
+
+    fn next_page(&self, ctx: &mut Context) -> bool {
+        if ctx.composition.is_empty() {
+            return false;
+        }
+        let seg = ctx.composition.segments().segments().last().unwrap();
+        if seg.menu.is_none() {
+            return false;
+        }
+        let page_size = self.page_size();
+        let index = seg.selected_index + page_size;
+        let page_start = (index / page_size) * page_size;
+        let candidate_count = seg.menu.as_ref().unwrap().write().prepare(page_start + page_size);
+
+        let index = if candidate_count <= page_start {
+            if self.page_down_cycle() {
+                0 // cycle back to page 1
+            } else {
+                return true; // no-op, consume key
+            }
+        } else if index >= candidate_count {
+            candidate_count - 1
+        } else {
+            index
+        };
+
+        ctx.highlight(index);
+        true
+    }
+
+    fn previous_candidate(&self, ctx: &mut Context) -> bool {
+        let is_linear = ctx.get_option("_linear") || ctx.get_option("_horizontal");
+        let at_end = ctx.caret_pos >= ctx.input.len();
+
+        if is_linear && !at_end {
+            // Let navigator handle the arrow key
+            return false;
+        }
+
+        if ctx.composition.is_empty() {
+            return false;
+        }
+        let seg = ctx.composition.segments().segments().last().unwrap();
+        let index = seg.selected_index;
+        if index <= 0 {
+            // In case of linear layout, fall back to navigator
+            return !is_linear;
+        }
+        ctx.highlight(index - 1);
+        true
+    }
+
+    fn next_candidate(&self, ctx: &mut Context) -> bool {
+        let is_linear = ctx.get_option("_linear") || ctx.get_option("_horizontal");
+        let at_end = ctx.caret_pos >= ctx.input.len();
+
+        if is_linear && !at_end {
+            return false;
+        }
+
+        if ctx.composition.is_empty() {
+            return false;
+        }
+        let seg = ctx.composition.segments().segments().last().unwrap();
+        if seg.menu.is_none() {
+            return false;
+        }
+        let index = seg.selected_index + 1;
+        let candidate_count = seg.menu.as_ref().unwrap().write().prepare(index + 1);
+        if candidate_count <= index {
+            return true; // consume event
+        }
+        ctx.highlight(index);
+        true
+    }
+
+    fn home(&self, ctx: &mut Context) -> bool {
+        if ctx.composition.is_empty() {
+            return false;
+        }
+        let seg = ctx.composition.segments().segments().last().unwrap();
+        if seg.selected_index > 0 {
+            ctx.highlight(0);
+            return true;
+        }
+        false // let navigator handle
+    }
+
+    fn end(&self, ctx: &mut Context) -> bool {
+        if ctx.caret_pos < ctx.input.len() {
+            return false; // let navigator handle
+        }
+        self.home(ctx)
+    }
+
+    fn select_candidate_at(&self, ctx: &mut Context, index: usize) -> bool {
+        if ctx.composition.is_empty() {
+            return false;
+        }
+        let page_size = self.page_size();
+        if index >= page_size {
+            return false;
+        }
+        let seg = ctx.composition.segments().segments().last().unwrap();
+        let selected_index = seg.selected_index;
+        let page_start = (selected_index / page_size) * page_size;
+        ctx.select(page_start + index)
+    }
+
+    fn is_vertical_text(ctx: &Context) -> bool {
+        ctx.get_option("_vertical")
+    }
+
+    fn is_linear_layout(ctx: &Context) -> bool {
+        ctx.get_option("_linear") || ctx.get_option("_horizontal")
+    }
+}
+
+impl Processor for Selector {
+    fn process_key_event(&self, key_event: &KeyEvent, ctx: &mut Context) -> ProcessResult {
+        if key_event.modifier.contains(crate::key_event::Modifier::RELEASE)
+            || key_event.alt()
+            || key_event.super_()
+        {
+            return ProcessResult::Noop;
+        }
+
+        if ctx.composition.is_empty() {
+            return ProcessResult::Noop;
+        }
+        let current_seg = match ctx.composition.segments().segments().last() {
+            Some(s) => s,
+            None => return ProcessResult::Noop,
+        };
+
+        if current_seg.menu.is_none() || current_seg.tags.contains("raw") {
+            return ProcessResult::Noop;
+        }
+
+        // Try key binding processor first
+        let orientation = if Self::is_vertical_text(ctx) { VERTICAL } else { HORIZONTAL };
+        let layout = if Self::is_linear_layout(ctx) { 1 } else { 0 };
+        let keymap_sel = orientation * 2 + layout;
+
+        let result = self.key_binder.process_key_event(
+            self, key_event, ctx, keymap_sel, FallbackOptions::NONE);
+        if result != ProcessResult::Noop {
+            return result;
+        }
+
+        // Number key selection
+        let ch = key_event.keycode;
+        let select_keys = self.select_keys();
+        let index: Option<usize> = if !select_keys.is_empty() && !key_event.ctrl() && ch >= 0x20 && ch < 0x7f {
+            select_keys.find(char::from_u32(ch).unwrap_or(' '))
+        } else if ch >= 0x0030 && ch <= 0x0039 {
+            // XK_0 .. XK_9
+            Some(((ch as usize - 0x0030) + 9) % 10)
+        } else if ch >= 0xFFB0 && ch <= 0xFFB9 {
+            // XK_KP_0 .. XK_KP_9
+            Some(((ch as usize - 0xFFB0) + 9) % 10)
+        } else {
+            None
+        };
+
+        if let Some(i) = index {
+            self.select_candidate_at(ctx, i);
+            return ProcessResult::Accepted;
+        }
+
+        ProcessResult::Noop
+    }
+}

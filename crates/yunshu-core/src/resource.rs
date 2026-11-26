@@ -1,0 +1,219 @@
+//! Resource management: file path resolution for data files.
+//!
+//! Mirrors librime's `rime/resource.h` and `rime/resource.cc`
+
+use std::path::{Path, PathBuf};
+
+/// Describes a resource type (name, prefix, suffix).
+#[derive(Debug, Clone)]
+pub struct ResourceType {
+    pub name: String,
+    pub prefix: String,
+    pub suffix: String,
+}
+
+impl ResourceType {
+    pub fn new(name: &str, prefix: &str, suffix: &str) -> Self {
+        ResourceType {
+            name: name.to_string(),
+            prefix: prefix.to_string(),
+            suffix: suffix.to_string(),
+        }
+    }
+}
+
+impl Default for ResourceType {
+    fn default() -> Self {
+        ResourceType {
+            name: String::new(),
+            prefix: String::new(),
+            suffix: String::new(),
+        }
+    }
+}
+
+/// Resolves resource IDs to file paths.
+pub trait ResourceResolver: Send + Sync {
+    /// Resolve a resource ID to an absolute file path.
+    fn resolve_path(&self, resource_id: &str) -> PathBuf;
+
+    /// Convert a file path to a resource ID (strip prefix/suffix).
+    fn to_resource_id(&self, file_path: &str) -> String {
+        let path_str = Path::new(file_path).to_string_lossy().to_string();
+        let has_prefix = path_str.starts_with(&self.type_prefix());
+        let has_suffix = path_str.ends_with(&self.type_suffix());
+
+        let start = if has_prefix { self.type_prefix().len() } else { 0 };
+        let end = if has_suffix {
+            path_str.len() - self.type_suffix().len()
+        } else {
+            path_str.len()
+        };
+
+        path_str[start..end].to_string()
+    }
+
+    /// Convert a resource ID to a file path string.
+    fn to_file_path(&self, resource_id: &str) -> String {
+        let path = Path::new(resource_id);
+        let missing_prefix = !path.has_root()
+            && !path.to_string_lossy().starts_with(&self.type_prefix());
+        let missing_suffix = !resource_id.ends_with(&self.type_suffix());
+
+        let mut result = String::new();
+        if missing_prefix {
+            result.push_str(&self.type_prefix());
+        }
+        result.push_str(resource_id);
+        if missing_suffix {
+            result.push_str(&self.type_suffix());
+        }
+        result
+    }
+
+    /// Get the root path.
+    fn root_path(&self) -> PathBuf;
+
+    /// Get the type prefix.
+    fn type_prefix(&self) -> &str;
+
+    /// Get the type suffix.
+    fn type_suffix(&self) -> &str;
+}
+
+/// Basic resource resolver with a single root path.
+pub struct BasicResourceResolver {
+    r#type: ResourceType,
+    root_path: PathBuf,
+}
+
+impl BasicResourceResolver {
+    pub fn new(r#type: ResourceType, root_path: PathBuf) -> Self {
+        BasicResourceResolver { r#type, root_path }
+    }
+}
+
+impl ResourceResolver for BasicResourceResolver {
+    fn resolve_path(&self, resource_id: &str) -> PathBuf {
+        let path_str = format!(
+            "{}{}{}",
+            self.r#type.prefix, resource_id, self.r#type.suffix
+        );
+        let p = Path::new(&path_str);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            self.root_path.join(&path_str)
+        }
+    }
+
+    fn root_path(&self) -> PathBuf {
+        self.root_path.clone()
+    }
+
+    fn type_prefix(&self) -> &str {
+        &self.r#type.prefix
+    }
+
+    fn type_suffix(&self) -> &str {
+        &self.r#type.suffix
+    }
+}
+
+/// Resource resolver with a fallback path.
+pub struct FallbackResourceResolver {
+    r#type: ResourceType,
+    root_path: PathBuf,
+    fallback_root_path: PathBuf,
+}
+
+impl FallbackResourceResolver {
+    pub fn new(r#type: ResourceType, root_path: PathBuf, fallback_root_path: PathBuf) -> Self {
+        FallbackResourceResolver {
+            r#type,
+            root_path,
+            fallback_root_path,
+        }
+    }
+}
+
+impl ResourceResolver for FallbackResourceResolver {
+    fn resolve_path(&self, resource_id: &str) -> PathBuf {
+        let default_path = {
+            let path_str = format!(
+                "{}{}{}",
+                self.r#type.prefix, resource_id, self.r#type.suffix
+            );
+            let p = Path::new(&path_str);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                self.root_path.join(&path_str)
+            }
+        };
+
+        if !default_path.exists() {
+            let fallback_path_str = format!(
+                "{}{}{}",
+                self.r#type.prefix, resource_id, self.r#type.suffix
+            );
+            let fallback_path = Path::new(&fallback_path_str);
+            let fallback = if fallback_path.is_absolute() {
+                fallback_path.to_path_buf()
+            } else {
+                self.fallback_root_path.join(&fallback_path_str)
+            };
+            if fallback.exists() {
+                return fallback;
+            }
+        }
+
+        default_path
+    }
+
+    fn root_path(&self) -> PathBuf {
+        self.root_path.clone()
+    }
+
+    fn type_prefix(&self) -> &str {
+        &self.r#type.prefix
+    }
+
+    fn type_suffix(&self) -> &str {
+        &self.r#type.suffix
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn resolve_path() {
+        let rt = ResourceType::new("minerals", "not_", ".minerals");
+        let rr = BasicResourceResolver::new(rt, PathBuf::from("/starcraft"));
+        let actual = rr.resolve_path("enough");
+        assert!(actual.is_absolute());
+        assert!(actual.to_string_lossy().contains("not_enough"));
+        assert!(actual.to_string_lossy().contains(".minerals"));
+    }
+
+    #[test]
+    fn fallback_root_path() {
+        let rt = ResourceType::new("minerals", "not_", ".minerals");
+        let rr = FallbackResourceResolver::new(
+            rt, PathBuf::from("/tmp/a"), PathBuf::from("/tmp/b"),
+        );
+        let actual = rr.resolve_path("present");
+        assert!(actual.to_string_lossy().contains("present"));
+        assert!(actual.to_string_lossy().contains("not_"));
+    }
+
+    #[test]
+    fn to_resource_id() {
+        let rt = ResourceType::new("config", "", ".yaml");
+        let rr = BasicResourceResolver::new(rt, PathBuf::from("."));
+        assert_eq!("my_config", rr.to_resource_id("my_config.yaml"));
+    }
+}

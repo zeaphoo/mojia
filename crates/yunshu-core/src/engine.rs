@@ -1,0 +1,843 @@
+//! PinyinEngine: librime-compatible pipeline engine.
+//!
+//! ProcessKey flow:
+//!   1. Convert keyval/state → KeyEvent
+//!   2. Run processors (speller, selector, navigator, ...)
+//!   3. If no processor consumed the key, handle basic keys (Return, Escape)
+//!   4. Run Compose: segmentors → translators → filters → Menu
+//!   5. Build candidate list and preedit from Menu/Context
+//!   6. Return KeyAction::Update with preedit + candidates
+
+use std::sync::Arc;
+
+use crate::context::Context;
+use crate::dict_entry::DictEntry;
+use crate::dict_loader::Dictionary;
+use crate::key_event::{KeyEvent, Modifier};
+use crate::menu::Menu;
+use crate::processor::{Filter, ProcessResult, Processor, Segmentor, Translator};
+use crate::registry::Registry;
+use crate::schema::Schema;
+use crate::segmentation::{Segment, SegmentStatus};
+use crate::syllabifier::Syllabifier;
+use crate::ticket::Ticket;
+use crate::{Engine as _, KeyAction};
+
+/// The main input method engine, implementing the full librime pipeline.
+#[derive(Debug)]
+pub struct PinyinEngine {
+    // ── Pipeline components (instantiated from Registry) ──
+    processors: Vec<Box<dyn Processor>>,
+    segmentors: Vec<Box<dyn Segmentor>>,
+    translators: Vec<Box<dyn Translator>>,
+    filters: Vec<Box<dyn Filter>>,
+
+    // ── Schema & config ──
+    schema: Schema,
+
+    // ── Session state ──
+    ctx: Context,
+    candidate_texts: Vec<String>,
+    preedit_display: String,
+    caret: i32,
+
+    // ── Dictionary ──
+    dictionary: Option<Arc<Dictionary>>,
+
+    // ── Backward-compat fields (synced from ctx/compose) ──
+    pub input: String,
+    pub candidates: Vec<Arc<DictEntry>>,
+
+    // ── Pipeline active flag ──
+    pipeline_active: bool,
+}
+
+impl PinyinEngine {
+    /// Create a new pinyin engine with a dictionary.
+    pub fn new(dictionary: Dictionary) -> Self {
+        Self::new_with_shared_dictionary(Arc::new(dictionary))
+    }
+
+    /// Create an engine sharing an already-loaded dictionary.
+    ///
+    /// Prefer this when creating one engine per input context: the compiled
+    /// prism/table can be tens of megabytes, so cloning per context is wasteful.
+    pub fn new_with_shared_dictionary(dictionary: Arc<Dictionary>) -> Self {
+        let schema = Schema::default_pinyin();
+        Self::build(Some(dictionary), schema)
+    }
+
+    /// Create engine with explicit schema.
+    pub fn with_schema(dictionary: Option<Dictionary>, schema: Schema) -> Self {
+        Self::build(dictionary.map(Arc::new), schema)
+    }
+
+    /// Create an engine with an explicit schema and a shared dictionary.
+    pub fn with_schema_shared(
+        dictionary: Option<Arc<Dictionary>>,
+        schema: Schema,
+    ) -> Self {
+        Self::build(dictionary, schema)
+    }
+
+    fn build(dictionary: Option<Arc<Dictionary>>, schema: Schema) -> Self {
+        crate::setup::initialize();
+
+        let (processors, segmentors, translators, filters) =
+            Self::instantiate_components(&schema, &dictionary);
+
+        let pipeline_active = !processors.is_empty()
+            || !segmentors.is_empty()
+            || !translators.is_empty();
+
+        PinyinEngine {
+            processors,
+            segmentors,
+            translators,
+            filters,
+            schema,
+            ctx: Context::new(),
+            candidate_texts: Vec::new(),
+            preedit_display: String::new(),
+            caret: 0,
+            dictionary,
+            input: String::new(),
+            candidates: Vec::new(),
+            pipeline_active,
+        }
+    }
+
+    fn instantiate_components(
+        schema: &Schema,
+        dictionary: &Option<Arc<Dictionary>>,
+    ) -> (
+        Vec<Box<dyn Processor>>,
+        Vec<Box<dyn Segmentor>>,
+        Vec<Box<dyn Translator>>,
+        Vec<Box<dyn Filter>>,
+    ) {
+        let lock = Registry::instance();
+        let reg = lock.read();
+
+        let processors: Vec<Box<dyn Processor>> = schema
+            .engine_processors
+            .iter()
+            .filter_map(|name| {
+                let (klass, ns) = parse_prescription(name);
+                let ticket = Ticket::null_with_class(&klass, &ns);
+                reg.create_processor(&klass, ticket)
+            })
+            .collect();
+
+        let segmentors: Vec<Box<dyn Segmentor>> = schema
+            .engine_segmentors
+            .iter()
+            .filter_map(|name| {
+                let (klass, ns) = parse_prescription(name);
+                let ticket = Ticket::null_with_class(&klass, &ns);
+                reg.create_segmentor(&klass, ticket)
+            })
+            .collect();
+
+        let translators: Vec<Box<dyn Translator>> = schema
+            .engine_translators
+            .iter()
+            .filter_map(|name| {
+                let (klass, ns) = parse_prescription(name);
+                let ticket = Ticket::null_with_class(&klass, &ns);
+                // Create dictionary-aware translators with the dictionary
+                match klass.as_str() {
+                    "script_translator" | "r10n_translator" => {
+                        if let Some(dict) = dictionary {
+                            Some(Box::new(crate::gear::ScriptTranslator::new_with_dict(
+                                ticket, Arc::clone(dict),
+                            )) as Box<dyn Translator>)
+                        } else {
+                            reg.create_translator(&klass, ticket)
+                        }
+                    }
+                    "table_translator" => {
+                        if let Some(dict) = dictionary {
+                            Some(Box::new(crate::gear::TableTranslator::new_with_dict(
+                                ticket, Arc::clone(dict),
+                            )) as Box<dyn Translator>)
+                        } else {
+                            reg.create_translator(&klass, ticket)
+                        }
+                    }
+                    _ => reg.create_translator(&klass, ticket),
+                }
+            })
+            .collect();
+
+        let filters: Vec<Box<dyn Filter>> = schema
+            .engine_filters
+            .iter()
+            .filter_map(|name| {
+                let (klass, ns) = parse_prescription(name);
+                let ticket = Ticket::null_with_class(&klass, &ns);
+                reg.create_filter(&klass, ticket)
+            })
+            .collect();
+
+        (processors, segmentors, translators, filters)
+    }
+
+    // ── Pipeline: process key through processors ─────────────────────
+
+    fn process_key_event(&mut self, key_event: &KeyEvent) -> ProcessResult {
+        for processor in &self.processors {
+            match processor.process_key_event(key_event, &mut self.ctx) {
+                ProcessResult::Accepted => return ProcessResult::Accepted,
+                ProcessResult::Rejected => return ProcessResult::Rejected,
+                ProcessResult::Noop => continue,
+            }
+        }
+        ProcessResult::Noop
+    }
+
+    // ── Compose pipeline ──────────────────────────────────────────────
+
+    /// Run the compose pipeline: segment → translate → filter → update Menu.
+    fn compose(&mut self) {
+        self.input = self.ctx.input.clone();
+
+        if self.input.is_empty() {
+            self.candidates.clear();
+            self.candidate_texts.clear();
+            self.preedit_display.clear();
+            self.caret = 0;
+            return;
+        }
+
+        if self.pipeline_active {
+            self.compose_pipeline();
+        } else {
+            self.compose_fallback();
+        }
+    }
+
+    /// Full librime pipeline: segmentors → translators → filters → Menu.
+    fn compose_pipeline(&mut self) {
+        // 1. Reset segmentation
+        self.ctx.composition.segments_mut().reset(&self.ctx.input);
+
+        // 2. Run segmentors
+        for segmentor in &self.segmentors {
+            if !segmentor.proceed(self.ctx.composition.segments_mut()) {
+                break;
+            }
+        }
+
+        // 3. For each segment, run translators → collect into Menu
+        let num_segments = self.ctx.composition.segments().len();
+        for i in 0..num_segments {
+            let segment = match self.ctx.composition.segments().get(i) {
+                Some(s) => s.clone(),
+                None => continue,
+            };
+
+            if segment.status == SegmentStatus::Confirmed {
+                continue;
+            }
+
+            let mut menu = Menu::new();
+            let input = self.ctx.input.clone();
+
+            for translator in &self.translators {
+                if let Some(translation) = translator.query(&input, &segment) {
+                    menu.add_translation(translation);
+                }
+            }
+
+            // Attach menu to segment
+            if let Some(seg) = self.ctx.composition.segments_mut().get_mut(i) {
+                seg.menu = Some(Arc::new(parking_lot::RwLock::new(menu)));
+            }
+        }
+
+        // 4. Extract candidates from the first non-confirmed segment's menu
+        self.extract_candidates_from_pipeline();
+
+        // 5. If pipeline produced no meaningful candidates (only echo or empty),
+        //    fall back to direct dictionary lookup until ScriptTranslator is wired.
+        let has_real_candidates = self.candidate_texts.iter().any(|t| t != &self.input);
+        if !has_real_candidates {
+            if let Some(dict) = self.dictionary.clone() {
+                self.fallback_query(&dict);
+            }
+        }
+    }
+
+    fn extract_candidates_from_pipeline(&mut self) {
+        let mut candidates: Vec<Arc<DictEntry>> = Vec::new();
+        let mut candidate_texts: Vec<String> = Vec::new();
+        let mut preedit = self.input.clone();
+
+        // Find the first segment with a menu
+        let segments = self.ctx.composition.segments().segments().to_vec();
+        for seg in &segments {
+            if let Some(menu_ref) = &seg.menu {
+                let mut menu = menu_ref.write();
+                let count = menu.prepare(20);
+                if let Some(page) = menu.create_page(count, 0) {
+                    for cand in &page.candidates {
+                        candidate_texts.push(cand.text.clone());
+                        candidates.push(Arc::new(DictEntry::new(
+                            &cand.text,
+                            crate::syllable_id::Code::default(),
+                            cand.quality,
+                        )));
+                    }
+                    if !candidate_texts.is_empty() {
+                        if let Some(first) = page.candidates.first() {
+                            if !first.preedit.is_empty() {
+                                preedit = first.preedit.clone();
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+        }
+
+        self.candidates = candidates;
+        self.candidate_texts = candidate_texts;
+        self.preedit_display = preedit;
+        self.caret = self.preedit_display.len() as i32;
+    }
+
+    /// Fallback direct lookup (used when pipeline components aren't registered).
+    fn compose_fallback(&mut self) {
+        if let Some(dict) = self.dictionary.clone() {
+            self.fallback_query(&dict);
+        } else {
+            self.candidates.clear();
+            self.candidate_texts.clear();
+            self.preedit_display = self.input.clone();
+            self.caret = self.input.len() as i32;
+        }
+    }
+
+    fn fallback_query(&mut self, dictionary: &Dictionary) {
+        let prism = dictionary.prism();
+        let syllabifier = Syllabifier::new();
+        let graph = syllabifier.build_syllable_graph(&self.input, prism);
+
+        let preedit = self.build_preedit_from_graph(&graph, dictionary);
+
+        let collector = dictionary.lookup(&graph, 0);
+        let mut seen = std::collections::BTreeSet::new();
+        let mut candidates: Vec<Arc<DictEntry>> = Vec::new();
+        for (_end_pos, it) in collector.iter() {
+            let mut iter = it.clone();
+            loop {
+                match iter.peek() {
+                    Some(entry) => {
+                        if seen.insert(entry.text.clone()) {
+                            candidates.push(entry);
+                        }
+                        if !iter.next() {
+                            break;
+                        }
+                    }
+                    None => break,
+                }
+            }
+        }
+
+        candidates.sort_by(|a, b| {
+            b.weight.partial_cmp(&a.weight).unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        self.candidates = candidates;
+        self.candidate_texts = self.candidates.iter().map(|c| c.text.clone()).collect();
+
+        if !self.candidates.is_empty() {
+            self.preedit_display = preedit;
+            self.caret = self.preedit_display.len() as i32;
+        } else {
+            self.preedit_display = self.input.clone();
+            self.caret = self.input.len() as i32;
+        }
+    }
+
+    fn build_preedit_from_graph(
+        &self,
+        graph: &crate::syllable_graph::SyllableGraph,
+        dictionary: &Dictionary,
+    ) -> String {
+        let prism = dictionary.prism();
+        let mut syllables: Vec<String> = Vec::new();
+
+        let mut pos: usize = 0;
+        let max_pos = graph.vertices.keys().copied().max().unwrap_or(0);
+        while pos < max_pos {
+            if let Some(end_vertex_map) = graph.edges.get(&pos) {
+                let mut best_end_pos = None;
+                let mut best_syl_id = None;
+                let mut best_type = crate::syllable_graph::SpellingType::Invalid;
+                for (&end_pos, spelling_map) in end_vertex_map.iter() {
+                    for (&syl_id, props) in spelling_map.iter() {
+                        if props.spelling_type < best_type
+                            || (props.spelling_type == best_type
+                                && end_pos > best_end_pos.unwrap_or(0))
+                        {
+                            best_type = props.spelling_type;
+                            best_syl_id = Some(syl_id);
+                            best_end_pos = Some(end_pos);
+                        }
+                    }
+                }
+                if let (Some(syl_id), Some(end_pos)) = (best_syl_id, best_end_pos) {
+                    if let Some(syl_str) = prism.get_syllable(syl_id) {
+                        syllables.push(syl_str.to_string());
+                    }
+                    pos = end_pos;
+                } else {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+
+        if syllables.is_empty() {
+            self.input.clone()
+        } else {
+            syllables.join(" ")
+        }
+    }
+
+    /// Select a candidate by absolute index.
+    ///
+    /// Used by frontends that support clicking a candidate (IBus
+    /// `CandidateClicked`) where the index is not limited to 1-9.
+    pub fn choose_candidate(&mut self, index: usize) -> KeyAction {
+        self.select_candidate(index)
+    }
+
+    /// Select a candidate at the given index.
+    fn select_candidate(&mut self, index: usize) -> KeyAction {
+        if index < self.candidates.len() {
+            let text = self.candidates[index].text.clone();
+            self.reset();
+            KeyAction::Commit(text)
+        } else if index == 0 && self.candidates.is_empty() && !self.input.is_empty() {
+            let text = self.input.clone();
+            self.reset();
+            KeyAction::Commit(text)
+        } else {
+            KeyAction::Forward
+        }
+    }
+
+    fn is_ascii_letter(keyval: u32) -> bool {
+        (b'a' as u32..=b'z' as u32).contains(&keyval)
+    }
+
+    fn is_digit(keyval: u32) -> bool {
+        (b'0' as u32..=b'9' as u32).contains(&keyval)
+    }
+
+    /// Get the current candidates as strings.
+    pub fn candidate_strings(&self) -> Vec<String> {
+        self.candidates.iter().map(|c| c.text.clone()).collect()
+    }
+
+    /// Access the context (for pipeline components).
+    pub fn context(&self) -> &Context { &self.ctx }
+    pub fn context_mut(&mut self) -> &mut Context { &mut self.ctx }
+
+    /// Access the schema.
+    pub fn schema(&self) -> &Schema { &self.schema }
+
+    /// Access the dictionary.
+    pub fn dictionary(&self) -> Option<&Dictionary> { self.dictionary.as_deref() }
+
+    /// Set the schema and rebuild pipeline.
+    pub fn set_schema(&mut self, schema: Schema) {
+        let (processors, segmentors, translators, filters) =
+            Self::instantiate_components(&schema, &self.dictionary);
+        self.processors = processors;
+        self.segmentors = segmentors;
+        self.translators = translators;
+        self.filters = filters;
+        self.pipeline_active = !self.processors.is_empty()
+            || !self.segmentors.is_empty()
+            || !self.translators.is_empty();
+        self.schema = schema;
+    }
+}
+
+impl crate::Engine for PinyinEngine {
+    fn reset(&mut self) {
+        self.input.clear();
+        self.candidates.clear();
+        self.candidate_texts.clear();
+        self.preedit_display.clear();
+        self.caret = 0;
+        self.ctx.clear_input();
+        self.ctx.abort_composition();
+    }
+
+    fn process_key(&mut self, keyval: u32, state: u32, is_press: bool) -> KeyAction {
+        if !is_press {
+            return KeyAction::Forward;
+        }
+
+        // Build KeyEvent
+        let mut modifier = Modifier::empty();
+        if state & 0x01 != 0 { modifier |= Modifier::SHIFT; }
+        if state & 0x04 != 0 { modifier |= Modifier::CONTROL; }
+        if state & 0x08 != 0 { modifier |= Modifier::ALT; }
+        let key_event = KeyEvent { keycode: keyval, modifier };
+
+        // Run processor chain
+        if self.pipeline_active {
+            let result = self.process_key_event(&key_event);
+            match result {
+                ProcessResult::Accepted => {
+                    self.compose();
+                    if self.ctx.input.is_empty() && !self.input.is_empty() {
+                        // Input was consumed (e.g., auto-commit)
+                        self.input = self.ctx.input.clone();
+                    }
+                    if self.input.is_empty() {
+                        return KeyAction::Consumed;
+                    }
+                    return KeyAction::Update {
+                        preedit: self.preedit_display.clone(),
+                        caret: self.caret,
+                        candidates: self.candidate_texts.clone(),
+                    };
+                }
+                ProcessResult::Rejected => {
+                    return KeyAction::Forward;
+                }
+                ProcessResult::Noop => {
+                    // Fall through to basic key handling
+                }
+            }
+        }
+
+        // Basic key handling (fallback / keys not handled by processors)
+        match keyval {
+            // Return — commit preedit if exists
+            0xFF0D | 0x000D => {
+                if !self.input.is_empty() {
+                    let text = self.input.clone();
+                    self.reset();
+                    KeyAction::Commit(text)
+                } else {
+                    KeyAction::Forward
+                }
+            }
+
+            // BackSpace — pop last character
+            0xFF08 | 0x0008 => {
+                if !self.input.is_empty() {
+                    self.input.pop();
+                    self.ctx.input = self.input.clone();
+                    self.ctx.caret_pos = self.input.len();
+                    self.compose();
+
+                    if self.input.is_empty() {
+                        KeyAction::Consumed
+                    } else {
+                        KeyAction::Update {
+                            preedit: self.preedit_display.clone(),
+                            caret: self.caret,
+                            candidates: self.candidate_texts.clone(),
+                        }
+                    }
+                } else {
+                    KeyAction::Forward
+                }
+            }
+
+            // Space — select first candidate
+            0xFF20 | 0x0020 => {
+                if !self.input.is_empty() {
+                    self.select_candidate(0)
+                } else {
+                    KeyAction::Forward
+                }
+            }
+
+            // Number keys 1-9
+            keyval if Self::is_digit(keyval) && keyval != b'0' as u32 => {
+                if !self.input.is_empty() {
+                    let index = (keyval - b'1' as u32) as usize;
+                    if index < self.candidates.len() {
+                        self.select_candidate(index)
+                    } else {
+                        KeyAction::Forward
+                    }
+                } else {
+                    KeyAction::Forward
+                }
+            }
+
+            // 0 key: select 10th candidate
+            keyval if keyval == b'0' as u32 => {
+                if !self.input.is_empty() {
+                    if self.candidates.len() > 9 {
+                        self.select_candidate(9)
+                    } else {
+                        KeyAction::Forward
+                    }
+                } else {
+                    KeyAction::Forward
+                }
+            }
+
+            // Escape — clear input
+            0xFF1B => {
+                if !self.input.is_empty() {
+                    self.reset();
+                    KeyAction::Consumed
+                } else {
+                    KeyAction::Forward
+                }
+            }
+
+            // ASCII letters a-z (only if pipeline didn't handle)
+            keyval if Self::is_ascii_letter(keyval) => {
+                let ch = char::from_u32(keyval).unwrap();
+                self.input.push(ch);
+                self.ctx.input = self.input.clone();
+                self.ctx.caret_pos = self.input.len();
+                self.compose();
+
+                KeyAction::Update {
+                    preedit: self.preedit_display.clone(),
+                    caret: self.caret,
+                    candidates: self.candidate_texts.clone(),
+                }
+            }
+
+            _ => KeyAction::Forward,
+        }
+    }
+
+    fn candidates(&self) -> &[String] {
+        &self.candidate_texts
+    }
+}
+
+/// Parse a prescription like "klass@alias" into (klass, namespace).
+fn parse_prescription(prescription: &str) -> (String, String) {
+    if let Some(at_pos) = prescription.find('@') {
+        let klass = prescription[..at_pos].to_string();
+        let name_space = prescription[at_pos + 1..].to_string();
+        (klass.clone(), if name_space.is_empty() { klass } else { name_space })
+    } else {
+        let klass = prescription.to_string();
+        (klass.clone(), klass)
+    }
+}
+
+/// Create a new PinyinEngine by compiling rime-ice dictionaries at runtime.
+pub fn create_pinyin_engine(
+    dict_path: &std::path::Path,
+    dict_root: &std::path::Path,
+) -> Option<PinyinEngine> {
+    use crate::dict_compiler::compile_dict;
+
+    match compile_dict(dict_path, dict_root) {
+        Ok(compiled) => {
+            let dictionary = crate::dict_loader::Dictionary::from_compiled(&compiled);
+            Some(PinyinEngine::new(dictionary))
+        }
+        Err(e) => {
+            eprintln!("Failed to compile dictionary: {}", e);
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Engine;
+    use std::collections::BTreeSet;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use crate::dict_entry::ShortDictEntry;
+    use crate::prism::Prism;
+    use crate::table::Table;
+    use crate::syllable_id::Code;
+
+    fn make_test_dictionary() -> Dictionary {
+        let mut syllabary = BTreeSet::new();
+        syllabary.insert("ni".to_string());
+        syllabary.insert("hao".to_string());
+        syllabary.insert("shi".to_string());
+
+        let prism = Prism::build(&syllabary, None);
+        let ni_id = prism.get_syllable_id("ni").unwrap();
+        let hao_id = prism.get_syllable_id("hao").unwrap();
+
+        let syl_vec: Vec<String> = syllabary.into_iter().collect();
+        let mut vocab: BTreeMap<Code, Vec<Arc<ShortDictEntry>>> = BTreeMap::new();
+
+        let mut entries = Vec::new();
+        entries.push(Arc::new(ShortDictEntry::new(
+            "你好", Code::from_slice(&[ni_id, hao_id]), 500.0,
+        )));
+        vocab.insert(Code::from_slice(&[ni_id, hao_id]), entries);
+
+        let table = Table::build(&syl_vec, &vocab);
+        Dictionary::new(prism, table)
+    }
+
+    #[test]
+    fn test_engine_key_processing() {
+        let dict = make_test_dictionary();
+        let mut engine = PinyinEngine::new(dict);
+
+        // Type 'n'
+        let action = engine.process_key(b'n' as u32, 0, true);
+        match action {
+            KeyAction::Update { preedit, candidates, .. } => {
+                assert!(!preedit.is_empty(), "preedit should not be empty");
+                assert_eq!(candidates.len(), 0);
+            }
+            KeyAction::Consumed => {}
+            _ => panic!("expected Update or Consumed action, got {:?}", action),
+        }
+
+        // Type 'i'
+        let action = engine.process_key(b'i' as u32, 0, true);
+        match action {
+            KeyAction::Update { preedit, .. } => {
+                assert!(preedit.contains("ni"), "preedit should contain ni, got: {}", preedit);
+            }
+            KeyAction::Consumed => {}
+            _ => panic!("expected Update or Consumed action, got {:?}", action),
+        }
+    }
+
+    #[test]
+    fn test_engine_backspace() {
+        let dict = make_test_dictionary();
+        let mut engine = PinyinEngine::new(dict);
+
+        engine.process_key(b'n' as u32, 0, true);
+        engine.process_key(b'i' as u32, 0, true);
+        assert_eq!(engine.input, "ni");
+
+        // Backspace
+        let action = engine.process_key(0xFF08, 0, true);
+        assert_eq!(engine.input, "n");
+        match action {
+            KeyAction::Update { .. } | KeyAction::Consumed => {}
+            _ => panic!("expected Update or Consumed after backspace"),
+        }
+    }
+
+    #[test]
+    fn test_engine_reset() {
+        let dict = make_test_dictionary();
+        let mut engine = PinyinEngine::new(dict);
+
+        engine.process_key(b'n' as u32, 0, true);
+        assert!(!engine.input.is_empty());
+
+        engine.reset();
+        assert!(engine.input.is_empty());
+        assert!(engine.candidates.is_empty());
+    }
+
+    #[test]
+    fn test_engine_commit_on_enter() {
+        let dict = make_test_dictionary();
+        let mut engine = PinyinEngine::new(dict);
+
+        engine.process_key(b'n' as u32, 0, true);
+        engine.process_key(b'i' as u32, 0, true);
+
+        let action = engine.process_key(0xFF0D, 0, true);
+        match action {
+            KeyAction::Commit(text) => {
+                assert_eq!(text, "ni");
+            }
+            _ => panic!("expected Commit, got {:?}", action),
+        }
+
+        assert!(engine.input.is_empty());
+    }
+
+    #[test]
+    fn test_engine_forward_inactive_keys() {
+        let dict = make_test_dictionary();
+        let mut engine = PinyinEngine::new(dict);
+
+        // Function keys should be forwarded
+        let action = engine.process_key(0xFF51, 0, true);
+        assert!(matches!(action, KeyAction::Forward));
+
+        // Release events should be forwarded
+        let action = engine.process_key(b'a' as u32, 0, false);
+        assert!(matches!(action, KeyAction::Forward));
+    }
+
+    #[test]
+    fn test_end_to_end_compile_and_query() {
+        use std::io::Write;
+
+        let tmp_dir = std::env::temp_dir().join("yunshu_e2e_test");
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let dict_path = tmp_dir.join("test_dict.dict.yaml");
+
+        let mut file = std::fs::File::create(&dict_path).unwrap();
+        write!(file, "---\nname: test\nversion: \"1.0\"\n...\n").unwrap();
+        write!(file, "你\tni\t500\n").unwrap();
+        write!(file, "好\thao\t400\n").unwrap();
+        write!(file, "你好\tni hao\t600\n").unwrap();
+        write!(file, "世界\tshi jie\t500\n").unwrap();
+        write!(file, "是\tshi\t800\n").unwrap();
+        write!(file, "吃饭\tchi fan\t300\n").unwrap();
+        file.flush().unwrap();
+
+        let compiled = crate::dict_compiler::compile_dict(&dict_path, &tmp_dir)
+            .expect("compile_dict should succeed");
+
+        assert!(compiled.num_entries > 0, "should have entries");
+        assert!(!compiled.syllabary.is_empty(), "should have syllables");
+        assert!(compiled.prism.num_syllables() > 0, "prism should have syllables");
+
+        let dictionary = Dictionary::from_compiled(&compiled);
+        let mut engine = PinyinEngine::new(dictionary);
+
+        for ch in "nihao".chars() {
+            let action = engine.process_key(ch as u32, 0, true);
+            match action {
+                KeyAction::Update { candidates, .. } => {
+                    if ch == 'o' {
+                        assert!(!candidates.is_empty(), "should have candidates for nihao");
+                        let has_ni_hao = candidates.iter().any(|c| c.contains("你好"));
+                        assert!(has_ni_hao, "candidates should include 你好, got: {:?}", candidates);
+                    }
+                }
+                KeyAction::Consumed => {}
+                _ => panic!("expected Update or Consumed for ch={}, got {:?}", ch, action),
+            }
+        }
+
+        assert_eq!(engine.input, "nihao");
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_pipeline_components_instantiated() {
+        let dict = make_test_dictionary();
+        let engine = PinyinEngine::new(dict);
+        assert!(engine.pipeline_active, "pipeline should be active with default schema");
+        assert!(!engine.processors.is_empty(), "should have processors");
+        assert!(!engine.segmentors.is_empty(), "should have segmentors");
+        assert!(!engine.translators.is_empty(), "should have translators");
+    }
+}
