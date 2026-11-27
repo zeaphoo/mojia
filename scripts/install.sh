@@ -29,8 +29,13 @@ sed "s#/usr/local/bin#$BINDIR#g" "$ROOT/data/yunshu.xml" \
 sudo chmod 644 "$COMPONENT_DIR/yunshu.xml"
 
 echo "==> deploying dictionary (as $USER)"
+DATA_DIR="$("$ROOT/target/release/yunshu-cli" path)"
 if [[ $# -ge 1 ]]; then
     "$ROOT/target/release/yunshu-cli" deploy --dict "$1"
+elif [[ -f "$DATA_DIR/dicts/rime_ice.dict.yaml" ]]; then
+    # Don't downgrade an existing full dictionary to the bundled mini one.
+    echo "    using $DATA_DIR/dicts/rime_ice.dict.yaml"
+    "$ROOT/target/release/yunshu-cli" deploy
 else
     "$ROOT/target/release/yunshu-cli" deploy --mini
     cat <<'HINT'
