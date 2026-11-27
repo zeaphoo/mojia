@@ -4,8 +4,12 @@
 //! `yunshu_core` calls and turns the resulting `KeyAction` into IBus signals.
 //! No input-method logic lives here.
 
+use std::path::PathBuf;
+use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use yunshu_config::Config;
+use yunshu_core::algo::punctuation::{punctuation, to_full_width, QuoteState};
 use yunshu_core::Dictionary;
 use yunshu_core::{Engine as _, KeyAction, PinyinEngine};
 use zbus::object_server::SignalEmitter;
@@ -34,6 +38,11 @@ pub struct EngineState {
     /// Mirrors the core's `ascii_mode` option so we only emit `UpdateProperty`
     /// when it actually changes.
     ascii_mode: Mutex<bool>,
+    /// `full_width` / `full_punct`, shared with the settings dialog via the
+    /// config file.
+    config: Arc<Mutex<Config>>,
+    /// Alternating state for “ ” / ‘ ’.
+    quotes: Mutex<QuoteState>,
     /// Cursor rectangle reported by the client, kept for future use.
     #[allow(dead_code)]
     cursor_rect: Mutex<(i32, i32, i32, i32)>,
@@ -53,7 +62,7 @@ impl std::ops::Deref for YunshuEngine {
 }
 
 impl YunshuEngine {
-    pub fn new(dictionary: Option<Arc<Dictionary>>) -> Self {
+    pub fn new(dictionary: Option<Arc<Dictionary>>, config: Arc<Mutex<Config>>) -> Self {
         let schema = yunshu_core::Schema::default_pinyin();
         let engine = PinyinEngine::with_schema_shared(dictionary, schema);
         Self {
@@ -61,9 +70,33 @@ impl YunshuEngine {
                 engine: Mutex::new(engine),
                 menu_cursor: Mutex::new(0),
                 ascii_mode: Mutex::new(false),
+                config,
+                quotes: Mutex::new(QuoteState::default()),
                 cursor_rect: Mutex::new((0, 0, 0, 0)),
             }),
         }
+    }
+
+    fn config(&self) -> Config {
+        self.config.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn update_config(&self, update: impl FnOnce(&mut Config)) {
+        let snapshot = {
+            let mut config = self.config.lock().unwrap_or_else(|e| e.into_inner());
+            update(&mut config);
+            config.clone()
+        };
+        if let Err(err) = snapshot.save() {
+            tracing::warn!(error = %err, "failed to save config");
+        }
+    }
+
+    /// Reload `~/.config/yunshu/config.yaml` (e.g. after the settings dialog
+    /// wrote it). Called on focus/enable.
+    fn reload_config(&self) {
+        let loaded = Config::load();
+        *self.config.lock().unwrap_or_else(|e| e.into_inner()) = loaded;
     }
 
     fn engine(&self) -> MutexGuard<'_, PinyinEngine> {
@@ -116,22 +149,150 @@ impl YunshuEngine {
         })
     }
 
+    fn full_width_property(full_width: bool) -> Value<'static> {
+        let label = if full_width { "Ａａ" } else { "Aa" };
+        wire::property(&wire::Property {
+            key: "mode.full",
+            prop_type: 0,
+            label,
+            icon: "",
+            tooltip: "全角/半角",
+            sensitive: true,
+            visible: true,
+            state: 0,
+            symbol: "",
+        })
+    }
+
+    fn full_punct_property(full_punct: bool, sensitive: bool) -> Value<'static> {
+        let label = if full_punct { "，。" } else { ",." };
+        wire::property(&wire::Property {
+            key: "mode.full_punct",
+            prop_type: 0,
+            label,
+            icon: "",
+            tooltip: "全角/半角标点",
+            sensitive,
+            visible: true,
+            state: 0,
+            symbol: "",
+        })
+    }
+
+    fn setup_property() -> Value<'static> {
+        wire::property(&wire::Property {
+            key: "setup",
+            prop_type: 0,
+            label: "首选项",
+            icon: "",
+            tooltip: "首选项",
+            sensitive: true,
+            visible: true,
+            state: 0,
+            symbol: "",
+        })
+    }
+
     async fn emit_register_properties(
         &self,
         emitter: &SignalEmitter<'_>,
         ascii_mode: bool,
         schema_name: &str,
     ) {
-        let props = wire::prop_list(vec![Self::input_mode_property(ascii_mode, schema_name)]);
+        let config = self.config();
+        let props = wire::prop_list(vec![
+            Self::input_mode_property(ascii_mode, schema_name),
+            Self::full_width_property(config.full_width),
+            Self::full_punct_property(config.full_punct, !ascii_mode),
+            Self::setup_property(),
+        ]);
         if let Err(err) = Self::register_properties(emitter.clone(), props).await {
             tracing::warn!(error = %err, "failed to register IBus properties");
         }
     }
 
-    async fn emit_input_mode(&self, emitter: &SignalEmitter<'_>, ascii_mode: bool, schema_name: &str) {
-        let prop = Self::input_mode_property(ascii_mode, schema_name);
+    async fn emit_property(&self, emitter: &SignalEmitter<'_>, prop: Value<'static>) {
         if let Err(err) = Self::update_property(emitter.clone(), prop).await {
-            tracing::warn!(error = %err, "failed to update InputMode property");
+            tracing::warn!(error = %err, "failed to update IBus property");
+        }
+    }
+
+    async fn emit_input_mode(&self, emitter: &SignalEmitter<'_>, ascii_mode: bool, schema_name: &str) {
+        let config = self.config();
+        self.emit_property(emitter, Self::input_mode_property(ascii_mode, schema_name))
+            .await;
+        // ibus-pinyin disables the punctuation toggle in ASCII mode.
+        self.emit_property(
+            emitter,
+            Self::full_punct_property(config.full_punct, !ascii_mode),
+        )
+        .await;
+    }
+
+    /// Convert a printable key the core rejected into an explicit commit
+    /// (full-width ASCII or full-width punctuation).
+    fn direct_commit(&self, keyval: u32) -> Option<String> {
+        if !(0x20..=0x7e).contains(&keyval) {
+            return None;
+        }
+        let ch = char::from_u32(keyval)?;
+        let config = self.config();
+        let ascii_mode = self.engine().context().get_option("ascii_mode");
+
+        if ascii_mode {
+            if config.full_width {
+                return Some(to_full_width(&ch.to_string()));
+            }
+            return None;
+        }
+
+        if !config.full_punct {
+            return None;
+        }
+        let mapped = {
+            let mut quotes = self.quotes.lock().unwrap_or_else(|e| e.into_inner());
+            punctuation(ch, config.full_width, &mut quotes)?
+        };
+
+        let mut text = String::new();
+        {
+            let mut engine = self.engine();
+            if engine.context().is_composing() {
+                // Commit the pending selection (or the raw code) first, like
+                // rime's punctuator does.
+                if let Some(first) = engine.candidate_strings().first().cloned() {
+                    text.push_str(&first);
+                } else {
+                    text.push_str(&engine.context().input);
+                }
+                engine.reset();
+            }
+        }
+        text.push_str(mapped);
+        Some(text)
+    }
+
+    /// Spawn the preferences dialog (a separate GUI program, mirroring
+    /// ibus-pinyin's `ibus-setup-pinyin`).
+    fn spawn_settings() {
+        let program = std::env::var("YUNSHU_SETTINGS")
+            .ok()
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::current_exe()
+                    .ok()
+                    .map(|exe| exe.with_file_name("yunshu-settings"))
+            })
+            .filter(|path| path.exists())
+            .unwrap_or_else(|| PathBuf::from("yunshu-settings"));
+
+        match Command::new(&program).spawn() {
+            Ok(_) => tracing::info!(program = %program.display(), "opened settings"),
+            Err(err) => tracing::warn!(
+                program = %program.display(),
+                error = %err,
+                "failed to open settings"
+            ),
         }
     }
 
@@ -278,7 +439,28 @@ impl YunshuEngine {
         // Releases are passed to the core: ascii_composer toggles on the
         // release of a lone Shift/CapsLock key.
         let is_press = state & wire::IBUS_RELEASE_MASK == 0;
-        let action = self.engine().process_key(keyval, state, is_press);
+        let mut action = self.engine().process_key(keyval, state, is_press);
+
+        // Full-width punctuation / full-width ASCII are handled in the
+        // adapter: the core rejected the key and has no pending composition
+        // that depends on it.
+        if is_press && matches!(action, KeyAction::Forward) {
+            if let Some(text) = self.direct_commit(keyval) {
+                action = KeyAction::Commit(text);
+            }
+        }
+
+        // In full-width mode, committed ASCII (code, inline ASCII, ...) is
+        // converted too.
+        if let KeyAction::Commit(text) = action {
+            let config = self.config();
+            action = KeyAction::Commit(if config.full_width {
+                to_full_width(&text)
+            } else {
+                text
+            });
+        }
+
         let (handled, events) = Self::events_for(action);
 
         if handled {
@@ -298,6 +480,8 @@ impl YunshuEngine {
     }
 
     async fn focus_in(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
+        // Pick up changes written by the settings dialog.
+        self.reload_config();
         let (ascii_mode, schema_name) = self.mode_snapshot();
         self.set_ascii_mode(ascii_mode);
         self.emit_register_properties(&emitter, ascii_mode, &schema_name)
@@ -312,6 +496,7 @@ impl YunshuEngine {
     }
 
     async fn enable(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
+        self.reload_config();
         let (ascii_mode, schema_name) = self.mode_snapshot();
         self.set_ascii_mode(ascii_mode);
         self.emit_register_properties(&emitter, ascii_mode, &schema_name)
@@ -374,8 +559,23 @@ impl YunshuEngine {
                 self.emit_input_mode(&emitter, ascii_mode, &schema_name).await;
                 self.resync(&emitter).await;
             }
-            "deploy" => tracing::info!("deploy requested (not implemented yet)"),
-            "sync" => tracing::info!("sync requested (not implemented yet)"),
+            "mode.full" => {
+                self.update_config(|config| config.full_width = !config.full_width);
+                let config = self.config();
+                self.emit_property(&emitter, Self::full_width_property(config.full_width))
+                    .await;
+            }
+            "mode.full_punct" => {
+                self.update_config(|config| config.full_punct = !config.full_punct);
+                let config = self.config();
+                let ascii_mode = self.engine().context().get_option("ascii_mode");
+                self.emit_property(
+                    &emitter,
+                    Self::full_punct_property(config.full_punct, !ascii_mode),
+                )
+                .await;
+            }
+            "setup" => Self::spawn_settings(),
             other => tracing::debug!(property = other, "unhandled property"),
         }
     }

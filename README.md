@@ -35,7 +35,13 @@ cargo test -p yunshu-engine          # 协议/编码 + 端到端拼音冒烟测�
 ```
 
 依赖：Rust 1.75+，Linux 下运行需要 `ibus`（`ibus-daemon`）。
-核心不依赖 GTK/Qt，也不依赖 X11/Wayland 头文件。
+首选项对话框用 GTK4，构建时需要开发头文件：
+
+```bash
+sudo apt install libgtk-4-dev
+```
+
+核心不依赖 GTK/Qt，也不依赖 X11/Wayland 头文件；只有 `yunshu-settings` 链接 GTK4。
 
 ## 运行（本地开发，无需 root）
 
@@ -109,6 +115,30 @@ ibus restart
 `crates/yunshu-core/src/gear/ascii_composer.rs`（rime-ice 默认值），
 后续接入配置系统后可读取 `default.yaml` 的 `ascii_composer/switch_key`。
 
+## 输入选项菜单
+
+引擎向 IBus 注册的属性（GNOME 会在输入源菜单里渲染成 拼音 / Ａａ / ，。 / 首选项）：
+
+| 属性 key | label | 作用 |
+|---|---|---|
+| `InputMode` | `拼音` / `Abc` | 中英模式，顶栏 symbol 为 `书` / `A` |
+| `mode.full` | `Ａａ` / `Aa` | 全角字母与数字（提交 `a` → `ａ`） |
+| `mode.full_punct` | `，。` / `,.` | 中文模式下 `, . ? !` → `，。？！`，引号自动交替 |
+| `setup` | `首选项` | 启动 `yunshu-settings` 对话框 |
+
+标点映射取 rime `symbols.yaml` 中 `half_shape`/`full_shape` 的第一个候选；
+`mode.full` 打开时使用 `full_shape` 表并额外把 ASCII 转全角。
+
+配置保存在 `~/.config/yunshu/config.yaml`：
+
+```yaml
+full_width: false   # mode.full
+full_punct: true    # mode.full_punct
+```
+
+引擎在 `FocusIn` 时重新读取该文件，所以改完设置后切换一下输入框即可生效。
+修改也可通过菜单项直接完成（会立即写回配置文件）。
+
 ## 数据目录
 
 | 路径 | 内容 |
@@ -151,6 +181,7 @@ mmap 后引擎常驻内存约 16 MB。
 ## 已知限制
 
 - 候选窗口样式完全由系统面板决定（GNOME Shell / ibus-ui-gtk3），不可定制。
+- 简/繁转换（`mode.simp`）尚未实现，需要先接转换表。
 - `PageUp/PageDown` 目前是 no-op；候选一次性放进一页。
 - 全局引擎对应的那个 engine 对象会随 daemon 存活（正常现象），
   其他输入上下文的 engine 对象在上下文销毁时通过

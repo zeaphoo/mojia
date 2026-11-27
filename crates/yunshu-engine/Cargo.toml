@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 yunshu-core = { path = "../yunshu-core" }
+yunshu-config = { path = "../yunshu-config" }
 anyhow = { workspace = true }
 clap = { workspace = true }
 tracing = { workspace = true }

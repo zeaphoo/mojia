@@ -1,0 +1,15 @@
+[package]
+name = "yunshu-settings"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Yunshu preferences dialog"
+
+[[bin]]
+name = "yunshu-settings"
+path = "src/main.rs"
+
+[dependencies]
+yunshu-config = { path = "../yunshu-config" }
+gtk4 = "0.9"

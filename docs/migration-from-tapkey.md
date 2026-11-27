@@ -160,14 +160,18 @@ ibus engine yunshu
    `commit_code`、Caps_Lock `clear`、`good_old_caps_lock`；切换时发送
    `RegisterProperties`/`UpdateProperty`（key `InputMode`，symbol 为
    schema 名首字或 `A`），GNOME 顶栏随之更新。切换按键绑定待接入配置系统。
-2. `org.freedesktop.IBus.Service` 已补：用 `ServiceIface` 包装类型与
+2. 输入选项属性已加：`mode.full`（全角字母/数字）、`mode.full_punct`
+   （中文标点，映射取 rime `symbols.yaml` 首个候选）、`setup`（拉起
+   `yunshu-settings` GTK4 对话框）。配置在
+   `~/.config/yunshu/config.yaml`，FocusIn 时重新加载。
+3. `org.freedesktop.IBus.Service` 已补：用 `ServiceIface` 包装类型与
    Engine/Factory 注册在同一路径，`Destroy` 时在独立 task 里 unexport，
    规避 zbus "每类型单 interface" 限制与自删除死锁。已实测上下文关闭后
    engine 对象消失（全局引擎对象例外，属正常）。
-3. `yunshu-cli selftest`：以普通应用身份走 ibus-daemon 验证端到端输入
+4. `yunshu-cli selftest`：以普通应用身份走 ibus-daemon 验证端到端输入
    （信号用 `gdbus monitor` 观察，因为 ibus 转发的信号 sender 字段是
    well-known name，zbus 的严格解析会拒绝）。
-4. table 已 mmap；后续可在词库更大（或 schema 更多）时评估 prism mmap。
-5. 用户词典（`~/.local/share/yunshu/userdb`）+ 与 core 的 `user_dictionary` 对接。
-6. 配置：`~/.config/yunshu/config.yaml`（候选数、简繁、模糊音），加 `yunshu-cli config`。
-7. Windows TSF / macOS IMKit 适配器；届时应保持 `ibus/wire.rs` 之外零平台依赖。
+5. table 已 mmap；后续可在词库更大（或 schema 更多）时评估 prism mmap。
+6. 用户词典（`~/.local/share/yunshu/userdb`）+ 与 core 的 `user_dictionary` 对接。
+7. 简/繁转换（需要 OpenCC 或字表数据）；候选页大小、模糊音等更多配置项。
+8. Windows TSF / macOS IMKit 适配器；届时应保持 `ibus/wire.rs` 之外零平台依赖。

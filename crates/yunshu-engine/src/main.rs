@@ -5,6 +5,7 @@
 //! happens over D-Bus; there is no socket and no separate daemon.
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use clap::Parser;
@@ -54,7 +55,8 @@ async fn main() -> Result<()> {
     let data_dir = args.data_dir.unwrap_or_else(dict::data_dir);
     let dictionary = dict::load(&data_dir);
 
-    let factory = YunshuFactory::new(dictionary);
+    let config = Arc::new(Mutex::new(yunshu_config::Config::load()));
+    let factory = YunshuFactory::new(dictionary, config);
     let address = bus::find_address()?;
     tracing::debug!(%address, "connecting to IBus bus");
 

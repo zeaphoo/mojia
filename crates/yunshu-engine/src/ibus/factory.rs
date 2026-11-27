@@ -2,7 +2,9 @@
 //! interface shared with the engine object.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+use yunshu_config::Config;
 
 use yunshu_core::Dictionary;
 use zbus::zvariant::ObjectPath;
@@ -16,12 +18,17 @@ const ENGINE_PATH_PREFIX: &str = "/org/freedesktop/IBus/Engine";
 
 pub struct YunshuFactory {
     dictionary: Option<Arc<Dictionary>>,
+    config: Arc<Mutex<Config>>,
     next_id: AtomicU64,
 }
 
 impl YunshuFactory {
-    pub fn new(dictionary: Option<Arc<Dictionary>>) -> Self {
-        Self { dictionary, next_id: AtomicU64::new(1) }
+    pub fn new(dictionary: Option<Arc<Dictionary>>, config: Arc<Mutex<Config>>) -> Self {
+        Self {
+            dictionary,
+            config,
+            next_id: AtomicU64::new(1),
+        }
     }
 }
 
@@ -39,7 +46,7 @@ impl YunshuFactory {
         let object_path = ObjectPath::try_from(path.clone())
             .map_err(|e| fdo::Error::Failed(format!("bad object path: {e}")))?;
 
-        let engine = YunshuEngine::new(self.dictionary.clone());
+        let engine = YunshuEngine::new(self.dictionary.clone(), Arc::clone(&self.config));
         connection
             .object_server()
             .at(object_path.clone(), engine)

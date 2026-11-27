@@ -3,6 +3,8 @@ members = [
   "crates/yunshu-core",
   "crates/yunshu-engine",
   "crates/yunshu-cli",
+  "crates/yunshu-config",
+  "crates/yunshu-settings",
 ]
 resolver = "2"
 

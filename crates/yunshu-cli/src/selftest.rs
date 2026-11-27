@@ -34,6 +34,7 @@ trait InputContext {
     fn set_capabilities(&self, caps: u32) -> zbus::Result<()>;
     fn set_engine(&self, engine_name: &str) -> zbus::Result<()>;
     fn process_key_event(&self, keyval: u32, keycode: u32, state: u32) -> zbus::Result<bool>;
+    fn property_activate(&self, prop_name: &str, prop_state: u32) -> zbus::Result<()>;
 }
 
 /// `gdbus monitor` on the engine connection, collecting signal lines.
@@ -233,6 +234,46 @@ async fn async_main() -> Result<()> {
         bail!("commit_code did not commit the raw code; monitor saw:\n{seen}");
     }
 
+    // ── Full-width punctuation ────────────────────────────────────────
+    // Return to Chinese mode (commit_code left us in ASCII mode).
+    context.process_key_event(SHIFT_L, 0, 0).await?;
+    context.process_key_event(SHIFT_L, 0, RELEASE).await?;
+    if !monitor.wait_for("UpdateProperty", "'书'", Duration::from_secs(3)) {
+        bail!("Shift did not switch back to Chinese mode");
+    }
+
+    if !context.process_key_event(b',' as u32, 0, 0).await? {
+        bail!("engine did not consume ',' in Chinese mode");
+    }
+    if !monitor.wait_for("CommitText", "'，'", Duration::from_secs(3)) {
+        let seen = monitor.snapshot().join("\n");
+        bail!("full-width punctuation not committed; monitor saw:\n{seen}");
+    }
+
+    // Toggle full-width punctuation off: ',' must pass through.
+    context.property_activate("mode.full_punct", 0).await?;
+    if context.process_key_event(b',' as u32, 0, 0).await? {
+        bail!("engine still consumed ',' after disabling full punctuation");
+    }
+    context.property_activate("mode.full_punct", 0).await?;
+
+    // ── Full-width ASCII ─────────────────────────────────────────────
+    context.property_activate("mode.full", 0).await?;
+    context.process_key_event(SHIFT_L, 0, 0).await?;
+    context.process_key_event(SHIFT_L, 0, RELEASE).await?;
+    if !monitor.wait_for("UpdateProperty", "'A'", Duration::from_secs(3)) {
+        bail!("Shift did not switch to ASCII mode");
+    }
+    if !context.process_key_event(b'a' as u32, 0, 0).await? {
+        bail!("engine did not consume 'a' with full-width enabled");
+    }
+    if !monitor.wait_for("CommitText", "'ａ'", Duration::from_secs(3)) {
+        let seen = monitor.snapshot().join("\n");
+        bail!("full-width 'a' not committed; monitor saw:\n{seen}");
+    }
+    // Restore the default.
+    context.property_activate("mode.full", 0).await?;
+
     context.focus_out().await.ok();
     drop(monitor);
     drop(context);
@@ -243,5 +284,7 @@ async fn async_main() -> Result<()> {
     println!("  candidates: include 你好");
     println!("  committed:  你好");
     println!("  shift:      InputMode 书 ↔ A, commit_code commits raw input");
+    println!("  punct:      , → ， (mode.full_punct)");
+    println!("  full width: a → ａ (mode.full)");
     Ok(())
 }

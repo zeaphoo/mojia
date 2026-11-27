@@ -20,6 +20,7 @@ fi
 echo "==> installing binaries to $BINDIR"
 sudo install -Dm755 "$ROOT/target/release/yunshu-engine" "$BINDIR/yunshu-engine"
 sudo install -Dm755 "$ROOT/target/release/yunshu-cli" "$BINDIR/yunshu-cli"
+sudo install -Dm755 "$ROOT/target/release/yunshu-settings" "$BINDIR/yunshu-settings"
 
 echo "==> installing IBus component to $COMPONENT_DIR"
 # ibus-daemon spawns <exec> without PATH lookup, so the path must be absolute.
