@@ -284,6 +284,18 @@ impl PinyinEngine {
             return;
         }
 
+        // Long pinyin strings can produce a combinatorial number of code
+        // paths. Translation is deliberately capped so a pathological input
+        // never blocks key handling/deletion; the raw preedit stays editable.
+        const MAX_TRANSLATE_BYTES: usize = 32;
+        if self.input.len() > MAX_TRANSLATE_BYTES {
+            self.candidates.clear();
+            self.candidate_texts.clear();
+            self.preedit_display = self.input.clone();
+            self.caret = self.preedit_display.len() as i32;
+            return;
+        }
+
         if self.pipeline_active {
             self.compose_pipeline();
         } else {
@@ -420,12 +432,17 @@ impl PinyinEngine {
         let mut candidates: Vec<Arc<DictEntry>> = Vec::new();
         for (_end_pos, it) in collector.iter() {
             let mut iter = it.clone();
+            let mut loaded = 0;
             loop {
+                if loaded >= 32 || candidates.len() >= 256 {
+                    break;
+                }
                 match iter.peek() {
                     Some(entry) => {
                         if seen.insert(entry.text.clone()) {
                             candidates.push(entry);
                         }
+                        loaded += 1;
                         if !iter.next() {
                             break;
                         }

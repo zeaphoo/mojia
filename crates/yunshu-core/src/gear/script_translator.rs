@@ -156,13 +156,28 @@ impl Translator for ScriptTranslator {
         }
         let syllabifier = Arc::new(syllabifier);
 
+        // If the whole input has a normal full-pinyin reading, ignore
+        // abbreviation/completion edges for dictionary lookup. Long inputs
+        // otherwise generate a combinatorial number of code paths and made
+        // every keystroke very expensive.
+        let lookup_graph = if syllabifier.graph.interpreted_length == segment_text.len() {
+            let normal = normal_spelling_graph(&syllabifier.graph);
+            if has_path_to(&normal, segment_text.len()) {
+                normal
+            } else {
+                syllabifier.graph.clone()
+            }
+        } else {
+            syllabifier.graph.clone()
+        };
+
         // Query dictionaries
-        let phrase = dict.lookup(&syllabifier.graph, 0);
+        let phrase = dict.lookup(&lookup_graph, 0);
 
         let mut user_phrase: Option<UserDictEntryCollector> = None;
         if let Some(ref ud) = self.user_dict {
             let ud = ud.read().unwrap_or_else(|e| e.into_inner());
-            let collector = ud.lookup_syllable_graph(&syllabifier.graph, 0);
+            let collector = ud.lookup_syllable_graph(&lookup_graph, 0);
             if !collector.is_empty() {
                 user_phrase = Some(collector);
             }
@@ -175,8 +190,16 @@ impl Translator for ScriptTranslator {
         // Build the word graph used for automatic sentence composition.
         // Sentence making needs entries starting at every graph vertex, not
         // just at position 0 (the candidate list only starts at 0).
-        let sentence_graph = normal_spelling_graph(&syllabifier.graph);
-        let word_graph = build_sentence_graph(&sentence_graph, dict, segment_text.len());
+        // Building a word graph for every keystroke is expensive on long
+        // input. Keep sentence composition for normal sentence lengths and
+        // fall back to phrase candidates for pathological inputs so typing
+        // never blocks for seconds.
+        let word_graph = if self.max_sentences() > 0 && segment_text.len() <= 32 {
+            let sentence_graph = normal_spelling_graph(&syllabifier.graph);
+            Some(build_sentence_graph(&sentence_graph, dict, segment_text.len()))
+        } else {
+            None
+        };
 
         // Create the translation
         let mut translation = ScriptTranslation::new(
@@ -189,7 +212,7 @@ impl Translator for ScriptTranslator {
             Some(phrase),
             user_phrase,
             self.initial_quality(),
-            Some(word_graph),
+            word_graph,
         );
 
         Some(Box::new(translation))
@@ -765,6 +788,27 @@ impl Translation for ScriptTranslation {
     }
 }
 
+fn has_path_to(graph: &SyllableGraph, target: usize) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    let mut stack = vec![0usize];
+    while let Some(pos) = stack.pop() {
+        if pos == target {
+            return true;
+        }
+        if !seen.insert(pos) {
+            continue;
+        }
+        if let Some(ends) = graph.edges.get(&pos) {
+            for &end in ends.keys() {
+                if end <= target {
+                    stack.push(end);
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Sentence making uses only normal (full-pinyin) edges. Abbreviations and
 /// completions would otherwise let a sentence be composed from one-letter
 /// fragments, which is not what rime's poet does.
@@ -788,13 +832,17 @@ fn build_sentence_graph(
     let mut word_graph = WordGraph::new();
 
     for &start in graph.edges.keys() {
-        let collector = dictionary.lookup(graph, start);
+        let collector = dictionary.lookup_with_limits(graph, start, 1, 4);
         for (&end_pos, iter) in &collector {
             if end_pos > total_length {
                 continue;
             }
             let mut iter = iter.clone();
+            let mut loaded = 0;
             loop {
+                if loaded >= 16 {
+                    break;
+                }
                 let Some(entry) = iter.peek() else {
                     break;
                 };
@@ -804,6 +852,7 @@ fn build_sentence_graph(
                     .entry(end_pos)
                     .or_default()
                     .push(entry.clone());
+                loaded += 1;
                 if !iter.next() {
                     break;
                 }

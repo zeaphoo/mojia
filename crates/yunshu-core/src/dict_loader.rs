@@ -102,17 +102,44 @@ impl Dictionary {
     /// Each entry in the result maps an end position to an iterator of
     /// candidate DictEntry items that span from start_pos to end_pos.
     pub fn lookup(&self, graph: &SyllableGraph, start_pos: usize) -> DictEntryCollector {
-        let mut collector = DictEntryCollector::new();
+        self.lookup_with_limits(graph, start_pos, 2, 8)
+    }
 
-        for table in &self.tables {
+    /// Look up with explicit work limits. Sentence building uses stricter
+    /// limits because it queries every graph vertex on every keystroke.
+    pub fn lookup_with_limits(
+        &self,
+        graph: &SyllableGraph,
+        start_pos: usize,
+        max_accessors_per_end: usize,
+        max_entries_per_chunk: usize,
+    ) -> DictEntryCollector {
+        let mut collector = DictEntryCollector::new();
+        let max_chunks = (max_accessors_per_end * 16).max(1);
+        let mut chunks = 0usize;
+
+        'tables: for table in &self.tables {
             let table_results = table.query(graph, start_pos);
 
             for (&end_pos, accessors) in &table_results {
-                for accessor in accessors {
-                    let chunk = Self::accessor_to_chunk(accessor, table);
+                // Long inputs can produce dozens of code paths ending at the
+                // same position. The candidate window and poet only need the
+                // highest-weight few; materialising all of them dominates
+                // keystroke latency.
+                let mut chosen: Vec<&TableAccessor> = accessors.iter().collect();
+                chosen.sort_by(|a, b| {
+                    let wa = a.entry().map(|entry| entry.weight).unwrap_or(0.0);
+                    let wb = b.entry().map(|entry| entry.weight).unwrap_or(0.0);
+                    wb.partial_cmp(&wa).unwrap_or(std::cmp::Ordering::Equal)
+                });
+                for accessor in chosen.into_iter().take(max_accessors_per_end) {
+                    if chunks >= max_chunks {
+                        break 'tables;
+                    }
+                    let chunk = Self::accessor_to_chunk(accessor, table, max_entries_per_chunk);
                     let it = collector.entry(end_pos).or_insert_with(DictEntryIterator::new);
-                    let _remaining = it.entry_count();
                     it.add_chunk(chunk);
+                    chunks += 1;
                 }
             }
         }
@@ -121,15 +148,25 @@ impl Dictionary {
     }
 
     /// Convert a TableAccessor to a DictChunk for the DictEntryIterator.
-    fn accessor_to_chunk(accessor: &TableAccessor, table: &Table) -> DictChunk {
+    fn accessor_to_chunk(
+        accessor: &TableAccessor,
+        table: &Table,
+        max_entries: usize,
+    ) -> DictChunk {
         let mut entries = DictEntryList::new();
 
         // Build the code for these entries
         let code = accessor.index_code.clone();
 
-        // Iterate through the accessor's entries
+        // Iterate through the accessor's entries. The candidate window only
+        // needs the highest-weight homophones; materialising thousands of
+        // entries for long input made every keystroke O(dictionary matches).
         let mut acc = accessor.clone();
+        let mut loaded = 0;
         loop {
+            if loaded >= max_entries.max(1) {
+                break;
+            }
             match acc.entry() {
                 Some(entry) => {
                     let text = table.get_entry_text(entry.text_id)
@@ -157,6 +194,7 @@ impl Dictionary {
                         matching_code_size: 0,
                     });
                     entries.push(dict_entry);
+                    loaded += 1;
 
                     if !acc.next() {
                         break;
