@@ -39,6 +39,19 @@ use super::wire;
 /// Horizontal candidate layout, matching the ibus-rime default.
 const ORIENTATION_HORIZONTAL: i32 = 0;
 
+// `IBusInputPurpose` / `IBusInputHints` values we care about (ibus 1.5).
+const INPUT_PURPOSE_PASSWORD: u32 = 8;
+const INPUT_PURPOSE_PIN: u32 = 9;
+const INPUT_HINT_PRIVATE: u32 = 1 << 11;
+
+/// Password/PIN fields: the client asked us not to compose or remember
+/// anything. GTK/Qt report this through `SetContentType`, which ibus-daemon
+/// forwards to the engine as the `ContentType` property.
+fn is_sensitive_content(purpose: u32, hints: u32) -> bool {
+    matches!(purpose, INPUT_PURPOSE_PASSWORD | INPUT_PURPOSE_PIN)
+        || hints & INPUT_HINT_PRIVATE != 0
+}
+
 /// One coherent snapshot of what the panel should display.
 ///
 /// Produced by [`render`] from the core context. Used to suppress redundant
@@ -149,6 +162,10 @@ pub struct EngineState {
     gate: tokio::sync::Mutex<()>,
     /// Learned dictionary, shared by every input context of the process.
     user_dict: Option<Arc<std::sync::RwLock<UserDictionary>>>,
+    /// `(purpose, hints)` as reported by the client's `SetContentType`.
+    content_type: Mutex<(u32, u32)>,
+    /// Mode to restore once a password field loses focus.
+    ascii_before_sensitive: Mutex<Option<bool>>,
 }
 
 /// The per-context engine object.
@@ -242,6 +259,8 @@ impl YunshuEngine {
             rendered: Mutex::new(Rendered::default()),
             gate: tokio::sync::Mutex::new(()),
             user_dict,
+            content_type: Mutex::new((0, 0)),
+            ascii_before_sensitive: Mutex::new(None),
         });
 
         Self { state }
@@ -294,6 +313,46 @@ impl YunshuEngine {
             if dict.is_dirty() {
                 let _ = dict.flush_if_dirty();
             }
+        }
+    }
+
+    /// Whether the focused field asked for no composition (password/PIN).
+    fn is_sensitive(&self) -> bool {
+        let (purpose, hints) = *self.content_type.lock().unwrap_or_else(|e| e.into_inner());
+        is_sensitive_content(purpose, hints)
+    }
+
+    /// Force ASCII while a sensitive field has focus, then restore the user's
+    /// own mode. The user's preference (Shift/CapsLock/`InputMode`) is saved
+    /// and put back when the field goes away.
+    fn apply_forced_ascii(&self) {
+        let sensitive = self.is_sensitive();
+        let mut saved = self.ascii_before_sensitive.lock().unwrap_or_else(|e| e.into_inner());
+        let mut engine = self.engine();
+        let ctx = engine.context_mut();
+        if sensitive {
+            if saved.is_none() {
+                *saved = Some(ctx.get_option("ascii_mode"));
+            }
+            ctx.set_option("ascii_mode", true);
+        } else if let Some(previous) = saved.take() {
+            ctx.set_option("ascii_mode", previous);
+        }
+    }
+
+    /// Record a new content type and apply its mode. Returns `true` when the
+    /// field just became sensitive (any pending composition was dropped).
+    fn update_content_type(&self, purpose: u32, hints: u32) -> bool {
+        let was_sensitive = self.is_sensitive();
+        *self.content_type.lock().unwrap_or_else(|e| e.into_inner()) = (purpose, hints);
+        let sensitive = self.is_sensitive();
+        self.apply_forced_ascii();
+        if sensitive && !was_sensitive {
+            // Never commit a half-typed composition into a password field.
+            self.engine().reset();
+            true
+        } else {
+            false
         }
     }
 
@@ -686,6 +745,16 @@ impl YunshuEngine {
         let is_press = state & wire::IBUS_RELEASE_MASK == 0;
 
         let _gate = self.gate.lock().await;
+
+        // Password / PIN fields: let the application insert the character.
+        // Composing there would both leak the reading to the panel and give
+        // the user Chinese text in a field that expects a password.
+        if self.is_sensitive() {
+            self.sync_ui(&emitter).await;
+            self.sync_properties(&emitter).await;
+            return false;
+        }
+
         let action = {
             let mut engine = self.engine();
             engine.process_key(keyval, state, is_press)
@@ -702,6 +771,9 @@ impl YunshuEngine {
         let _gate = self.gate.lock().await;
         // Pick up changes written by the settings dialog.
         self.reload_config();
+        // `reload_config` re-reads `ascii_mode` from the config; a password
+        // field that still has focus must stay in ASCII.
+        self.apply_forced_ascii();
         let (ascii_mode, schema_name) = self.mode_snapshot();
         self.set_ascii_mode(ascii_mode);
         self.emit_register_properties(&emitter, ascii_mode, &schema_name)
@@ -723,6 +795,7 @@ impl YunshuEngine {
     async fn enable(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
         let _gate = self.gate.lock().await;
         self.reload_config();
+        self.apply_forced_ascii();
         let (ascii_mode, schema_name) = self.mode_snapshot();
         self.set_ascii_mode(ascii_mode);
         self.emit_register_properties(&emitter, ascii_mode, &schema_name)
@@ -750,6 +823,24 @@ impl YunshuEngine {
         self.forward_synthetic_key(&emitter, wire::keyval::DOWN).await;
     }
 
+    /// `IBusEngine.ContentType` — `(purpose, hints)` from the focused widget.
+    ///
+    /// ibus-daemon writes this through `org.freedesktop.DBus.Properties.Set`
+    /// whenever the client reports a new purpose (GTK/Qt do it for password
+    /// entries). Without it the engine cannot know it is typing a secret.
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn content_type(&self) -> (u32, u32) {
+        self.content_type.lock().unwrap_or_else(|e| e.into_inner()).to_owned()
+    }
+
+    #[zbus(property)]
+    fn set_content_type(&self, value: (u32, u32)) {
+        // Property writes cannot emit signals; the next key (or focus event)
+        // re-renders with the forced mode. Entering a password field always
+        // involves focus and at least one key, so nothing is lost.
+        self.update_content_type(value.0, value.1);
+    }
+
     async fn set_cursor_location(&self, x: i32, y: i32, w: i32, h: i32) {
         *self.cursor_rect.lock().unwrap_or_else(|e| e.into_inner()) = (x, y, w, h);
     }
@@ -763,6 +854,10 @@ impl YunshuEngine {
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) {
         let _gate = self.gate.lock().await;
+        if self.is_sensitive() && name == "InputMode" {
+            // Stays ASCII while a password field has focus.
+            return;
+        }
         match name.as_str() {
             "InputMode" => {
                 let (ascii_mode, schema_name) = {
@@ -1022,6 +1117,50 @@ mod tests {
             Some("你好"),
             "learned phrase should rank first in every context"
         );
+    }
+
+    #[test]
+    fn sensitive_fields_force_ascii_and_drop_the_composition() {
+        let engine = test_engine(None);
+        assert!(!engine.is_sensitive());
+
+        type_str(&engine, "nihao");
+        assert!(!render_now(&engine, 7).preedit.is_empty());
+
+        // GTK/Qt report IBUS_INPUT_PURPOSE_PASSWORD for password entries.
+        assert!(engine.update_content_type(INPUT_PURPOSE_PASSWORD, 0));
+        assert!(engine.is_sensitive());
+        let state = engine.engine();
+        assert!(state.context().get_option("ascii_mode"), "must be ASCII");
+        assert!(state.context().input.is_empty(), "composition must be dropped");
+        assert!(state.candidates().is_empty());
+        drop(state);
+
+        // Leaving the field restores the mode the user had.
+        assert!(!engine.update_content_type(0, 0));
+        assert!(!engine.is_sensitive());
+        assert!(!engine.engine().context().get_option("ascii_mode"));
+    }
+
+    #[test]
+    fn pin_and_private_hint_are_sensitive_too() {
+        assert!(is_sensitive_content(INPUT_PURPOSE_PIN, 0));
+        assert!(is_sensitive_content(0, INPUT_HINT_PRIVATE));
+        assert!(is_sensitive_content(INPUT_PURPOSE_PASSWORD, INPUT_HINT_PRIVATE));
+        assert!(!is_sensitive_content(0, 0));
+        assert!(!is_sensitive_content(1, 0)); // ALPHA
+        assert!(!is_sensitive_content(2, 0)); // DIGITS (still an IME field)
+    }
+
+    #[test]
+    fn sensitive_mode_does_not_clobber_the_users_ascii_preference() {
+        let engine = test_engine(None);
+        // User switched to ASCII, then focuses a password field and a normal
+        // field again: the ASCII preference must survive.
+        engine.engine().context_mut().set_option("ascii_mode", true);
+        assert!(engine.update_content_type(INPUT_PURPOSE_PASSWORD, 0));
+        assert!(!engine.update_content_type(0, 0));
+        assert!(engine.engine().context().get_option("ascii_mode"));
     }
 
     #[test]

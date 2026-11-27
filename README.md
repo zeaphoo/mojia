@@ -32,6 +32,16 @@ ibus-daemon 就是进程管理器**。
 context 共享；学习只发生在**真正的候选**被选中时（裸编码上屏不学习），落盘由
 后台线程每秒检查脏标记后完成。
 
+### 密码框
+
+引擎实现了 `org.freedesktop.IBus.Engine` 的 `ContentType` 属性。客户端（GTK/Qt）
+在密码框里会通过 `SetContentType` 报告 `IBUS_INPUT_PURPOSE_PASSWORD` / `PIN` 或
+`IBUS_INPUT_HINT_PRIVATE`，ibus-daemon 再以 `Properties.Set` 转给引擎：
+
+- 引擎强制 ASCII、丢弃未完成的组词（绝不把半截拼音上屏），面板指示器变 `A`；
+- 该字段内的按键**一律返回 false**，由应用自己插入拉丁字符，不经过组词；
+- 离开该字段后恢复用户原来的中/英模式（不写回配置）。
+
 ## 仓库结构
 
 ```
