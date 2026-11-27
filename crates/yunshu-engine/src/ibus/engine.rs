@@ -229,6 +229,14 @@ impl YunshuEngine {
         true
     }
 
+    fn invalidate_view(&self) {
+        let mut view = self.view.lock().unwrap_or_else(|e| e.into_inner());
+        view.generation = view.generation.wrapping_add(1);
+        view.items.clear();
+        view.preedit.clear();
+        view.selected = 0;
+    }
+
     fn schedule_compose(&self) {
         let (generation, input) = {
             let mut view = self.view.lock().unwrap_or_else(|e| e.into_inner());
@@ -744,6 +752,7 @@ impl YunshuEngine {
     /// Reset the composition and hide all UI.
     async fn reset_and_hide(&self, emitter: &SignalEmitter<'_>) {
         self.engine().reset();
+        self.invalidate_view();
         *self.menu_cursor.lock().unwrap_or_else(|e| e.into_inner()) = 0;
         *self.page.lock().unwrap_or_else(|e| e.into_inner()) = 0;
         let _ = Self::emit(emitter, [UiEvent::Hide]).await;
@@ -884,6 +893,12 @@ impl YunshuEngine {
         }
 
         let needs_compose = matches!(action, KeyAction::Consumed);
+        if matches!(action, KeyAction::Commit(_)) {
+            // Drop any in-flight composition result: otherwise the worker can
+            // re-show candidates for text that was just committed (e.g. after
+            // pressing Enter to commit an English word).
+            self.invalidate_view();
+        }
         let (handled, events) = if needs_compose {
             let (preedit_text, preedit_caret) = {
                 let engine = self.engine();
