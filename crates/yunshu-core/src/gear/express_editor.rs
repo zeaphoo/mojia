@@ -147,10 +147,9 @@ impl ExpressEditor {
     }
 
     fn cancel_composition(&self, ctx: &mut Context) -> bool {
-        if !ctx.clear_previous_segment() {
-            ctx.clear_input();
-            ctx.composition.clear();
-        }
+        // Escape cancels the whole current composition.
+        ctx.clear_input();
+        ctx.composition.clear();
         true
     }
 }
