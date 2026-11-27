@@ -397,14 +397,20 @@ impl YunshuEngine {
                 if preedit.is_empty() && candidates.is_empty() {
                     (true, vec![UiEvent::Hide])
                 } else {
+                    let page_size = self.config().menu.page_size.max(1);
+                    let selected = self.engine().selected_candidate_index();
+                    *self.page.lock().unwrap_or_else(|e| e.into_inner()) = selected / page_size;
+                    *self.menu_cursor.lock().unwrap_or_else(|e| e.into_inner()) =
+                        (selected % page_size) as u32;
                     let comments = self.engine().candidate_comments();
                     let items = self.page_items(&candidates, &comments);
+                    let cursor = (selected % page_size) as u32;
                     let caret = preedit.chars().take(caret.max(0) as usize).count() as u32;
                     (
                         true,
                         vec![
                             UiEvent::Preedit { text: preedit, caret, visible: true },
-                            UiEvent::Candidates { items, cursor: 0 },
+                            UiEvent::Candidates { items, cursor },
                         ],
                     )
                 }
@@ -481,18 +487,22 @@ impl YunshuEngine {
 
     /// Re-emit the current preedit/candidates (used by page/cursor moves).
     async fn resync(&self, emitter: &SignalEmitter<'_>) {
-        let (preedit, candidates, comments, cursor) = {
+        let page_size = self.config().menu.page_size.max(1);
+        let (preedit, candidates, comments, selected) = {
             let engine = self.engine();
             let preedit = engine.context().get_preedit();
             (
                 preedit.text,
                 engine.candidate_strings(),
                 engine.candidate_comments(),
-                *self.menu_cursor.lock().unwrap(),
+                engine.selected_candidate_index(),
             )
         };
+        *self.page.lock().unwrap_or_else(|e| e.into_inner()) = selected / page_size;
+        *self.menu_cursor.lock().unwrap_or_else(|e| e.into_inner()) =
+            (selected % page_size) as u32;
         let items = self.page_items(&candidates, &comments);
-        let cursor = cursor.min(items.len().saturating_sub(1) as u32);
+        let cursor = ((selected % page_size) as u32).min(items.len().saturating_sub(1) as u32);
 
         let mut events = Vec::new();
         if preedit.is_empty() && candidates.is_empty() {
@@ -560,7 +570,6 @@ impl YunshuEngine {
             });
         }
 
-        *self.page.lock().unwrap_or_else(|e| e.into_inner()) = 0;
         let (handled, events) = self.events_for(action);
 
         if handled {
@@ -615,6 +624,7 @@ impl YunshuEngine {
         let next = if page > 0 { page - 1 } else { last };
         *self.page.lock().unwrap_or_else(|e| e.into_inner()) = next;
         *self.menu_cursor.lock().unwrap_or_else(|e| e.into_inner()) = 0;
+        self.engine().highlight_candidate(next * page_size);
         self.resync(&emitter).await;
     }
 
@@ -626,14 +636,19 @@ impl YunshuEngine {
         let next = if page < last { page + 1 } else { 0 };
         *self.page.lock().unwrap_or_else(|e| e.into_inner()) = next;
         *self.menu_cursor.lock().unwrap_or_else(|e| e.into_inner()) = 0;
+        self.engine().highlight_candidate(next * page_size);
         self.resync(&emitter).await;
     }
 
     async fn cursor_up(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
-        {
+        let page_size = self.config().menu.page_size.max(1);
+        let page = *self.page.lock().unwrap_or_else(|e| e.into_inner());
+        let cursor = {
             let mut cursor = self.menu_cursor.lock().unwrap_or_else(|e| e.into_inner());
             *cursor = cursor.saturating_sub(1);
-        }
+            *cursor
+        };
+        self.engine().highlight_candidate(page * page_size + cursor as usize);
         self.resync(&emitter).await;
     }
 
@@ -643,12 +658,14 @@ impl YunshuEngine {
         let page = *self.page.lock().unwrap_or_else(|e| e.into_inner());
         let start = (page * page_size).min(total);
         let on_page = total.saturating_sub(start).min(page_size);
-        {
+        let cursor = {
             let mut cursor = self.menu_cursor.lock().unwrap_or_else(|e| e.into_inner());
             if (*cursor as usize) + 1 < on_page {
                 *cursor += 1;
             }
-        }
+            *cursor
+        };
+        self.engine().highlight_candidate(page * page_size + cursor as usize);
         self.resync(&emitter).await;
     }
 

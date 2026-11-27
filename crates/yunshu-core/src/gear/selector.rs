@@ -79,13 +79,25 @@ impl Selector {
     }
 
     fn load_config(&mut self) {
-        // Default key bindings from librime
-        // keymap 0: Horizontal | Stacked
-        // Up/Down = Previous/Next candidate, PgUp/PgDn = Previous/Next page
-        // keymap 1: Horizontal | Linear
-        // Left/Right = Previous/Next candidate, Up/Down = Previous/Next page
-        // keymap 2: Vertical | Stacked (mirrors H|S but right/left)
-        // keymap 3: Vertical | Linear (mirrors H|L)
+        use crate::key_event::Modifier;
+
+        // Default selector bindings (rime-ice / librime defaults):
+        // Up/Down = previous/next candidate, PageUp/PageDown = previous/next page.
+        let bindings = [
+            (0xFF52, "previous_candidate"), // Up
+            (0xFF54, "next_candidate"),     // Down
+            (0xFF55, "previous_page"),      // Prior / Page_Up
+            (0xFF56, "next_page"),          // Next / Page_Down
+        ];
+        for keymap in 0..4 {
+            for (keycode, action) in bindings {
+                self.key_binder.bind(
+                    KeyEvent::new(keycode, Modifier::empty()),
+                    action,
+                    keymap,
+                );
+            }
+        }
     }
 
     fn page_size(&self) -> usize {

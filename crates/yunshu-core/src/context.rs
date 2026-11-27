@@ -166,7 +166,7 @@ impl Context {
             .segments_mut()
             .segments()
             .iter()
-            .position(|s| s.status == SegmentStatus::Guess);
+            .position(|s| s.status != SegmentStatus::Confirmed);
 
         match seg_idx {
             Some(idx) => {

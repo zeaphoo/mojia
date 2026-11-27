@@ -593,6 +593,23 @@ impl PinyinEngine {
         }
     }
 
+    /// Move the highlighted candidate.
+    pub fn highlight_candidate(&mut self, index: usize) -> bool {
+        self.ctx.highlight(index)
+    }
+
+    /// Currently highlighted candidate index.
+    pub fn selected_candidate_index(&self) -> usize {
+        self.ctx
+            .composition
+            .segments()
+            .segments()
+            .iter()
+            .find(|segment| segment.status != SegmentStatus::Confirmed)
+            .map(|segment| segment.selected_index)
+            .unwrap_or(0)
+    }
+
     /// Get the current candidates as strings.
     pub fn candidate_strings(&self) -> Vec<String> {
         self.candidates.iter().map(|c| c.text.clone()).collect()
@@ -677,6 +694,19 @@ impl crate::Engine for PinyinEngine {
                 ProcessResult::Accepted => {
                     if !is_press {
                         return KeyAction::Forward;
+                    }
+                    // Navigation keys (Up/Down/PageUp/PageDown) do not change
+                    // the input. Recomputing would reset the highlighted
+                    // candidate, so just refresh the UI from the current menu.
+                    if self.input == self.ctx.input && !self.candidates.is_empty() {
+                        let preedit = self.ctx.get_preedit();
+                        self.preedit_display = preedit.text;
+                        self.caret = preedit.caret_pos as i32;
+                        return KeyAction::Update {
+                            preedit: self.preedit_display.clone(),
+                            caret: self.caret,
+                            candidates: self.candidate_texts.clone(),
+                        };
                     }
                     self.compose();
                     if self.ctx.input.is_empty() && !self.input.is_empty() {

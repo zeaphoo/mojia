@@ -81,9 +81,17 @@ impl ExpressEditor {
     // ── Action methods ─────────────────────────────────────────────
 
     fn confirm(&self, ctx: &mut Context) -> bool {
-        // Select the first candidate if nothing is selected yet; then commit
-        // the selected text (not the raw input).
-        if ctx.select(0) && ctx.commit() {
+        // Honour the currently highlighted candidate (Up/Down), falling back
+        // to the first candidate.
+        let index = ctx
+            .composition
+            .segments()
+            .segments()
+            .iter()
+            .find(|segment| segment.status != crate::segmentation::SegmentStatus::Confirmed)
+            .map(|segment| segment.selected_index)
+            .unwrap_or(0);
+        if ctx.select(index) && ctx.commit() {
             return true;
         }
         ctx.confirm_current_selection() || { ctx.commit(); true }
