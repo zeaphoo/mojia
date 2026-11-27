@@ -95,7 +95,7 @@ async fn main() -> Result<()> {
         tracing::info!(%exec, "component registered with ibus-daemon");
     }
 
-    wait_for_shutdown().await;
+    wait_for_shutdown(&connection).await;
     // Don't lose the last second of learning to a shutdown.
     if let Some(user_dict) = &user_dict_for_shutdown {
         if let Ok(mut dict) = user_dict.write() {
@@ -108,27 +108,43 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-async fn wait_for_shutdown() {
+async fn wait_for_shutdown(connection: &zbus::Connection) {
     use tokio::signal::unix::{signal, SignalKind};
 
     let mut term = match signal(SignalKind::terminate()) {
-        Ok(s) => s,
+        Ok(s) => Some(s),
         Err(err) => {
             tracing::warn!(error = %err, "cannot install SIGTERM handler");
-            return std::future::pending().await;
+            None
         }
     };
     let mut int = match signal(SignalKind::interrupt()) {
-        Ok(s) => s,
+        Ok(s) => Some(s),
         Err(err) => {
             tracing::warn!(error = %err, "cannot install SIGINT handler");
-            let _ = term.recv().await;
-            return;
+            None
         }
     };
 
+    // ibus-daemon owns this process: when it (or its private bus) goes away we
+    // must exit too, otherwise every `ibus restart` leaves an orphan engine
+    // behind holding the well-known name and ~25 MB of RSS.
+    let closed = connection.closed();
+    tokio::pin!(closed);
+
     tokio::select! {
-        _ = term.recv() => tracing::info!("SIGTERM received"),
-        _ = int.recv() => tracing::info!("SIGINT received"),
+        _ = closed => tracing::info!("IBus bus closed, exiting"),
+        _ = async {
+            match term.as_mut() {
+                Some(term) => { term.recv().await; }
+                None => std::future::pending::<()>().await,
+            }
+        } => tracing::info!("SIGTERM received"),
+        _ = async {
+            match int.as_mut() {
+                Some(int) => { int.recv().await; }
+                None => std::future::pending::<()>().await,
+            }
+        } => tracing::info!("SIGINT received"),
     }
 }
