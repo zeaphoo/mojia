@@ -29,7 +29,7 @@ pub enum TipsLevel {
 #[derive(Debug)]
 pub struct Simplifier {
     ticket: Ticket,
-    opencc: Option<Opencc>,
+    opencc: Option<Arc<Opencc>>,
     name_space: String,
     tips_level: TipsLevel,
     show_in_comment: bool,
@@ -42,6 +42,24 @@ pub struct Simplifier {
 
 impl Simplifier {
     pub fn new(ticket: Ticket, opencc: Option<Opencc>) -> Self {
+        let opencc = opencc.map(Arc::new);
+        let mut simplifier = Simplifier {
+            ticket,
+            opencc,
+            name_space: "simplifier".to_string(),
+            tips_level: TipsLevel::None,
+            show_in_comment: false,
+            inherit_comment: false,
+            comment_formatter: Projection::new(),
+            random: false,
+            option_name: "simplification".to_string(),
+            excluded_types: HashSet::new(),
+        };
+        simplifier.load_config();
+        simplifier
+    }
+
+    pub fn from_shared(ticket: Ticket, opencc: Option<Arc<Opencc>>) -> Self {
         let mut simplifier = Simplifier {
             ticket,
             opencc,

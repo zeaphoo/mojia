@@ -232,12 +232,8 @@ impl PinyinEngine {
                     ) as Arc<dyn Filter>);
                 }
                 if klass == "simplifier" {
-                    let opencc = crate::gear::Opencc::with_system(
-                        &crate::resource::data_opencc_dir(),
-                        "s2t",
-                    );
-                    if !opencc.is_empty() {
-                        return Some(Arc::new(crate::gear::Simplifier::new(
+                    if let Some(opencc) = crate::resource::shared_opencc() {
+                        return Some(Arc::new(crate::gear::Simplifier::from_shared(
                             ticket,
                             Some(opencc),
                         )) as Arc<dyn Filter>);

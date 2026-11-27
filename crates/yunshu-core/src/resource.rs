@@ -236,3 +236,23 @@ pub fn data_opencc_dir() -> std::path::PathBuf {
         .unwrap_or_else(|_| std::path::PathBuf::from("."));
     base.join("yunshu").join("opencc")
 }
+
+
+/// Process-wide OpenCC backend shared by every engine/context.
+///
+/// Building the OpenCC dictionaries is expensive; doing it for each input
+/// context caused a noticeable first-key delay when opening a new app.
+pub fn shared_opencc() -> Option<std::sync::Arc<crate::gear::Opencc>> {
+    use std::sync::OnceLock;
+    static OPENCC: OnceLock<Option<std::sync::Arc<crate::gear::Opencc>>> = OnceLock::new();
+    OPENCC
+        .get_or_init(|| {
+            let opencc = crate::gear::Opencc::with_system(&data_opencc_dir(), "s2t");
+            if opencc.is_empty() {
+                None
+            } else {
+                Some(std::sync::Arc::new(opencc))
+            }
+        })
+        .clone()
+}
