@@ -81,6 +81,11 @@ impl ExpressEditor {
     // ── Action methods ─────────────────────────────────────────────
 
     fn confirm(&self, ctx: &mut Context) -> bool {
+        // Select the first candidate if nothing is selected yet; then commit
+        // the selected text (not the raw input).
+        if ctx.select(0) && ctx.commit() {
+            return true;
+        }
         ctx.confirm_current_selection() || { ctx.commit(); true }
     }
 
