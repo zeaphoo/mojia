@@ -85,6 +85,9 @@ fn build_ui(app: &gtk::Application) {
         .title("云书输入法 首选项")
         .default_width(420)
         .resizable(false)
+        // A modal dialog is placed in the centre of the screen by GNOME/GTK
+        // instead of the top-left corner used for ordinary application windows.
+        .modal(true)
         .build();
 
     let root = gtk::Box::new(gtk::Orientation::Vertical, 18);
