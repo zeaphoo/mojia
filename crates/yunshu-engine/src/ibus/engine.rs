@@ -285,9 +285,37 @@ impl YunshuEngine {
             .name("yunshu-compose".to_string())
             .spawn(move || {
                 let mut composer = composer;
+                const SHORT_INPUT: usize = 10;
+                const DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(60);
+                const MAX_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(140);
+
                 while let Ok(mut job) = compose_rx.recv() {
-                    // Coalesce bursts of keystrokes: only the latest input
-                    // needs a candidate list.
+                    // Short inputs compose immediately. Longer inputs wait
+                    // briefly for typing to settle so a whole sentence is not
+                    // recomputed for every keystroke.
+                    if job.input.len() > SHORT_INPUT {
+                        let started = std::time::Instant::now();
+                        loop {
+                            let elapsed = started.elapsed();
+                            let remaining = MAX_DEBOUNCE.saturating_sub(elapsed);
+                            if remaining.is_zero() {
+                                break;
+                            }
+                            let wait = DEBOUNCE.min(remaining);
+                            match compose_rx.recv_timeout(wait) {
+                                Ok(next) => {
+                                    job = next;
+                                    if job.input.len() <= SHORT_INPUT {
+                                        break;
+                                    }
+                                }
+                                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                            }
+                        }
+                    }
+
+                    // Drop jobs superseded while debouncing.
                     while let Ok(next) = compose_rx.try_recv() {
                         job = next;
                     }
@@ -338,15 +366,27 @@ impl YunshuEngine {
                         continue;
                     }
                     view.generation = result.generation;
-                    view.preedit = result.snapshot.preedit.clone();
-                    view.caret = result.snapshot.caret;
+                    // The preedit always comes from the live input state.
+                    // Using the composer's (possibly older) snapshot made the
+                    // caret/text jump backwards or disappear.
+                    let (preedit, caret) = {
+                        let mut engine = state
+                            .engine
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        engine.set_composed_candidates(&result.snapshot.candidates);
+                        let preedit = engine.context().get_preedit();
+                        if preedit.text.is_empty() {
+                            let input = engine.context().input.clone();
+                            (input.clone(), input.len() as i32)
+                        } else {
+                            (preedit.text, preedit.caret_pos as i32)
+                        }
+                    };
+                    view.preedit = preedit.clone();
+                    view.caret = caret;
                     view.items = result.snapshot.candidates.clone();
                     view.selected = view.selected.min(view.items.len().saturating_sub(1));
-                    state
-                        .engine
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .set_composed_candidates(&view.items);
                     view_events(
                         &view.preedit,
                         view.caret,
@@ -766,10 +806,25 @@ impl YunshuEngine {
                         return true;
                     }
                 }
-                // Candidates are still being composed: don't commit raw
-                // pinyin, just wait for the background result.
-                if !self.engine().context().input.is_empty() {
-                    self.schedule_compose();
+                // Candidates are still being composed. Space is an explicit
+                // commit action, so compute this one synchronously and commit
+                // the first candidate instead of swallowing the space (which
+                // made consecutive phrases concatenate into one input).
+                let input = self.engine().context().input.clone();
+                if !input.is_empty() {
+                    let action = {
+                        let mut engine = self.engine();
+                        let _ = engine.compose_now();
+                        engine.choose_candidate(0)
+                    };
+                    {
+                        let mut view = self.view.lock().unwrap_or_else(|e| e.into_inner());
+                        view.generation = view.generation.wrapping_add(1);
+                        view.items.clear();
+                        view.selected = 0;
+                    }
+                    let (_, events) = self.events_for(action);
+                    let _ = Self::emit(&emitter, events).await;
                     return true;
                 }
             } else if keyval == 0xFF52 || keyval == 0xFF54 {
@@ -830,21 +885,26 @@ impl YunshuEngine {
 
         let needs_compose = matches!(action, KeyAction::Consumed);
         let (handled, events) = if needs_compose {
-            let preedit = self.engine().context().get_preedit();
-            let events = if preedit.text.is_empty() {
+            let (preedit_text, preedit_caret) = {
+                let engine = self.engine();
+                let preedit = engine.context().get_preedit();
+                if preedit.text.is_empty() {
+                    let input = engine.context().input.clone();
+                    (input.clone(), input.len() as u32)
+                } else {
+                    (preedit.text, preedit.caret_pos as u32)
+                }
+            };
+            let events = if preedit_text.is_empty() {
                 vec![UiEvent::Hide]
             } else {
-                vec![
-                    UiEvent::Preedit {
-                        text: preedit.text,
-                        caret: preedit.caret_pos as u32,
-                        visible: true,
-                    },
-                    UiEvent::Candidates {
-                        items: Vec::new(),
-                        cursor: 0,
-                    },
-                ]
+                // Only update the preedit. Hiding the lookup table here made
+                // the candidate window flicker/disappear on every keystroke.
+                vec![UiEvent::Preedit {
+                    text: preedit_text,
+                    caret: preedit_caret,
+                    visible: true,
+                }]
             };
             (true, events)
         } else {

@@ -190,11 +190,16 @@ impl Translator for ScriptTranslator {
         // Build the word graph used for automatic sentence composition.
         // Sentence making needs entries starting at every graph vertex, not
         // just at position 0 (the candidate list only starts at 0).
-        // Building a word graph for every keystroke is expensive on long
-        // input. Keep sentence composition for normal sentence lengths and
-        // fall back to phrase candidates for pathological inputs so typing
-        // never blocks for seconds.
-        let word_graph = if self.max_sentences() > 0 && segment_text.len() <= 64 {
+        // Don't build a sentence graph when a dictionary phrase already
+        // covers the whole input, or when the input is pathologically long.
+        let has_full_phrase = phrase
+            .get(&segment_text.len())
+            .map(|iter| iter.entry_count() > 0)
+            .unwrap_or(false);
+        let word_graph = if self.max_sentences() > 0
+            && !has_full_phrase
+            && segment_text.len() <= 64
+        {
             let sentence_graph = normal_spelling_graph(&syllabifier.graph);
             Some(build_sentence_graph(&sentence_graph, dict, segment_text.len()))
         } else {
@@ -831,7 +836,13 @@ fn build_sentence_graph(
 ) -> WordGraph {
     let mut word_graph = WordGraph::new();
 
+    let started = std::time::Instant::now();
+    const SENTENCE_GRAPH_BUDGET_MS: u128 = 20;
+
     for &start in graph.edges.keys() {
+        if started.elapsed().as_millis() > SENTENCE_GRAPH_BUDGET_MS {
+            break;
+        }
         let collector = dictionary.lookup_with_limits(graph, start, 1, 4);
         for (&end_pos, iter) in &collector {
             if end_pos > total_length {

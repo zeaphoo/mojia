@@ -731,8 +731,12 @@ impl PinyinEngine {
     fn refresh_preedit_only(&mut self) {
         let preedit = self.ctx.get_preedit();
         self.input = self.ctx.input.clone();
-        self.preedit_display = preedit.text;
-        self.caret = preedit.caret_pos as i32;
+        self.preedit_display = if preedit.text.is_empty() {
+            self.input.clone()
+        } else {
+            preedit.text
+        };
+        self.caret = self.preedit_display.len() as i32;
     }
 }
 
