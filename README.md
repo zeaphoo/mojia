@@ -16,6 +16,22 @@ GTK/Qt/Electron 应用
 没有常驻 daemon，没有私有 socket，没有自定义 IPC 协议：**D-Bus 就是 IPC，
 ibus-daemon 就是进程管理器**。
 
+### 引擎 ↔ 面板同步模型
+
+每个 IBus input context 只有一个 `PinyinEngine`，它是唯一权威状态。
+`ProcessKeyEvent` / `PageUp` / `CandidateClicked` / 属性切换等入口都同步调用
+核心，然后由同一个 `render()` 把「预编辑 + 当前页候选 + 属性」投影成 IBus
+信号，并且只发送与上一次不同的部分。因此面板永远看到同一份快照：
+不会出现「候选来自上一次输入、预编辑来自这一次」的撕裂，也不可能在提交之后
+再弹出陈旧候选窗。
+
+这与 ibus-rime 的形状一致：`process_key` → `update_ui()`，UI 是状态投影而不是
+事件流。按键路径上不做磁盘 I/O，也不等待后台线程。
+
+用户词库（`~/.local/share/yunshu/userdb`）在进程内只有一份，由所有 input
+context 共享；学习只发生在**真正的候选**被选中时（裸编码上屏不学习），落盘由
+后台线程每秒检查脏标记后完成。
+
 ## 仓库结构
 
 ```

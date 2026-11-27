@@ -556,28 +556,38 @@ impl PinyinEngine {
     }
 
     /// Load (or create) the learned dictionary at `path`.
+    ///
+    /// Prefer [`load_user_dictionary`] when several engine contexts should
+    /// share one user dictionary (as the IBus frontend does).
     pub fn load_user_dictionary(&mut self, path: &Path) -> bool {
-        let db = UserDb::new("pinyin", &path.to_string_lossy());
-        let mut user_dict = UserDictionary::new("pinyin", db);
-        if !user_dict.load() {
-            return false;
-        }
-
-        if let Some(dictionary) = &self.dictionary {
-            let prism = dictionary.prism();
-            for id in 0..prism.num_syllables() as i32 {
-                if let Some(syllable) = prism.get_syllable(id) {
-                    user_dict.add_syllable(syllable, id);
-                }
+        match load_user_dictionary(self.dictionary.as_deref(), path) {
+            Some(dict) => {
+                self.set_user_dictionary(dict);
+                true
             }
+            None => false,
         }
-
-        self.set_user_dictionary(Arc::new(RwLock::new(user_dict)));
-        true
     }
 
     fn learn_commit(&mut self, text: &str) {
         if text.is_empty() || self.input.is_empty() {
+            return;
+        }
+        // Only genuine candidates are memorised, never the raw code.
+        //
+        // Return (`commit_raw_input`) and `commit_code` both land here with
+        // text == input; librime avoids this by only memorising the selected
+        // `Phrase` entries (see `Memory::ProcessSegmentOnCommit`), so a raw
+        // pinyin string can never become a candidate of itself.
+        if text == self.input {
+            return;
+        }
+        let normalize = |s: &str| -> String {
+            s.chars()
+                .filter(|c| !matches!(c, '\'' | ' ' | '\t'))
+                .collect()
+        };
+        if normalize(text) == normalize(&self.input) {
             return;
         }
         let code = if let Some(dictionary) = self.dictionary.clone() {
@@ -590,7 +600,7 @@ impl PinyinEngine {
                 .collect::<Vec<_>>()
                 .join(" ")
         };
-        if code.is_empty() || code == self.input {
+        if code.is_empty() {
             return;
         }
         for translator in &mut self.translators {
@@ -658,7 +668,10 @@ pub struct ComposeSnapshot {
 }
 
 impl PinyinEngine {
-    /// Compose an arbitrary input string (used by the background composer).
+    /// Compose an arbitrary input string from scratch.
+    ///
+    /// Batch/offline helper: it resets the engine, so it must not be used
+    /// interleaved with live key handling.
     pub fn compose_input(&mut self, input: &str) -> ComposeSnapshot {
         self.reset();
         self.input = input.to_string();
@@ -676,7 +689,11 @@ impl PinyinEngine {
         }
     }
 
-    /// Install candidates computed by the background composer.
+    /// Install an externally computed candidate list.
+    ///
+    /// Batch helper for frontends that compose elsewhere; the resulting
+    /// `DictEntry`s carry no code/weight metadata, so selection and learning
+    /// through them are lossy.
     pub fn set_composed_candidates(&mut self, items: &[(String, String)]) {
         self.candidates = items
             .iter()
@@ -704,12 +721,14 @@ impl PinyinEngine {
 }
 
 impl PinyinEngine {
-    /// Process a key without the expensive candidate composition step.
+    /// Process a key without candidate composition.
     ///
-    /// The frontend uses this on its D-Bus thread: processor state and
-    /// commits happen immediately, while candidate generation is scheduled on
-    /// a worker thread. Returns `Consumed` when the caller should schedule
-    /// `compose_now()`.
+    /// Only the processor chain and the input buffer are updated; `Consumed`
+    /// means "the key was eaten, recompute later with [`Self::compose_now`]".
+    /// Frontends that can afford the full `process_key` (a keystroke costs
+    /// ~1-2 ms with a real dictionary) should not use this: splitting key
+    /// handling from composition leaves preedit and candidates describing
+    /// different inputs.
     pub fn process_key_fast(&mut self, keyval: u32, state: u32, is_press: bool) -> KeyAction {
         self.process_key_inner(keyval, state, is_press, false)
     }
@@ -974,6 +993,34 @@ fn parse_prescription(prescription: &str) -> (String, String) {
         let klass = prescription.to_string();
         (klass.clone(), klass)
     }
+}
+
+/// Load (or create) a user dictionary for `dictionary` at `path`.
+///
+/// The returned handle is meant to be shared by every engine context of the
+/// frontend: one in-memory copy, one writer, one file. Loading a private copy
+/// per input context used to mean that contexts could not see each other's
+/// learned phrases and that every flush rewrote the file from stale state.
+pub fn load_user_dictionary(
+    dictionary: Option<&Dictionary>,
+    path: &Path,
+) -> Option<Arc<RwLock<UserDictionary>>> {
+    let db = UserDb::new("pinyin", &path.to_string_lossy());
+    let mut user_dict = UserDictionary::new("pinyin", db);
+    if !user_dict.load() {
+        return None;
+    }
+
+    if let Some(dictionary) = dictionary {
+        let prism = dictionary.prism();
+        for id in 0..prism.num_syllables() as i32 {
+            if let Some(syllable) = prism.get_syllable(id) {
+                user_dict.add_syllable(syllable, id);
+            }
+        }
+    }
+
+    Some(Arc::new(RwLock::new(user_dict)))
 }
 
 /// Create a new PinyinEngine by compiling rime-ice dictionaries at runtime.

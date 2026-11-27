@@ -146,7 +146,10 @@ pub struct Table {
     data: Arc<Backing>,
     num_syllables: usize,
     num_entries: usize,
-    syllabary: Vec<String>,
+    /// Syllable id → syllable text. Shared so cloning a `Table` into a
+    /// `TableAccessor` is refcount-only: queries create thousands of
+    /// accessors and a deep clone of this vector dominated lookup time.
+    syllabary: Arc<Vec<String>>,
     syllabary_pool: u32,
     strings_pool: u32,
     heads_off: u32,
@@ -434,7 +437,7 @@ impl Table {
             data: Arc::new(Backing::Owned(Arc::new(blob.buf))),
             num_syllables: syllabary.len(),
             num_entries,
-            syllabary,
+            syllabary: Arc::new(syllabary),
             syllabary_pool,
             strings_pool,
             heads_off,
@@ -483,14 +486,16 @@ impl Table {
             data: Arc::new(backing),
             num_syllables,
             num_entries,
-            syllabary: Vec::new(),
+            syllabary: Arc::new(Vec::new()),
             syllabary_pool,
             strings_pool,
             heads_off,
         };
-        table.syllabary = (0..num_syllables)
-            .filter_map(|id| table.pool_string(syllabary_pool, id as u32).map(str::to_owned))
-            .collect();
+        table.syllabary = Arc::new(
+            (0..num_syllables)
+                .filter_map(|id| table.pool_string(syllabary_pool, id as u32).map(str::to_owned))
+                .collect(),
+        );
         table.num_syllables = table.syllabary.len();
         Ok(table)
     }

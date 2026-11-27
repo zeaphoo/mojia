@@ -192,6 +192,17 @@ impl Clone for UserDictEntryIterator {
 
 // ── DfsState ───────────────────────────────────────────────────────────────
 
+/// Budget for one user-dictionary traversal.
+///
+/// The syllable graph of an unsegmented pinyin string has exponentially many
+/// paths ("jintiantianqih" alone yields thousands). librime never enumerates
+/// them: its `DfsLookup()` prunes with a sorted DB cursor (`IsPrefixMatch`) and
+/// has a depth limit. We do the same with a prefix index plus a hard budget so
+/// one lookup can never stall the key path.
+const MAX_DFS_NODES: usize = 1024;
+/// Longest phrase (in syllables) we bother matching.
+const MAX_CODE_SYLLABLES: usize = 16;
+
 /// State for DFS traversal of the syllable graph.
 #[derive(Debug, Clone)]
 struct DfsState {
@@ -201,6 +212,8 @@ struct DfsState {
     positions: Vec<usize>,
     /// Whether the current path contains completions (undefined syllables).
     has_completion: bool,
+    /// Graph nodes visited so far (bounded by `MAX_DFS_NODES`).
+    nodes: usize,
 }
 
 impl DfsState {
@@ -209,6 +222,7 @@ impl DfsState {
             code: Vec::new(),
             positions: Vec::new(),
             has_completion: false,
+            nodes: 0,
         }
     }
 }
@@ -225,6 +239,11 @@ pub struct UserDictionary {
     db: UserDb,
     /// In-memory entry cache keyed by "code\ttext".
     entries: HashMap<String, UserDictEntry>,
+    /// Sorted code → keys ("code\ttext") index.
+    ///
+    /// Used to prune the syllable-graph traversal: a branch is only followed
+    /// while some learned phrase still has the accumulated code as a prefix.
+    by_code: BTreeMap<String, Vec<String>>,
     /// Syllable-to-text mapping (from attached table).
     syllabary: HashMap<String, SyllableId>,
     /// Reverse: syllable_id → text.
@@ -232,6 +251,8 @@ pub struct UserDictionary {
     tick: TickCount,
     transaction_pending: Vec<(String, UserDictEntry)>,
     in_transaction: bool,
+    /// In-memory state differs from what is on disk.
+    dirty: bool,
 }
 
 impl UserDictionary {
@@ -240,11 +261,13 @@ impl UserDictionary {
             name: name.to_string(),
             db,
             entries: HashMap::new(),
+            by_code: BTreeMap::new(),
             syllabary: HashMap::new(),
             rev_syllabary: HashMap::new(),
             tick: 0,
             transaction_pending: Vec::new(),
             in_transaction: false,
+            dirty: false,
         }
     }
 
@@ -271,6 +294,26 @@ impl UserDictionary {
     /// Whether the dictionary is read-only.
     pub fn readonly(&self) -> bool {
         false
+    }
+
+    /// Whether there are in-memory changes that have not reached the disk.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    /// Persist pending changes, if any.
+    ///
+    /// Rewriting the whole user database is far too slow for the key path, so
+    /// callers run this on a background thread (see `yunshu-engine`'s flusher).
+    pub fn flush_if_dirty(&mut self) -> bool {
+        if !self.dirty {
+            return true;
+        }
+        let ok = self.db.flush();
+        if ok {
+            self.dirty = false;
+        }
+        ok
     }
 
     // ── Load / Persist ──────────────────────────────────────────────────
@@ -304,7 +347,32 @@ impl UserDictionary {
                 },
             );
         }
+        self.rebuild_code_index();
+        self.dirty = false;
         true
+    }
+
+    /// Rebuild `by_code` from `entries`.
+    fn rebuild_code_index(&mut self) {
+        self.by_code.clear();
+        for (key, entry) in &self.entries {
+            self.by_code
+                .entry(entry.code.clone())
+                .or_default()
+                .push(key.clone());
+        }
+    }
+
+    /// Whether any learned phrase has `prefix` as a code prefix.
+    ///
+    /// This is the pruning predicate of the DFS: without it the traversal
+    /// enumerates every possible segmentation of the input.
+    fn has_code_prefix(&self, prefix: &str) -> bool {
+        use std::ops::Bound;
+        self.by_code
+            .range::<str, _>((Bound::Included(prefix), Bound::Unbounded))
+            .next()
+            .is_some_and(|(code, keys)| code.starts_with(prefix) && !keys.is_empty())
     }
 
     /// Register a syllable from the system dictionary so user entries can be
@@ -329,8 +397,8 @@ impl UserDictionary {
     /// Update the tick count in the database.
     pub fn update_tick_count(&mut self, increment: TickCount) -> bool {
         self.tick += increment;
-        self.db
-            .put("__tick__", &self.tick.to_string());
+        self.db.put("__tick__", &self.tick.to_string());
+        self.dirty = true;
         true
     }
 
@@ -494,99 +562,107 @@ impl UserDictionary {
         start_pos: usize,
     ) -> BTreeMap<usize, UserDictEntryIterator> {
         let mut collector: BTreeMap<usize, UserDictEntryIterator> = BTreeMap::new();
+        // Nothing learned yet: the traversal cannot produce anything.
+        if self.by_code.is_empty() {
+            return collector;
+        }
         let mut state = DfsState::new();
         state.positions.push(start_pos);
+        let mut prefix = String::new();
 
-        self.dfs_lookup(graph, start_pos, String::new(), &mut state, &mut collector);
+        self.dfs_lookup(graph, start_pos, &mut prefix, &mut state, &mut collector);
 
         collector
     }
 
     /// Internal DFS traversal of the syllable graph.
     ///
-    /// At each position, explores all outgoing edges (syllable -> end_pos),
-    /// accumulates the code prefix, and checks for matching user entries.
+    /// At each position, explores the outgoing edges (syllable -> end_pos),
+    /// accumulates the code prefix, and recruits entries whose code equals it.
+    /// A branch is only expanded while a learned phrase still has the
+    /// accumulated prefix; the number of visited nodes per call is bounded.
     fn dfs_lookup(
         &self,
         graph: &crate::syllable_graph::SyllableGraph,
         current_pos: usize,
-        current_prefix: String,
+        prefix: &mut String,
         state: &mut DfsState,
         collector: &mut BTreeMap<usize, UserDictEntryIterator>,
     ) {
-        // Get edges from current position
-        if let Some(edges) = graph.edges.get(&current_pos) {
-            for (end_pos, spellings) in edges {
-                for (syllable_id, props) in spellings {
-                    if props.spelling_type == SpellingType::Invalid {
-                        continue;
-                    }
+        if state.nodes >= MAX_DFS_NODES || state.code.len() >= MAX_CODE_SYLLABLES {
+            return;
+        }
+        let Some(edges) = graph.edges.get(&current_pos) else {
+            return;
+        };
+        let base_len = prefix.len();
 
-                    state.has_completion =
-                        state.has_completion || props.spelling_type == SpellingType::Completion;
+        for (end_pos, spellings) in edges {
+            for (syllable_id, props) in spellings {
+                if props.spelling_type == SpellingType::Invalid {
+                    continue;
+                }
+                state.nodes += 1;
+                if state.nodes > MAX_DFS_NODES {
+                    prefix.truncate(base_len);
+                    return;
+                }
+                state.has_completion =
+                    state.has_completion || props.spelling_type == SpellingType::Completion;
 
-                    // Build the code prefix for this path
-                    let syllable_text = self
-                        .rev_syllabary
-                        .get(syllable_id)
-                        .cloned()
-                        .unwrap_or_else(|| syllable_id.to_string());
+                // Extend the code prefix in place (no allocation per edge).
+                if !prefix.is_empty() {
+                    prefix.push(' ');
+                }
+                match self.rev_syllabary.get(syllable_id) {
+                    Some(syllable) => prefix.push_str(syllable),
+                    None => prefix.push_str(&syllable_id.to_string()),
+                }
 
-                    let new_prefix = if current_prefix.is_empty() {
-                        syllable_text.clone()
-                    } else {
-                        format!("{} {}", current_prefix, syllable_text)
-                    };
-
-                    // Look up entries matching this prefix in the in-memory cache
-                    let mut matches: Vec<Arc<DictEntry>> = Vec::new();
-                    for entry in self.entries.values() {
+                if let Some(keys) = self.by_code.get(prefix.as_str()) {
+                    let iter = collector
+                        .entry(*end_pos)
+                        .or_insert_with(UserDictEntryIterator::new);
+                    let mut recruited = false;
+                    for key in keys {
+                        let Some(entry) = self.entries.get(key) else {
+                            continue;
+                        };
                         if entry.commit_count <= 0 {
                             continue;
                         }
-                        if entry.code == new_prefix {
-                            let credibility = props.credibility;
-                            let decayed_weight =
-                                formula_d(entry.weight, entry.tick, self.tick)
-                                    + formula_p(entry.commit_count);
-
-                            matches.push(Arc::new(DictEntry {
-                                text: entry.text.clone(),
-                                comment: String::new(),
-                                preedit: new_prefix.clone(),
-                                code: crate::syllable_id::Code::new(),
-                                custom_code: entry.code.clone(),
-                                weight: decayed_weight,
-                                quality_len: 0.0,
-                                commit_count: entry.commit_count,
-                                remaining_code_length: 0,
-                                matching_code_size: new_prefix.len(),
-                            }));
-                        }
+                        let decayed_weight =
+                            formula_d(entry.weight, entry.tick, self.tick)
+                                + formula_p(entry.commit_count);
+                        iter.add(Arc::new(DictEntry {
+                            text: entry.text.clone(),
+                            comment: String::new(),
+                            preedit: prefix.clone(),
+                            code: crate::syllable_id::Code::new(),
+                            custom_code: entry.code.clone(),
+                            weight: decayed_weight,
+                            quality_len: 0.0,
+                            commit_count: entry.commit_count,
+                            remaining_code_length: 0,
+                            matching_code_size: prefix.len(),
+                        }));
+                        recruited = true;
                     }
-
-                    if !matches.is_empty() {
-                        matches.sort_by(|a, b| {
-                            b.weight
-                                .partial_cmp(&a.weight)
-                                .unwrap_or(std::cmp::Ordering::Equal)
-                        });
-
-                        let iter = collector.entry(*end_pos).or_insert_with(UserDictEntryIterator::new);
-                        for m in matches {
-                            iter.add(m);
-                        }
+                    if recruited {
                         iter.sort();
                     }
+                }
 
-                    // Continue DFS from end_pos
-                    let end_prefix = new_prefix.clone();
+                // Prune: only descend while a learned phrase can still match.
+                if self.has_code_prefix(prefix) {
                     state.code.push(*syllable_id);
                     state.positions.push(*end_pos);
-                    self.dfs_lookup(graph, *end_pos, end_prefix, state, collector);
+                    self.dfs_lookup(graph, *end_pos, prefix, state, collector);
                     state.positions.pop();
                     state.code.pop();
                 }
+
+                prefix.truncate(base_len);
             }
         }
     }
@@ -603,6 +679,7 @@ impl UserDictionary {
         let key = format!("{}\t{}", code, text);
         self.tick += 1;
 
+        let is_new = !self.entries.contains_key(&key);
         let entry = self
             .entries
             .entry(key.clone())
@@ -613,6 +690,12 @@ impl UserDictionary {
                 tick: self.tick,
                 commit_count: 0,
             });
+        if is_new {
+            self.by_code
+                .entry(code.to_string())
+                .or_default()
+                .push(key.clone());
+        }
 
         match commit_count_delta.cmp(&0) {
             std::cmp::Ordering::Greater => {
@@ -662,6 +745,11 @@ impl UserDictionary {
     }
 
     /// Commit pending transaction to the database.
+    ///
+    /// Only updates the in-memory database and marks it dirty: writing (and
+    /// flushing) the whole file here used to happen on the key-handling thread
+    /// and cost milliseconds per commit. The engine flushes on a background
+    /// thread via `flush_if_dirty()`.
     pub fn commit_pending_transaction(&mut self) -> bool {
         self.in_transaction = false;
         for (key, entry) in &self.transaction_pending {
@@ -669,7 +757,8 @@ impl UserDictionary {
             self.db.put(key, &value);
         }
         self.transaction_pending.clear();
-        self.db.flush()
+        self.dirty = true;
+        true
     }
 
     /// Revert the pending transaction.
