@@ -136,7 +136,11 @@ impl Dictionary {
                     if chunks >= max_chunks {
                         break 'tables;
                     }
-                    let chunk = Self::accessor_to_chunk(accessor, table, max_entries_per_chunk);
+                    let Some(chunk) =
+                        Self::accessor_to_chunk(accessor, table, max_entries_per_chunk)
+                    else {
+                        continue;
+                    };
                     let it = collector.entry(end_pos).or_insert_with(DictEntryIterator::new);
                     it.add_chunk(chunk);
                     chunks += 1;
@@ -148,11 +152,19 @@ impl Dictionary {
     }
 
     /// Convert a TableAccessor to a DictChunk for the DictEntryIterator.
+    ///
+    /// Only entries whose code is exactly the accessor's code belong to
+    /// `end_pos`. Phrases longer than the three indexed syllables are tail
+    /// entries; they are emitted by `Table::query` only after their extra code
+    /// was matched against the syllable graph, so including them here would
+    /// attach a phrase such as 输入法匠 (shu ru fa jiang) to the span of
+    /// "shu ru fa" and let the sentence composer build text the user never
+    /// typed.
     fn accessor_to_chunk(
         accessor: &TableAccessor,
         table: &Table,
         max_entries: usize,
-    ) -> DictChunk {
+    ) -> Option<DictChunk> {
         let mut entries = DictEntryList::new();
 
         // Build the code for these entries
@@ -162,58 +174,58 @@ impl Dictionary {
         // needs the highest-weight homophones; materialising thousands of
         // entries for long input made every keystroke O(dictionary matches).
         let mut acc = accessor.clone();
+        // A trunk accessor also carries its attached tail (phrases longer than
+        // the indexed code); those belong to a later span and are emitted by
+        // `Table::query` separately, once their extra code was matched. A
+        // pure tail accessor (`entry_count() == 0`) exists only for such a
+        // matched phrase, so its tail entries are the ones to emit.
+        let available = if accessor.entry_count() > 0 {
+            accessor.entry_count()
+        } else {
+            accessor.remaining()
+        };
+        let limit = available.min(max_entries.max(1));
         let mut loaded = 0;
-        loop {
-            if loaded >= max_entries.max(1) {
+        while loaded < limit {
+            let Some(entry) = acc.entry() else {
                 break;
-            }
-            match acc.entry() {
-                Some(entry) => {
-                    let text = table.get_entry_text(entry.text_id)
-                        .unwrap_or("")
-                        .to_string();
+            };
+            let text = table
+                .get_entry_text(entry.text_id)
+                .unwrap_or("")
+                .to_string();
 
-                    let extra_code = acc.extra_code().map(|ec| {
-                        let mut full_code = code.clone();
-                        for sid in ec {
-                            full_code.push(sid);
-                        }
-                        full_code
-                    });
+            entries.push(Arc::new(DictEntry {
+                text,
+                comment: String::new(),
+                preedit: String::new(),
+                code: code.clone(),
+                custom_code: String::new(),
+                weight: entry.weight as f64,
+                quality_len: accessor.credibility(),
+                commit_count: 0,
+                remaining_code_length: 0,
+                matching_code_size: 0,
+            }));
+            loaded += 1;
 
-                    let dict_entry = Arc::new(DictEntry {
-                        text,
-                        comment: String::new(),
-                        preedit: String::new(),
-                        code: extra_code.unwrap_or_else(|| code.clone()),
-                        custom_code: String::new(),
-                        weight: entry.weight as f64,
-                        quality_len: accessor.credibility(),
-                        commit_count: 0,
-                        remaining_code_length: 0,
-                        matching_code_size: 0,
-                    });
-                    entries.push(dict_entry);
-                    loaded += 1;
-
-                    if !acc.next() {
-                        break;
-                    }
-                }
-                None => break,
+            if !acc.next() {
+                break;
             }
         }
 
-        let remaining_code = String::new();
+        if entries.is_empty() {
+            return None;
+        }
 
-        DictChunk {
+        Some(DictChunk {
             entries,
             cursor: 0,
             matching_code_size: code.len(),
             credibility: accessor.credibility(),
             quality_len: accessor.credibility(),
-            remaining_code,
-        }
+            remaining_code: String::new(),
+        })
     }
 
     /// Simple word lookup: get candidates for a single pinyin string.

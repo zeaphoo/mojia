@@ -1072,6 +1072,15 @@ impl TableAccessor {
         self.exhausted
     }
 
+    /// Number of entries whose code is exactly `index_code` (no extra code).
+    ///
+    /// Entries past this one are phrases longer than the indexed code; they
+    /// only belong to a span if their extra code can be matched against the
+    /// syllable graph (see `match_extra_code`).
+    pub fn entry_count(&self) -> usize {
+        self.entries_len
+    }
+
     pub fn remaining(&self) -> usize {
         let entries = self.entries_len.saturating_sub(self.cursor);
         let tails = if self.cursor < self.entries_len {

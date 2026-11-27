@@ -85,17 +85,19 @@ impl Vocabulary {
         }
     }
 
+    /// Flatten the vocabulary into `code → entries` for `Table::build`.
+    ///
+    /// Codes are kept at full length: `Table::build` splits anything longer
+    /// than `INDEX_CODE_MAX_LENGTH` into a three-syllable trunk plus a tail of
+    /// extra syllables. Truncating here instead would file a phrase such as
+    /// 输入法匠 (shu ru fa jiang) under the code of "shu ru fa", so it would be
+    /// offered as a candidate for input the user never typed, and the sentence
+    /// composer could build text from it.
     pub fn collect_index_entries(&self) -> BTreeMap<Code, ShortDictEntryList> {
         let mut result: BTreeMap<Code, ShortDictEntryList> = BTreeMap::new();
 
         for (code, entries) in self.iter() {
-            let index_code = if code.len() <= INDEX_CODE_MAX_LENGTH {
-                code.clone()
-            } else {
-                Code::from_slice(&code.to_vec()[..INDEX_CODE_MAX_LENGTH])
-            };
-
-            let entry_list = result.entry(index_code).or_default();
+            let entry_list = result.entry(code).or_default();
             for e in entries {
                 entry_list.push(e.clone());
             }
@@ -323,5 +325,32 @@ fn entry_score(entry: &DictEntry) -> f64 {
 impl Default for DictEntryIterator {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dict_entry::ShortDictEntry;
+
+    #[test]
+    fn collect_index_entries_keeps_full_codes() {
+        let mut vocabulary = Vocabulary::new();
+        let long = Code::from_slice(&[1, 2, 3, 4]);
+        vocabulary
+            .locate_entries(&long)
+            .unwrap()
+            .push(Arc::new(ShortDictEntry::new("输入法匠", long.clone(), 100.0)));
+
+        let index = vocabulary.collect_index_entries();
+        assert!(
+            index.contains_key(&long),
+            "phonetic codes longer than INDEX_CODE_MAX_LENGTH must be kept: \
+             truncating them files the phrase under a shorter input"
+        );
+        assert!(
+            !index.contains_key(&Code::from_slice(&[1, 2, 3])),
+            "a long phrase must not appear under its three-syllable prefix"
+        );
     }
 }
