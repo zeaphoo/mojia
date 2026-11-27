@@ -18,7 +18,7 @@ pub struct Menu {
     merged: Option<MergedTranslation>,
     result: Option<Box<dyn Translation>>,
     candidates: CandidateList,
-    filters: Vec<Box<dyn crate::filter::Filter>>,
+    filters: Vec<std::sync::Arc<dyn crate::filter::Filter>>,
     /// The merged translation after all filters have been applied.
     filtered: Option<Box<dyn Translation>>,
     /// Input code for input-dependent filters.
@@ -53,7 +53,7 @@ impl Menu {
         }
     }
 
-    pub fn add_filter(&mut self, filter: Box<dyn crate::filter::Filter>) {
+    pub fn add_filter(&mut self, filter: std::sync::Arc<dyn crate::filter::Filter>) {
         self.filters.push(filter);
     }
 

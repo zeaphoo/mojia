@@ -33,7 +33,7 @@ pub struct PinyinEngine {
     processors: Vec<Box<dyn Processor>>,
     segmentors: Vec<Box<dyn Segmentor>>,
     translators: Vec<Box<dyn Translator>>,
-    filters: Vec<Box<dyn Filter>>,
+    filters: Vec<Arc<dyn Filter>>,
 
     // ── Schema & config ──
     schema: Schema,
@@ -120,7 +120,7 @@ impl PinyinEngine {
         Vec<Box<dyn Processor>>,
         Vec<Box<dyn Segmentor>>,
         Vec<Box<dyn Translator>>,
-        Vec<Box<dyn Filter>>,
+        Vec<Arc<dyn Filter>>,
     ) {
         let lock = Registry::instance();
         let reg = lock.read();
@@ -210,13 +210,41 @@ impl PinyinEngine {
             })
             .collect();
 
-        let filters: Vec<Box<dyn Filter>> = schema
+        let filters: Vec<Arc<dyn Filter>> = schema
             .engine_filters
             .iter()
             .filter_map(|name| {
                 let (klass, ns) = parse_prescription(name);
                 let ticket = Ticket::null_with_class(&klass, &ns);
+                if klass == "pin_cand_filter" {
+                    return Some(Arc::new(crate::gear::PinCandidateFilter::with_pins(
+                        ticket,
+                        schema.pin_candidates.clone(),
+                    )) as Arc<dyn Filter>);
+                }
+                if klass == "reduce_english_filter" {
+                    return Some(Arc::new(
+                        crate::gear::ReduceEnglishFilter::with_config(
+                            ticket,
+                            schema.reduce_english_index,
+                            schema.reduce_english_words.clone(),
+                        ),
+                    ) as Arc<dyn Filter>);
+                }
+                if klass == "simplifier" {
+                    let opencc = crate::gear::Opencc::with_system(
+                        &crate::resource::data_opencc_dir(),
+                        "s2t",
+                    );
+                    if !opencc.is_empty() {
+                        return Some(Arc::new(crate::gear::Simplifier::new(
+                            ticket,
+                            Some(opencc),
+                        )) as Arc<dyn Filter>);
+                    }
+                }
                 reg.create_filter(&klass, ticket)
+                    .map(|filter| Arc::from(filter) as Arc<dyn Filter>)
             })
             .collect();
 
@@ -301,47 +329,11 @@ impl PinyinEngine {
                 }
             }
 
-            // Attach the configured filters to this segment's menu.
-            if !self.schema.engine_filters.is_empty() {
-                let lock = Registry::instance();
-                let reg = lock.read();
-                for name in &self.schema.engine_filters {
-                    let (klass, ns) = parse_prescription(name);
-                    let ticket = Ticket::null_with_class(&klass, &ns);
-                    if klass == "pin_cand_filter" {
-                        menu.add_filter(Box::new(crate::gear::PinCandidateFilter::with_pins(
-                            ticket,
-                            self.schema.pin_candidates.clone(),
-                        )));
-                        continue;
-                    }
-                    if klass == "reduce_english_filter" {
-                        menu.add_filter(Box::new(
-                            crate::gear::ReduceEnglishFilter::with_config(
-                                ticket,
-                                self.schema.reduce_english_index,
-                                self.schema.reduce_english_words.clone(),
-                            ),
-                        ));
-                        continue;
-                    }
-                    if klass == "simplifier" {
-                        let opencc = crate::gear::Opencc::with_system(
-                            &crate::resource::data_opencc_dir(),
-                            "s2t",
-                        );
-                        if !opencc.is_empty() {
-                            menu.add_filter(Box::new(crate::gear::Simplifier::new(
-                                ticket,
-                                Some(opencc),
-                            )));
-                            continue;
-                        }
-                    }
-                    if let Some(filter) = reg.create_filter(&klass, ticket) {
-                        menu.add_filter(filter);
-                    }
-                }
+            // Attach the already-instantiated filters. Filters can hold
+            // OpenCC dictionaries and correction tables; rebuilding them for
+            // every keystroke made typing visibly slow.
+            for filter in &self.filters {
+                menu.add_filter(Arc::clone(filter));
             }
 
             // Attach menu to segment
