@@ -30,6 +30,9 @@ const VERTICAL: usize = 1;
 pub struct Selector {
     ticket: Ticket,
     key_binder: KeyBindingProcessor<Selector>,
+    page_size: usize,
+    select_keys: String,
+    page_down_cycle: bool,
 }
 
 impl Selector {
@@ -48,6 +51,9 @@ impl Selector {
         let mut sel = Selector {
             ticket,
             key_binder: KeyBindingProcessor::new(Self::action_definitions()),
+            page_size: 5,
+            select_keys: "1234567890".to_string(),
+            page_down_cycle: false,
         };
         // Set up default keymaps for all 4 quadrants:
         // Horizontal|Stacked, Horizontal|Linear, Vertical|Stacked, Vertical|Linear
@@ -56,6 +62,19 @@ impl Selector {
         sel.key_binder.ensure_keymap(2); // Vertical | Stacked
         sel.key_binder.ensure_keymap(3); // Vertical | Linear
         sel.load_config();
+        sel
+    }
+
+    pub fn with_config(
+        ticket: Ticket,
+        page_size: usize,
+        select_keys: &str,
+        page_down_cycle: bool,
+    ) -> Self {
+        let mut sel = Self::new(ticket);
+        sel.page_size = page_size.max(1);
+        sel.select_keys = select_keys.to_string();
+        sel.page_down_cycle = page_down_cycle;
         sel
     }
 
@@ -70,15 +89,15 @@ impl Selector {
     }
 
     fn page_size(&self) -> usize {
-        5 // from schema
+        self.page_size
     }
 
     fn page_down_cycle(&self) -> bool {
-        false // from schema
+        self.page_down_cycle
     }
 
     fn select_keys(&self) -> String {
-        "1234567890".to_string() // from schema
+        self.select_keys.clone()
     }
 
     fn previous_page(&self, ctx: &mut Context) -> bool {

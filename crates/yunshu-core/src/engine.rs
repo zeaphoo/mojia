@@ -138,6 +138,13 @@ impl PinyinEngine {
                         &schema.speller_initials,
                         &schema.speller_delimiter,
                     )) as Box<dyn Processor>)
+                } else if klass == "selector" {
+                    Some(Box::new(crate::gear::Selector::with_config(
+                        ticket,
+                        schema.page_size,
+                        &schema.select_keys,
+                        schema.page_down_cycle,
+                    )) as Box<dyn Processor>)
                 } else {
                     reg.create_processor(&klass, ticket)
                 }
@@ -655,6 +662,15 @@ impl crate::Engine for PinyinEngine {
                 self.learn_commit(&commit);
                 self.reset();
                 return KeyAction::Commit(commit);
+            }
+
+            // Number keys / selector mark a candidate as Selected. Commit it
+            // immediately instead of recomposing and losing the selection.
+            if let Some(candidate) = self.ctx.get_selected_candidate() {
+                let text = candidate.text.clone();
+                self.learn_commit(&text);
+                self.reset();
+                return KeyAction::Commit(text);
             }
 
             match result {
