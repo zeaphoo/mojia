@@ -4,6 +4,67 @@
 use gtk::prelude::*;
 use gtk4 as gtk;
 
+#[cfg(target_os = "linux")]
+#[link(name = "gtk-4")]
+extern "C" {
+    /// GDK X11 backend accessor. The settings dialog is a dialog without a
+    /// parent window, so the window manager otherwise places it top-left.
+    fn gdk_x11_surface_get_xid(surface: *mut std::ffi::c_void) -> std::os::raw::c_ulong;
+}
+
+/// Move the window to the centre of the X11 screen. On Wayland the compositor
+/// owns window placement and this is a no-op.
+fn center_on_screen(window: &gtk::ApplicationWindow) {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::glib::translate::ToGlibPtr;
+
+        let window = window.clone();
+        gtk::glib::timeout_add_local_once(
+            std::time::Duration::from_millis(100),
+            move || {
+                if std::env::var("WAYLAND_DISPLAY").is_ok() {
+                    return;
+                }
+                let Some(surface) = window.surface() else {
+                    return;
+                };
+                let raw = <gtk::gdk::Surface as ToGlibPtr<
+                    '_,
+                    *mut gtk::gdk::ffi::GdkSurface,
+                >>::to_glib_none(&surface)
+                .0 as *mut std::ffi::c_void;
+                let xid = unsafe { gdk_x11_surface_get_xid(raw) };
+
+                let Ok(xlib) = x11_dl::xlib::Xlib::open() else {
+                    return;
+                };
+                unsafe {
+                    let display = (xlib.XOpenDisplay)(std::ptr::null());
+                    if display.is_null() {
+                        return;
+                    }
+                    let screen = (xlib.XDefaultScreen)(display);
+                    let mut attrs: x11_dl::xlib::XWindowAttributes = std::mem::zeroed();
+                    if (xlib.XGetWindowAttributes)(display, xid, &mut attrs) != 0 {
+                        let screen_width = (xlib.XDisplayWidth)(display, screen);
+                        let screen_height = (xlib.XDisplayHeight)(display, screen);
+                        let x = (screen_width - attrs.width) / 2;
+                        let y = (screen_height - attrs.height) / 2;
+                        (xlib.XMoveWindow)(display, xid, x, y);
+                        (xlib.XFlush)(display);
+                    }
+                    (xlib.XCloseDisplay)(display);
+                }
+            },
+        );
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = window;
+    }
+}
+
 fn main() -> gtk::glib::ExitCode {
     let app = gtk::Application::builder()
         .application_id("im.yunshu.Settings")
@@ -171,7 +232,7 @@ fn build_ui(app: &gtk::Application) {
         .application(app)
         .title("云书输入法 首选项")
         .default_width(520)
-        .default_height(520)
+        .default_height(760)
         .resizable(true)
         // A modal dialog is placed in the centre of the screen by GNOME/GTK
         // instead of the top-left corner used for ordinary application windows.
@@ -183,11 +244,6 @@ fn build_ui(app: &gtk::Application) {
     root.set_margin_bottom(14);
     root.set_margin_start(14);
     root.set_margin_end(14);
-
-    let heading = gtk::Label::new(Some("云书输入法"));
-    heading.set_xalign(0.0);
-    heading.add_css_class("title-4");
-    root.append(&heading);
 
     let notebook = gtk::Notebook::new();
     notebook.set_vexpand(true);
@@ -357,4 +413,5 @@ fn build_ui(app: &gtk::Application) {
 
     window.set_child(Some(&root));
     window.present();
+    center_on_screen(&window);
 }

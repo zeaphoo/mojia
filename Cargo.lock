@@ -1786,6 +1786,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "x11-dl"
+version = "2.21.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38735924fedd5314a6e548792904ed8c6de6636285cb9fec04d5b1db85c1516f"
+dependencies = [
+ "libc",
+ "once_cell",
+ "pkg-config",
+]
+
+[[package]]
 name = "yunshu-cli"
 version = "0.1.0"
 dependencies = [
@@ -1847,6 +1858,7 @@ name = "yunshu-settings"
 version = "0.1.0"
 dependencies = [
  "gtk4",
+ "x11-dl",
  "yunshu-config",
 ]
 
