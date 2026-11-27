@@ -353,8 +353,13 @@ impl YunshuEngine {
             .filter(|path| path.exists())
             .unwrap_or_else(|| PathBuf::from("yunshu-settings"));
 
+        tracing::info!(program = %program.display(), "spawning settings");
         match Command::new(&program).spawn() {
-            Ok(_) => tracing::info!(program = %program.display(), "opened settings"),
+            Ok(child) => tracing::info!(
+                program = %program.display(),
+                pid = child.id(),
+                "opened settings"
+            ),
             Err(err) => tracing::warn!(
                 program = %program.display(),
                 error = %err,
@@ -709,7 +714,11 @@ impl YunshuEngine {
                 )
                 .await;
             }
-            "setup" => Self::spawn_settings(),
+            "setup" => {
+                // Fork/exec can briefly block in a multi-threaded process;
+                // keep the D-Bus method responsive by doing it off-thread.
+                std::thread::spawn(Self::spawn_settings);
+            }
             other => tracing::debug!(property = other, "unhandled property"),
         }
     }
