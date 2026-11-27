@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use yunshu_config::Config;
 use yunshu_core::algo::punctuation::{punctuation, to_full_width, QuoteState};
 use yunshu_core::Dictionary;
-use yunshu_core::{Engine as _, KeyAction, PinyinEngine};
+use yunshu_core::{ComposeSnapshot, Engine as _, KeyAction, PinyinEngine};
 use zbus::object_server::SignalEmitter;
 use zvariant::Value;
 
@@ -32,6 +32,71 @@ pub enum UiEvent {
 /// Kept separately from `YunshuEngine` so that other interfaces (notably
 /// `org.freedesktop.IBus.Service`) can live at the same object path without
 /// zbus' one-`#[interface]`-per-type restriction.
+#[derive(Debug)]
+struct ComposeJob {
+    generation: u64,
+    input: String,
+}
+
+#[derive(Debug)]
+struct Composed {
+    generation: u64,
+    snapshot: ComposeSnapshot,
+}
+
+#[derive(Debug, Default)]
+struct ViewState {
+    generation: u64,
+    preedit: String,
+    caret: i32,
+    items: Vec<(String, String)>,
+    selected: usize,
+}
+
+/// Slice a composed candidate list into a page and append comments.
+fn view_events(
+    preedit: &str,
+    caret: i32,
+    items: &[(String, String)],
+    selected: usize,
+    page_size: usize,
+) -> Vec<UiEvent> {
+    let page_size = page_size.max(1);
+    let selected = selected.min(items.len().saturating_sub(1));
+    let page = selected / page_size;
+    let start = (page * page_size).min(items.len());
+    let end = (start + page_size).min(items.len());
+    let display: Vec<String> = items[start..end]
+        .iter()
+        .map(|(text, comment)| {
+            if comment.is_empty() || comment == text {
+                text.clone()
+            } else {
+                format!("{text}  {comment}")
+            }
+        })
+        .collect();
+
+    let mut events = Vec::new();
+    if preedit.is_empty() && display.is_empty() {
+        events.push(UiEvent::Hide);
+    } else {
+        if !preedit.is_empty() {
+            events.push(UiEvent::Preedit {
+                text: preedit.to_string(),
+                caret: preedit.chars().count() as u32,
+                visible: true,
+            });
+        }
+        events.push(UiEvent::Candidates {
+            items: display,
+            cursor: (selected % page_size) as u32,
+        });
+    }
+    let _ = caret;
+    events
+}
+
 pub struct EngineState {
     engine: Mutex<PinyinEngine>,
     menu_cursor: Mutex<u32>,
@@ -48,6 +113,10 @@ pub struct EngineState {
     /// Cursor rectangle reported by the client, kept for future use.
     #[allow(dead_code)]
     cursor_rect: Mutex<(i32, i32, i32, i32)>,
+    /// Latest candidate snapshot from the background composer.
+    view: Mutex<ViewState>,
+    /// Jobs for the background composer.
+    compose_tx: std::sync::mpsc::Sender<ComposeJob>,
 }
 
 /// The per-context engine object.
@@ -117,12 +186,78 @@ fn schema_from_config(config: &Config) -> yunshu_core::Schema {
 }
 
 impl YunshuEngine {
-    pub fn new(dictionary: Option<Arc<Dictionary>>, config: Arc<Mutex<Config>>) -> Self {
+    fn view_selected(&self) -> Option<(usize, String)> {
+        let view = self.view.lock().unwrap_or_else(|e| e.into_inner());
+        if view.items.is_empty() || view.preedit.is_empty() {
+            return None;
+        }
+        let index = view.selected.min(view.items.len() - 1);
+        view.items.get(index).map(|(text, _)| (index, text.clone()))
+    }
+
+    fn commit_view_index(&self, index: usize) -> Option<KeyAction> {
+        let items = {
+            let view = self.view.lock().unwrap_or_else(|e| e.into_inner());
+            if index >= view.items.len() {
+                return None;
+            }
+            view.items.clone()
+        };
+        let mut engine = self.engine();
+        engine.set_composed_candidates(&items);
+        let action = engine.choose_candidate(index);
+        drop(engine);
+        let mut view = self.view.lock().unwrap_or_else(|e| e.into_inner());
+        view.generation = view.generation.wrapping_add(1);
+        view.items.clear();
+        view.selected = 0;
+        Some(action)
+    }
+
+    fn move_view_selection(&self, delta: isize) -> bool {
+        let mut view = self.view.lock().unwrap_or_else(|e| e.into_inner());
+        if view.items.is_empty() {
+            return false;
+        }
+        let last = view.items.len() - 1;
+        let next = if delta < 0 {
+            view.selected.saturating_sub((-delta) as usize)
+        } else {
+            (view.selected + delta as usize).min(last)
+        };
+        view.selected = next;
+        true
+    }
+
+    fn schedule_compose(&self) {
+        let (generation, input) = {
+            let mut view = self.view.lock().unwrap_or_else(|e| e.into_inner());
+            view.generation = view.generation.wrapping_add(1);
+            view.items.clear();
+            view.selected = 0;
+            let input = self.engine().context().input.clone();
+            (view.generation, input)
+        };
+        if input.is_empty() {
+            return;
+        }
+        let _ = self
+            .compose_tx
+            .send(ComposeJob { generation, input });
+    }
+
+
+    pub fn new(
+        dictionary: Option<Arc<Dictionary>>,
+        config: Arc<Mutex<Config>>,
+        connection: zbus::Connection,
+        object_path: zbus::zvariant::ObjectPath<'static>,
+    ) -> Self {
         let (schema, config_snapshot) = {
             let config = config.lock().unwrap_or_else(|e| e.into_inner());
             (schema_from_config(&config), config.clone())
         };
-        let mut engine = PinyinEngine::with_schema_shared(dictionary, schema);
+        let mut engine = PinyinEngine::with_schema_shared(dictionary.clone(), schema);
         apply_context_options(&mut engine, &config_snapshot);
         if config_snapshot.user_dict.enabled {
             let path = yunshu_config::paths::userdb_dir().join("pinyin.userdb");
@@ -130,17 +265,101 @@ impl YunshuEngine {
                 tracing::warn!(path = %path.display(), "failed to load user dictionary");
             }
         }
-        Self {
-            state: Arc::new(EngineState {
-                engine: Mutex::new(engine),
-                menu_cursor: Mutex::new(0),
-                page: Mutex::new(0),
-                ascii_mode: Mutex::new(false),
-                config,
-                quotes: Mutex::new(QuoteState::default()),
-                cursor_rect: Mutex::new((0, 0, 0, 0)),
-            }),
+
+        // The D-Bus object only processes input state quickly. Candidate
+        // composition runs on a dedicated thread with its own engine state so
+        // a slow lookup never blocks ProcessKeyEvent.
+        let mut composer = PinyinEngine::with_schema_shared(
+            dictionary,
+            schema_from_config(&config_snapshot),
+        );
+        apply_context_options(&mut composer, &config_snapshot);
+        if let Some(user_dict) = engine.user_dictionary() {
+            composer.set_user_dictionary(user_dict);
         }
+
+        let (compose_tx, compose_rx) = std::sync::mpsc::channel::<ComposeJob>();
+        let (result_tx, mut result_rx) = tokio::sync::mpsc::unbounded_channel::<Composed>();
+
+        std::thread::Builder::new()
+            .name("yunshu-compose".to_string())
+            .spawn(move || {
+                let mut composer = composer;
+                while let Ok(mut job) = compose_rx.recv() {
+                    // Coalesce bursts of keystrokes: only the latest input
+                    // needs a candidate list.
+                    while let Ok(next) = compose_rx.try_recv() {
+                        job = next;
+                    }
+                    let snapshot = composer.compose_input(&job.input);
+                    if result_tx
+                        .send(Composed {
+                            generation: job.generation,
+                            snapshot,
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .expect("spawning composer thread");
+
+        let state = Arc::new(EngineState {
+            engine: Mutex::new(engine),
+            menu_cursor: Mutex::new(0),
+            page: Mutex::new(0),
+            ascii_mode: Mutex::new(false),
+            config: Arc::clone(&config),
+            quotes: Mutex::new(QuoteState::default()),
+            cursor_rect: Mutex::new((0, 0, 0, 0)),
+            view: Mutex::new(ViewState::default()),
+            compose_tx,
+        });
+
+        // Emit composer results from a Tokio task (never the composer thread).
+        let weak_state = Arc::downgrade(&state);
+        let emitter = zbus::object_server::SignalEmitter::from_parts(connection, object_path);
+        tokio::spawn(async move {
+            while let Some(result) = result_rx.recv().await {
+                let Some(state) = weak_state.upgrade() else {
+                    break;
+                };
+                let page_size = state
+                    .config
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .menu
+                    .page_size
+                    .max(1);
+                let events = {
+                    let mut view = state.view.lock().unwrap_or_else(|e| e.into_inner());
+                    if result.generation < view.generation {
+                        continue;
+                    }
+                    view.generation = result.generation;
+                    view.preedit = result.snapshot.preedit.clone();
+                    view.caret = result.snapshot.caret;
+                    view.items = result.snapshot.candidates.clone();
+                    view.selected = view.selected.min(view.items.len().saturating_sub(1));
+                    state
+                        .engine
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .set_composed_candidates(&view.items);
+                    view_events(
+                        &view.preedit,
+                        view.caret,
+                        &view.items,
+                        view.selected,
+                        page_size,
+                    )
+                };
+                let _ = YunshuEngine::emit(&emitter, events).await;
+            }
+        });
+
+        Self { state }
     }
 
     fn config(&self) -> Config {
@@ -493,35 +712,16 @@ impl YunshuEngine {
     /// Re-emit the current preedit/candidates (used by page/cursor moves).
     async fn resync(&self, emitter: &SignalEmitter<'_>) {
         let page_size = self.config().menu.page_size.max(1);
-        let (preedit, candidates, comments, selected) = {
-            let engine = self.engine();
-            let preedit = engine.context().get_preedit();
-            (
-                preedit.text,
-                engine.candidate_strings(),
-                engine.candidate_comments(),
-                engine.selected_candidate_index(),
+        let events = {
+            let view = self.view.lock().unwrap_or_else(|e| e.into_inner());
+            view_events(
+                &view.preedit,
+                view.caret,
+                &view.items,
+                view.selected,
+                page_size,
             )
         };
-        *self.page.lock().unwrap_or_else(|e| e.into_inner()) = selected / page_size;
-        *self.menu_cursor.lock().unwrap_or_else(|e| e.into_inner()) =
-            (selected % page_size) as u32;
-        let items = self.page_items(&candidates, &comments);
-        let cursor = ((selected % page_size) as u32).min(items.len().saturating_sub(1) as u32);
-
-        let mut events = Vec::new();
-        if preedit.is_empty() && candidates.is_empty() {
-            events.push(UiEvent::Hide);
-        } else {
-            if !preedit.is_empty() {
-                events.push(UiEvent::Preedit {
-                    caret: preedit.chars().count() as u32,
-                    text: preedit,
-                    visible: true,
-                });
-            }
-            events.push(UiEvent::Candidates { items, cursor });
-        }
         let _ = Self::emit(emitter, events).await;
     }
 }
@@ -553,7 +753,60 @@ impl YunshuEngine {
         // Releases are passed to the core: ascii_composer toggles on the
         // release of a lone Shift/CapsLock key.
         let is_press = state & wire::IBUS_RELEASE_MASK == 0;
-        let mut action = self.engine().process_key(keyval, state, is_press);
+
+        // Candidate selection/navigation is handled from the latest async
+        // snapshot. It must not depend on the (intentionally not composed)
+        // main engine context.
+        if is_press {
+            if keyval == 0x20 {
+                if let Some((index, _)) = self.view_selected() {
+                    if let Some(action) = self.commit_view_index(index) {
+                        let (_, events) = self.events_for(action);
+                        let _ = Self::emit(&emitter, events).await;
+                        return true;
+                    }
+                }
+                // Candidates are still being composed: don't commit raw
+                // pinyin, just wait for the background result.
+                if !self.engine().context().input.is_empty() {
+                    self.schedule_compose();
+                    return true;
+                }
+            } else if keyval == 0xFF52 || keyval == 0xFF54 {
+                let delta = if keyval == 0xFF52 { -1 } else { 1 };
+                if self.move_view_selection(delta) {
+                    let events = {
+                        let view = self.view.lock().unwrap_or_else(|e| e.into_inner());
+                        view_events(
+                            &view.preedit,
+                            view.caret,
+                            &view.items,
+                            view.selected,
+                            self.config().menu.page_size.max(1),
+                        )
+                    };
+                    let _ = Self::emit(&emitter, events).await;
+                    return true;
+                }
+            } else if (b'1' as u32..=b'9' as u32).contains(&keyval)
+                || keyval == b'0' as u32
+            {
+                let page_size = self.config().menu.page_size.max(1);
+                let page = *self.page.lock().unwrap_or_else(|e| e.into_inner());
+                let offset = if keyval == b'0' as u32 {
+                    9
+                } else {
+                    (keyval - b'1' as u32) as usize
+                };
+                if let Some(action) = self.commit_view_index(page * page_size + offset) {
+                    let (_, events) = self.events_for(action);
+                    let _ = Self::emit(&emitter, events).await;
+                    return true;
+                }
+            }
+        }
+
+        let mut action = self.engine().process_key_fast(keyval, state, is_press);
 
         // Full-width punctuation / full-width ASCII are handled in the
         // adapter: the core rejected the key and has no pending composition
@@ -575,7 +828,28 @@ impl YunshuEngine {
             });
         }
 
-        let (handled, events) = self.events_for(action);
+        let needs_compose = matches!(action, KeyAction::Consumed);
+        let (handled, events) = if needs_compose {
+            let preedit = self.engine().context().get_preedit();
+            let events = if preedit.text.is_empty() {
+                vec![UiEvent::Hide]
+            } else {
+                vec![
+                    UiEvent::Preedit {
+                        text: preedit.text,
+                        caret: preedit.caret_pos as u32,
+                        visible: true,
+                    },
+                    UiEvent::Candidates {
+                        items: Vec::new(),
+                        cursor: 0,
+                    },
+                ]
+            };
+            (true, events)
+        } else {
+            self.events_for(action)
+        };
 
         if handled {
             if matches!(events.first(), Some(UiEvent::Hide)) {
@@ -584,6 +858,9 @@ impl YunshuEngine {
             if let Err(err) = Self::emit(&emitter, events).await {
                 tracing::warn!(error = %err, "failed to emit IBus signals");
             }
+        }
+        if needs_compose {
+            self.schedule_compose();
         }
 
         let (ascii_mode, schema_name) = self.mode_snapshot();
@@ -622,55 +899,24 @@ impl YunshuEngine {
     }
 
     async fn page_up(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
-        let page_size = self.config().menu.page_size.max(1);
-        let total = self.engine().candidate_strings().len();
-        let page = *self.page.lock().unwrap_or_else(|e| e.into_inner());
-        let last = total.saturating_sub(1) / page_size;
-        let next = if page > 0 { page - 1 } else { last };
-        *self.page.lock().unwrap_or_else(|e| e.into_inner()) = next;
-        *self.menu_cursor.lock().unwrap_or_else(|e| e.into_inner()) = 0;
-        self.engine().highlight_candidate(next * page_size);
+        let page_size = self.config().menu.page_size.max(1) as isize;
+        self.move_view_selection(-page_size);
         self.resync(&emitter).await;
     }
 
     async fn page_down(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
-        let page_size = self.config().menu.page_size.max(1);
-        let total = self.engine().candidate_strings().len();
-        let page = *self.page.lock().unwrap_or_else(|e| e.into_inner());
-        let last = total.saturating_sub(1) / page_size;
-        let next = if page < last { page + 1 } else { 0 };
-        *self.page.lock().unwrap_or_else(|e| e.into_inner()) = next;
-        *self.menu_cursor.lock().unwrap_or_else(|e| e.into_inner()) = 0;
-        self.engine().highlight_candidate(next * page_size);
+        let page_size = self.config().menu.page_size.max(1) as isize;
+        self.move_view_selection(page_size);
         self.resync(&emitter).await;
     }
 
     async fn cursor_up(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
-        let page_size = self.config().menu.page_size.max(1);
-        let page = *self.page.lock().unwrap_or_else(|e| e.into_inner());
-        let cursor = {
-            let mut cursor = self.menu_cursor.lock().unwrap_or_else(|e| e.into_inner());
-            *cursor = cursor.saturating_sub(1);
-            *cursor
-        };
-        self.engine().highlight_candidate(page * page_size + cursor as usize);
+        self.move_view_selection(-1);
         self.resync(&emitter).await;
     }
 
     async fn cursor_down(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
-        let page_size = self.config().menu.page_size.max(1);
-        let total = self.engine().candidate_strings().len();
-        let page = *self.page.lock().unwrap_or_else(|e| e.into_inner());
-        let start = (page * page_size).min(total);
-        let on_page = total.saturating_sub(start).min(page_size);
-        let cursor = {
-            let mut cursor = self.menu_cursor.lock().unwrap_or_else(|e| e.into_inner());
-            if (*cursor as usize) + 1 < on_page {
-                *cursor += 1;
-            }
-            *cursor
-        };
-        self.engine().highlight_candidate(page * page_size + cursor as usize);
+        self.move_view_selection(1);
         self.resync(&emitter).await;
     }
 
@@ -732,10 +978,10 @@ impl YunshuEngine {
     ) {
         let page_size = self.config().menu.page_size.max(1);
         let page = *self.page.lock().unwrap_or_else(|e| e.into_inner());
-        let action = self.engine().choose_candidate(page * page_size + index as usize);
-        let (_, events) = self.events_for(action);
-        *self.menu_cursor.lock().unwrap_or_else(|e| e.into_inner()) = 0;
-        let _ = Self::emit(&emitter, events).await;
+        if let Some(action) = self.commit_view_index(page * page_size + index as usize) {
+            let (_, events) = self.events_for(action);
+            let _ = Self::emit(&emitter, events).await;
+        }
     }
 
     async fn set_surrounding_text(

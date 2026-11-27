@@ -46,7 +46,12 @@ impl YunshuFactory {
         let object_path = ObjectPath::try_from(path.clone())
             .map_err(|e| fdo::Error::Failed(format!("bad object path: {e}")))?;
 
-        let engine = YunshuEngine::new(self.dictionary.clone(), Arc::clone(&self.config));
+        let engine = YunshuEngine::new(
+            self.dictionary.clone(),
+            Arc::clone(&self.config),
+            connection.clone(),
+            object_path.clone(),
+        );
         connection
             .object_server()
             .at(object_path.clone(), engine)

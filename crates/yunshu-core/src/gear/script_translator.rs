@@ -194,7 +194,7 @@ impl Translator for ScriptTranslator {
         // input. Keep sentence composition for normal sentence lengths and
         // fall back to phrase candidates for pathological inputs so typing
         // never blocks for seconds.
-        let word_graph = if self.max_sentences() > 0 && segment_text.len() <= 32 {
+        let word_graph = if self.max_sentences() > 0 && segment_text.len() <= 64 {
             let sentence_graph = normal_spelling_graph(&syllabifier.graph);
             Some(build_sentence_graph(&sentence_graph, dict, segment_text.len()))
         } else {

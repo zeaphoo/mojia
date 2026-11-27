@@ -147,7 +147,7 @@ pub use dict_loader::Dictionary;
 pub use key_table::{get_modifier_by_name, get_modifier_name, get_key_name, get_keycode_by_name};
 
 // Old engine exports (will be replaced)
-pub use engine::{PinyinEngine, create_pinyin_engine};
+pub use engine::{PinyinEngine, ComposeSnapshot, create_pinyin_engine};
 pub use core_module::{core_initialize, core_finalize, register_core_module};
 
 use serde::{Deserialize, Serialize};

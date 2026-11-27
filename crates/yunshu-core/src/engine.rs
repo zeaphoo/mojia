@@ -287,7 +287,7 @@ impl PinyinEngine {
         // Long pinyin strings can produce a combinatorial number of code
         // paths. Translation is deliberately capped so a pathological input
         // never blocks key handling/deletion; the raw preedit stays editable.
-        const MAX_TRANSLATE_BYTES: usize = 32;
+        const MAX_TRANSLATE_BYTES: usize = 128;
         if self.input.len() > MAX_TRANSLATE_BYTES {
             self.candidates.clear();
             self.candidate_texts.clear();
@@ -650,6 +650,92 @@ impl PinyinEngine {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ComposeSnapshot {
+    pub preedit: String,
+    pub caret: i32,
+    pub candidates: Vec<(String, String)>,
+}
+
+impl PinyinEngine {
+    /// Compose an arbitrary input string (used by the background composer).
+    pub fn compose_input(&mut self, input: &str) -> ComposeSnapshot {
+        self.reset();
+        self.input = input.to_string();
+        self.ctx.input = input.to_string();
+        self.ctx.caret_pos = input.len();
+        self.compose();
+        ComposeSnapshot {
+            preedit: self.preedit_display.clone(),
+            caret: self.caret,
+            candidates: self
+                .candidates
+                .iter()
+                .map(|candidate| (candidate.text.clone(), candidate.comment.clone()))
+                .collect(),
+        }
+    }
+
+    /// Install candidates computed by the background composer.
+    pub fn set_composed_candidates(&mut self, items: &[(String, String)]) {
+        self.candidates = items
+            .iter()
+            .map(|(text, comment)| {
+                Arc::new(DictEntry {
+                    text: text.clone(),
+                    comment: comment.clone(),
+                    preedit: String::new(),
+                    code: crate::syllable_id::Code::default(),
+                    custom_code: String::new(),
+                    weight: 0.0,
+                    quality_len: 0.0,
+                    commit_count: 0,
+                    remaining_code_length: 0,
+                    matching_code_size: 0,
+                })
+            })
+            .collect();
+        self.candidate_texts = items.iter().map(|(text, _)| text.clone()).collect();
+    }
+
+    pub fn user_dictionary(&self) -> Option<Arc<RwLock<UserDictionary>>> {
+        self.user_dict.clone()
+    }
+}
+
+impl PinyinEngine {
+    /// Process a key without the expensive candidate composition step.
+    ///
+    /// The frontend uses this on its D-Bus thread: processor state and
+    /// commits happen immediately, while candidate generation is scheduled on
+    /// a worker thread. Returns `Consumed` when the caller should schedule
+    /// `compose_now()`.
+    pub fn process_key_fast(&mut self, keyval: u32, state: u32, is_press: bool) -> KeyAction {
+        self.process_key_inner(keyval, state, is_press, false)
+    }
+
+    /// Recompute candidates for the current input and return the UI update.
+    pub fn compose_now(&mut self) -> KeyAction {
+        self.compose();
+        if self.input.is_empty() {
+            KeyAction::Consumed
+        } else {
+            KeyAction::Update {
+                preedit: self.preedit_display.clone(),
+                caret: self.caret,
+                candidates: self.candidate_texts.clone(),
+            }
+        }
+    }
+
+    fn refresh_preedit_only(&mut self) {
+        let preedit = self.ctx.get_preedit();
+        self.input = self.ctx.input.clone();
+        self.preedit_display = preedit.text;
+        self.caret = preedit.caret_pos as i32;
+    }
+}
+
 impl crate::Engine for PinyinEngine {
     fn reset(&mut self) {
         self.input.clear();
@@ -662,6 +748,22 @@ impl crate::Engine for PinyinEngine {
     }
 
     fn process_key(&mut self, keyval: u32, state: u32, is_press: bool) -> KeyAction {
+        self.process_key_inner(keyval, state, is_press, true)
+    }
+
+    fn candidates(&self) -> &[String] {
+        &self.candidate_texts
+    }
+}
+
+impl PinyinEngine {
+    fn process_key_inner(
+        &mut self,
+        keyval: u32,
+        state: u32,
+        is_press: bool,
+        compose: bool,
+    ) -> KeyAction {
         // Build KeyEvent. Releases are forwarded to processors too:
         // `ascii_composer` toggles on the release of a lone switch key, and
         // every other processor ignores releases on its own.
@@ -713,12 +815,16 @@ impl crate::Engine for PinyinEngine {
                             candidates: self.candidate_texts.clone(),
                         };
                     }
-                    self.compose();
+                    if compose {
+                        self.compose();
+                    } else {
+                        self.refresh_preedit_only();
+                    }
                     if self.ctx.input.is_empty() && !self.input.is_empty() {
                         // Input was consumed (e.g., auto-commit)
                         self.input = self.ctx.input.clone();
                     }
-                    if self.input.is_empty() {
+                    if !compose || self.input.is_empty() {
                         return KeyAction::Consumed;
                     }
                     return KeyAction::Update {
@@ -759,9 +865,13 @@ impl crate::Engine for PinyinEngine {
                     self.input.pop();
                     self.ctx.input = self.input.clone();
                     self.ctx.caret_pos = self.input.len();
-                    self.compose();
+                    if compose {
+                        self.compose();
+                    } else {
+                        self.refresh_preedit_only();
+                    }
 
-                    if self.input.is_empty() {
+                    if !compose || self.input.is_empty() {
                         KeyAction::Consumed
                     } else {
                         KeyAction::Update {
@@ -827,12 +937,20 @@ impl crate::Engine for PinyinEngine {
                 self.input.push(ch);
                 self.ctx.input = self.input.clone();
                 self.ctx.caret_pos = self.input.len();
-                self.compose();
+                if compose {
+                    self.compose();
+                } else {
+                    self.refresh_preedit_only();
+                }
 
-                KeyAction::Update {
-                    preedit: self.preedit_display.clone(),
-                    caret: self.caret,
-                    candidates: self.candidate_texts.clone(),
+                if compose {
+                    KeyAction::Update {
+                        preedit: self.preedit_display.clone(),
+                        caret: self.caret,
+                        candidates: self.candidate_texts.clone(),
+                    }
+                } else {
+                    KeyAction::Consumed
                 }
             }
 
@@ -840,9 +958,6 @@ impl crate::Engine for PinyinEngine {
         }
     }
 
-    fn candidates(&self) -> &[String] {
-        &self.candidate_texts
-    }
 }
 
 /// Parse a prescription like "klass@alias" into (klass, namespace).
