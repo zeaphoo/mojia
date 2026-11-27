@@ -1,3 +1,5 @@
+use std::sync::{Arc, RwLock};
+
 use crate::candidate::CandidateList;
 use crate::context::Context;
 use crate::key_event::KeyEvent;
@@ -29,6 +31,17 @@ pub trait Segmentor: std::fmt::Debug + Send + Sync {
 pub trait Translator: std::fmt::Debug + Send + Sync {
     fn query(&self, input: &str, segment: &crate::segmentation::Segment)
         -> Option<Box<dyn Translation>>;
+
+    /// Attach a shared user dictionary. Translators that do not support
+    /// learning can keep the default no-op.
+    fn set_user_dict(
+        &mut self,
+        _dict: Arc<RwLock<crate::dict::user_dictionary::UserDictionary>>,
+    ) {
+    }
+
+    /// Learn a committed phrase.
+    fn learn(&mut self, _text: &str, _code: &str, _commits: i32) {}
 }
 
 /// A Filter transforms/ranks candidates.
@@ -41,5 +54,16 @@ pub trait Filter: std::fmt::Debug + Send + Sync {
     fn applies_to_segment(&self, segment: &crate::segmentation::Segment) -> bool {
         let _ = segment;
         true
+    }
+
+    /// Like `apply`, but with the current input code available. Used by
+    /// input-dependent filters such as pinning candidates.
+    fn apply_with_input(
+        &self,
+        translation: Box<dyn Translation>,
+        candidates: &CandidateList,
+        _input: &str,
+    ) -> Box<dyn Translation> {
+        self.apply(translation, candidates)
     }
 }

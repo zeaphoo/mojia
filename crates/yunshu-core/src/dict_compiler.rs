@@ -36,6 +36,7 @@ pub fn compile_dict(dict_path: &Path, dict_root: &Path) -> Result<CompiledDict, 
     // Phase 1: Collect entries from dict files
     let mut collector = EntryCollector::new();
     collector.collect_file(dict_path, dict_root)?;
+    collector.finalize();
 
     if collector.entries.is_empty() {
         return Err(CompileError::NoEntries);

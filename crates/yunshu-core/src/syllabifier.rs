@@ -13,17 +13,102 @@
 
 use std::collections::{BTreeSet, VecDeque};
 
+use crate::algo::algebra::{Projection, Script};
 use crate::prism::Prism;
 use crate::syllable_graph::{
     EdgeProperties,
     SpellingType, SyllableGraph,
 };
+use crate::syllable_id::SyllableId;
 
 /// Penalty values (log probabilities) matching librime's constants.
 const COMPLETION_PENALTY: f64 = -2.995732273553991;   // log(0.05)
 const CORRECTION_CREDIBILITY: f64 = -4.605170185988091; // log(0.01)
 
+/// Precomputed spelling → syllable mapping produced by applying `speller/algebra`.
+///
+/// Without algebra a spelling is simply the canonical pinyin syllable. With
+/// `abbrev` / `derive` / `fuzz` rules one syllable can have several spellings
+/// (e.g. `ni` → `ni`, `n`), each carrying a quality penalty.
+#[derive(Debug, Clone, Default)]
+pub struct SpellingTable {
+    entries: std::collections::BTreeMap<String, Vec<(SyllableId, EdgeProperties)>>,
+}
+
+impl SpellingTable {
+    pub fn build(prism: &Prism, projection: Option<&Projection>) -> Self {
+        let mut entries: std::collections::BTreeMap<String, Vec<(SyllableId, EdgeProperties)>> =
+            std::collections::BTreeMap::new();
+
+        for id in 0..prism.num_syllables() as SyllableId {
+            let Some(syllable) = prism.get_syllable(id) else {
+                continue;
+            };
+
+            let mut script = Script::new();
+            script.add_syllable(syllable);
+            if let Some(projection) = projection {
+                projection.apply_script(&mut script);
+            }
+
+            for spellings in script.entries.values() {
+                for spelling in spellings {
+                    if spelling.str.is_empty() {
+                        continue;
+                    }
+                    let mut props = EdgeProperties::new(
+                        convert_spelling_type(spelling.properties.spelling_type),
+                        spelling.str.len(),
+                    );
+                    props.credibility = spelling.properties.credibility;
+                    props.is_correction = spelling.properties.is_correction;
+                    props.tips = spelling.properties.tips.clone();
+                    entries
+                        .entry(spelling.str.clone())
+                        .or_default()
+                        .push((id, props));
+                }
+            }
+        }
+
+        SpellingTable { entries }
+    }
+
+    /// All syllable spellings that are a prefix of `remaining`.
+    pub fn common_prefix(&self, remaining: &str) -> Vec<(usize, SyllableId, EdgeProperties)> {
+        let mut result = Vec::new();
+        let mut end = 0;
+        for ch in remaining.chars() {
+            end += ch.len_utf8();
+            if let Some(entries) = self.entries.get(&remaining[..end]) {
+                for (id, props) in entries {
+                    let mut props = props.clone();
+                    props.end_pos = end;
+                    result.push((end, *id, props));
+                }
+            }
+        }
+        result
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
 /// Syllabifier configuration.
+fn convert_spelling_type(value: crate::algo::spelling::SpellingType) -> SpellingType {
+    use crate::algo::spelling::SpellingType as AlgoType;
+    match value {
+        AlgoType::Normal => SpellingType::Normal,
+        AlgoType::Fuzzy => SpellingType::Fuzzy,
+        AlgoType::Abbreviation => SpellingType::Abbreviation,
+        AlgoType::Completion => SpellingType::Completion,
+        AlgoType::Ambiguous => SpellingType::Ambiguous,
+        AlgoType::Invalid => SpellingType::Invalid,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Syllabifier {
     /// Delimiter characters (space, apostrophe) that separate syllables.
@@ -56,6 +141,18 @@ impl Syllabifier {
     /// Returns the farthest position reached in the input that was
     /// successfully syllabified.
     pub fn build_syllable_graph(&self, input: &str, prism: &Prism) -> SyllableGraph {
+        self.build_syllable_graph_with_spellings(input, prism, None)
+    }
+
+    /// Build a syllable graph using an optional precomputed spelling table.
+    /// The table is what makes `abbrev/` and `derive/` algebra rules visible
+    /// to the syllabifier (e.g. `nh` → `ni` + `hao`).
+    pub fn build_syllable_graph_with_spellings(
+        &self,
+        input: &str,
+        prism: &Prism,
+        spellings: Option<&SpellingTable>,
+    ) -> SyllableGraph {
         let mut graph = SyllableGraph::new();
         if input.is_empty() {
             return graph;
@@ -99,9 +196,20 @@ impl Syllabifier {
                 continue;
             }
 
-            // Common prefix search from begin_pos
             let remaining = &input[begin_pos..];
-            let matches = prism.common_prefix_search(remaining);
+            let matches: Vec<(usize, SyllableId, Option<EdgeProperties>)> =
+                if let Some(table) = spellings {
+                    table
+                        .common_prefix(remaining)
+                        .into_iter()
+                        .map(|(length, id, props)| (length, id, Some(props)))
+                        .collect()
+                } else {
+                    prism.common_prefix_search(remaining)
+                        .into_iter()
+                        .map(|pm| (pm.length, pm.value, None))
+                        .collect()
+                };
 
             if matches.is_empty() {
                 continue;
@@ -109,8 +217,8 @@ impl Syllabifier {
 
             let end_vertices = graph.edges.entry(current_pos).or_default();
 
-            for pm in &matches {
-                let end_pos = current_pos + (begin_pos - current_pos) + pm.length;
+            for (match_len, syllable_id, match_props) in matches {
+                let end_pos = current_pos + (begin_pos - current_pos) + match_len;
 
                 // Consume trailing delimiters
                 let mut actual_end = end_pos;
@@ -124,18 +232,18 @@ impl Syllabifier {
                 }
 
                 let matches_input = current_pos == 0 && actual_end == input_len;
-                let syllable_id = pm.value;
 
-                // Get spelling type from prism
                 let spellings = end_vertices.entry(actual_end).or_default();
-
                 let mut end_vertex_type = SpellingType::Invalid;
 
-                // For simplicity, treat all matches as normal spellings
-                // (spelling algebra would provide different types)
-                let props = EdgeProperties::new(SpellingType::Normal, actual_end);
+                let mut props = match_props
+                    .unwrap_or_else(|| EdgeProperties::new(SpellingType::Normal, actual_end));
+                props.end_pos = actual_end;
 
-                if self.strict_spelling && matches_input && props.spelling_type != SpellingType::Normal {
+                if self.strict_spelling
+                    && matches_input
+                    && props.spelling_type != SpellingType::Normal
+                {
                     // Disqualify fuzzy/abbrev for single words
                 } else {
                     let st = props.spelling_type;
@@ -181,37 +289,35 @@ impl Syllabifier {
 
     /// Remove vertices/edges that don't lead to the farthest position.
     fn prune_graph(&self, graph: &mut SyllableGraph, farthest: usize) {
-        // Work backwards from farthest
+        // Work backwards from farthest, keeping only edges that lead to it.
         let mut good: BTreeSet<usize> = BTreeSet::new();
         good.insert(farthest);
 
-        let _last_type = graph.vertices.get(&farthest).copied().unwrap_or(SpellingType::Fuzzy);
-
         let positions: Vec<usize> = graph.vertices.keys().copied().collect();
         for &pos in positions.iter().rev() {
-            if pos == farthest { continue; }
-
-            let edges = match graph.edges.get(&pos) {
-                Some(e) => e.clone(),
-                None => { graph.vertices.remove(&pos); continue; }
-            };
-
-            // Remove edges not connected to good vertices
-            let mut has_connection = false;
-            for (&end_pos, _) in &edges {
-                if good.contains(&end_pos) {
-                    has_connection = true;
-                    break;
-                }
+            if pos == farthest {
+                continue;
             }
 
-            if !has_connection {
+            let Some(edges) = graph.edges.get_mut(&pos) else {
                 graph.vertices.remove(&pos);
+                continue;
+            };
+
+            // Drop edges to dead ends instead of keeping the whole edge map
+            // just because one edge connects to the farthest vertex.
+            edges.retain(|end_pos, _| good.contains(end_pos));
+
+            if edges.is_empty() {
                 graph.edges.remove(&pos);
+                graph.vertices.remove(&pos);
             } else {
                 good.insert(pos);
             }
         }
+
+        graph.vertices.retain(|pos, _| good.contains(pos));
+        graph.edges.retain(|pos, _| good.contains(pos));
     }
 
     /// Add completion edges for the un-syllabified suffix.

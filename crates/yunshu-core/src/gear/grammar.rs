@@ -48,7 +48,9 @@ pub fn evaluate_weight(
 ) -> f64 {
     match grammar {
         Some(g) => g.evaluate(context, word, base_weight, is_rear),
-        None => base_weight + GRAMMAR_PENALTY,
+        // No language model: keep the dictionary score. The poet adds its
+        // own word-count preference instead of a fixed grammar penalty.
+        None => base_weight,
     }
 }
 
@@ -66,6 +68,6 @@ mod tests {
     #[test]
     fn test_evaluate_without_grammar() {
         let score = evaluate_weight(None, "ctx", "word", 3.0, true);
-        assert!((score - (3.0 + GRAMMAR_PENALTY)).abs() < 1e-10);
+        assert!((score - 3.0).abs() < 1e-10);
     }
 }

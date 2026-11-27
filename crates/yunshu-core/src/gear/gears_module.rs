@@ -56,6 +56,10 @@ pub fn gears_initialize() {
     reg.register_filter("cjk_minifier", |t| Box::new(crate::gear::CharsetFilter::new(t))); // alias
     reg.register_filter("reverse_lookup_filter", |t| Box::new(crate::gear::ReverseLookupFilter::new(t)));
     reg.register_filter("single_char_filter", |t| Box::new(crate::gear::SingleCharFilter::new(t)));
+    reg.register_filter("long_word_filter", |t| Box::new(crate::gear::LongWordFilter::new(t)));
+    reg.register_filter("corrector", |t| Box::new(crate::gear::CorrectorFilter::new(t)));
+    reg.register_filter("pin_cand_filter", |t| Box::new(crate::gear::PinCandidateFilter::new(t)));
+    reg.register_filter("reduce_english_filter", |t| Box::new(crate::gear::ReduceEnglishFilter::new(t)));
 }
 
 /// Finalize gears.

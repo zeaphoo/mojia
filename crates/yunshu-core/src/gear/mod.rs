@@ -80,6 +80,12 @@ mod filter_commons;
 pub use uniquifier::Uniquifier;
 pub use single_char_filter::SingleCharFilter;
 pub use reverse_lookup_filter::ReverseLookupFilter;
+pub use corrector_filter::CorrectorFilter;
+pub use date_translator::{DateTranslator, DateTriggers};
+pub use long_word_filter::LongWordFilter;
+pub use lunar_translator::LunarTranslator;
+pub use pin_cand_filter::PinCandidateFilter;
+pub use reduce_english_filter::ReduceEnglishFilter;
 pub use simplifier::{Simplifier, TipsLevel};
 pub use shape::ShapeFormatter;
 pub use shape::ShapeProcessor;
@@ -100,6 +106,14 @@ pub use poet::{Poet, WordGraph, Line, LineCompare};
 
 // ── KeyBindingProcessor ──────────────────────────────────────────────
 mod key_binding_processor;
+mod corrector_filter;
+mod date_translator;
+mod long_word_filter;
+mod lunar;
+mod lunar_data;
+mod lunar_translator;
+mod pin_cand_filter;
+mod reduce_english_filter;
 pub use key_binding_processor::{KeyBindingProcessor, FallbackOptions, ActionHandler};
 
 // ── Module registration ────────────────────────────────────────────────

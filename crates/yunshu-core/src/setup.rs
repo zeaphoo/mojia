@@ -44,6 +44,10 @@ pub fn register_all_components(reg: &mut Registry) {
     // ── Filters ───────────────────────────────────────────────────────
     reg.register_filter("uniquifier", |t| Box::new(gear::Uniquifier::new(t)));
     reg.register_filter("single_char_filter", |t| Box::new(gear::SingleCharFilter::new(t)));
+    reg.register_filter("long_word_filter", |t| Box::new(gear::LongWordFilter::new(t)));
+    reg.register_filter("corrector", |t| Box::new(gear::CorrectorFilter::new(t)));
+    reg.register_filter("pin_cand_filter", |t| Box::new(gear::PinCandidateFilter::new(t)));
+    reg.register_filter("reduce_english_filter", |t| Box::new(gear::ReduceEnglishFilter::new(t)));
     reg.register_filter("reverse_lookup_filter", |t| Box::new(gear::ReverseLookupFilter::new(t)));
     reg.register_filter("simplifier", |t| Box::new(gear::Simplifier::new(t, None)));
     reg.register_filter("charset_filter", |t| Box::new(gear::CharsetFilter::new(t)));

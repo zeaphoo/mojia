@@ -8,9 +8,12 @@
 //!   5. Build candidate list and preedit from Menu/Context
 //!   6. Return KeyAction::Update with preedit + candidates
 
-use std::sync::Arc;
+use std::path::Path;
+use std::sync::{Arc, RwLock};
 
 use crate::context::Context;
+use crate::dict::user_dictionary::UserDictionary;
+use crate::dict::user_db::UserDb;
 use crate::dict_entry::DictEntry;
 use crate::dict_loader::Dictionary;
 use crate::key_event::{KeyEvent, Modifier};
@@ -43,6 +46,8 @@ pub struct PinyinEngine {
 
     // ── Dictionary ──
     dictionary: Option<Arc<Dictionary>>,
+    /// Shared learned user dictionary.
+    user_dict: Option<Arc<RwLock<UserDictionary>>>,
 
     // ── Backward-compat fields (synced from ctx/compose) ──
     pub input: String,
@@ -101,6 +106,7 @@ impl PinyinEngine {
             preedit_display: String::new(),
             caret: 0,
             dictionary,
+            user_dict: None,
             input: String::new(),
             candidates: Vec::new(),
             pipeline_active,
@@ -125,7 +131,16 @@ impl PinyinEngine {
             .filter_map(|name| {
                 let (klass, ns) = parse_prescription(name);
                 let ticket = Ticket::null_with_class(&klass, &ns);
-                reg.create_processor(&klass, ticket)
+                if klass == "speller" {
+                    Some(Box::new(crate::gear::Speller::with_config(
+                        ticket,
+                        &schema.speller_alphabet,
+                        &schema.speller_initials,
+                        &schema.speller_delimiter,
+                    )) as Box<dyn Processor>)
+                } else {
+                    reg.create_processor(&klass, ticket)
+                }
             })
             .collect();
 
@@ -149,13 +164,31 @@ impl PinyinEngine {
                 match klass.as_str() {
                     "script_translator" | "r10n_translator" => {
                         if let Some(dict) = dictionary {
-                            Some(Box::new(crate::gear::ScriptTranslator::new_with_dict(
-                                ticket, Arc::clone(dict),
-                            )) as Box<dyn Translator>)
+                            Some(Box::new(
+                                crate::gear::ScriptTranslator::new_with_dict_and_options(
+                                    ticket,
+                                    Arc::clone(dict),
+                                    schema.translator_options.clone(),
+                                ),
+                            ) as Box<dyn Translator>)
                         } else {
                             reg.create_translator(&klass, ticket)
                         }
                     }
+                    "date_translator" => {
+                        schema.date_triggers.clone().map(|triggers| {
+                            Box::new(crate::gear::DateTranslator::with_triggers(
+                                ticket, triggers,
+                            )) as Box<dyn Translator>
+                        })
+                    }
+                    "lunar_translator" => Some(Box::new(
+                        crate::gear::LunarTranslator::with_config(
+                            ticket,
+                            &schema.lunar_trigger,
+                            &schema.lunar_template,
+                        ),
+                    ) as Box<dyn Translator>),
                     "table_translator" => {
                         if let Some(dict) = dictionary {
                             Some(Box::new(crate::gear::TableTranslator::new_with_dict(
@@ -232,11 +265,11 @@ impl PinyinEngine {
         // 1. Reset segmentation
         self.ctx.composition.segments_mut().reset(&self.ctx.input);
 
-        // 2. Run segmentors
+        // 2. Run segmentors. Each one contributes its own segments; a
+        // segmentor returning "no progress" must not stop the later ones
+        // (ascii_segmentor does not match pure pinyin, abc_segmentor does).
         for segmentor in &self.segmentors {
-            if !segmentor.proceed(self.ctx.composition.segments_mut()) {
-                break;
-            }
+            let _ = segmentor.proceed(self.ctx.composition.segments_mut());
         }
 
         // 3. For each segment, run translators → collect into Menu
@@ -253,10 +286,54 @@ impl PinyinEngine {
 
             let mut menu = Menu::new();
             let input = self.ctx.input.clone();
+            menu.set_input(&input);
 
             for translator in &self.translators {
                 if let Some(translation) = translator.query(&input, &segment) {
                     menu.add_translation(translation);
+                }
+            }
+
+            // Attach the configured filters to this segment's menu.
+            if !self.schema.engine_filters.is_empty() {
+                let lock = Registry::instance();
+                let reg = lock.read();
+                for name in &self.schema.engine_filters {
+                    let (klass, ns) = parse_prescription(name);
+                    let ticket = Ticket::null_with_class(&klass, &ns);
+                    if klass == "pin_cand_filter" {
+                        menu.add_filter(Box::new(crate::gear::PinCandidateFilter::with_pins(
+                            ticket,
+                            self.schema.pin_candidates.clone(),
+                        )));
+                        continue;
+                    }
+                    if klass == "reduce_english_filter" {
+                        menu.add_filter(Box::new(
+                            crate::gear::ReduceEnglishFilter::with_config(
+                                ticket,
+                                self.schema.reduce_english_index,
+                                self.schema.reduce_english_words.clone(),
+                            ),
+                        ));
+                        continue;
+                    }
+                    if klass == "simplifier" {
+                        let opencc = crate::gear::Opencc::with_system(
+                            &crate::resource::data_opencc_dir(),
+                            "s2t",
+                        );
+                        if !opencc.is_empty() {
+                            menu.add_filter(Box::new(crate::gear::Simplifier::new(
+                                ticket,
+                                Some(opencc),
+                            )));
+                            continue;
+                        }
+                    }
+                    if let Some(filter) = reg.create_filter(&klass, ticket) {
+                        menu.add_filter(filter);
+                    }
                 }
             }
 
@@ -293,11 +370,18 @@ impl PinyinEngine {
                 if let Some(page) = menu.create_page(count, 0) {
                     for cand in &page.candidates {
                         candidate_texts.push(cand.text.clone());
-                        candidates.push(Arc::new(DictEntry::new(
-                            &cand.text,
-                            crate::syllable_id::Code::default(),
-                            cand.quality,
-                        )));
+                        candidates.push(Arc::new(DictEntry {
+                            text: cand.text.clone(),
+                            comment: cand.comment.clone(),
+                            preedit: cand.preedit.clone(),
+                            code: crate::syllable_id::Code::default(),
+                            custom_code: String::new(),
+                            weight: cand.quality,
+                            quality_len: 0.0,
+                            commit_count: 0,
+                            remaining_code_length: 0,
+                            matching_code_size: 0,
+                        }));
                     }
                     if !candidate_texts.is_empty() {
                         if let Some(first) = page.candidates.first() {
@@ -431,6 +515,7 @@ impl PinyinEngine {
     fn select_candidate(&mut self, index: usize) -> KeyAction {
         if index < self.candidates.len() {
             let text = self.candidates[index].text.clone();
+            self.learn_commit(&text);
             self.reset();
             KeyAction::Commit(text)
         } else if index == 0 && self.candidates.is_empty() && !self.input.is_empty() {
@@ -450,9 +535,65 @@ impl PinyinEngine {
         (b'0' as u32..=b'9' as u32).contains(&keyval)
     }
 
+    /// Attach a user dictionary and share it with every translator.
+    pub fn set_user_dictionary(&mut self, dict: Arc<RwLock<UserDictionary>>) {
+        self.user_dict = Some(Arc::clone(&dict));
+        for translator in &mut self.translators {
+            translator.set_user_dict(Arc::clone(&dict));
+        }
+    }
+
+    /// Load (or create) the learned dictionary at `path`.
+    pub fn load_user_dictionary(&mut self, path: &Path) -> bool {
+        let db = UserDb::new("pinyin", &path.to_string_lossy());
+        let mut user_dict = UserDictionary::new("pinyin", db);
+        if !user_dict.load() {
+            return false;
+        }
+
+        if let Some(dictionary) = &self.dictionary {
+            let prism = dictionary.prism();
+            for id in 0..prism.num_syllables() as i32 {
+                if let Some(syllable) = prism.get_syllable(id) {
+                    user_dict.add_syllable(syllable, id);
+                }
+            }
+        }
+
+        self.set_user_dictionary(Arc::new(RwLock::new(user_dict)));
+        true
+    }
+
+    fn learn_commit(&mut self, text: &str) {
+        if text.is_empty() || self.input.is_empty() {
+            return;
+        }
+        let code = if let Some(dictionary) = self.dictionary.clone() {
+            let graph = Syllabifier::new().build_syllable_graph(&self.input, dictionary.prism());
+            self.build_preedit_from_graph(&graph, &dictionary)
+        } else {
+            self.input
+                .replace(['\'', ' '], " ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        if code.is_empty() || code == self.input {
+            return;
+        }
+        for translator in &mut self.translators {
+            translator.learn(text, &code, 1);
+        }
+    }
+
     /// Get the current candidates as strings.
     pub fn candidate_strings(&self) -> Vec<String> {
         self.candidates.iter().map(|c| c.text.clone()).collect()
+    }
+
+    /// Comments shown next to candidates.
+    pub fn candidate_comments(&self) -> Vec<String> {
+        self.candidates.iter().map(|c| c.comment.clone()).collect()
     }
 
     /// Access the context (for pipeline components).
@@ -511,6 +652,7 @@ impl crate::Engine for PinyinEngine {
             // so check before looking at the result.
             let commit = self.ctx.take_commit_text();
             if !commit.is_empty() {
+                self.learn_commit(&commit);
                 self.reset();
                 return KeyAction::Commit(commit);
             }
@@ -689,7 +831,8 @@ mod tests {
     use crate::Engine;
     use std::collections::BTreeSet;
     use std::collections::BTreeMap;
-    use std::sync::Arc;
+    use std::path::Path;
+use std::sync::{Arc, RwLock};
     use crate::dict_entry::ShortDictEntry;
     use crate::prism::Prism;
     use crate::table::Table;

@@ -35,6 +35,8 @@ pub enum UiEvent {
 pub struct EngineState {
     engine: Mutex<PinyinEngine>,
     menu_cursor: Mutex<u32>,
+    /// Current candidate page (zero-based).
+    page: Mutex<usize>,
     /// Mirrors the core's `ascii_mode` option so we only emit `UpdateProperty`
     /// when it actually changes.
     ascii_mode: Mutex<bool>,
@@ -61,14 +63,78 @@ impl std::ops::Deref for YunshuEngine {
     }
 }
 
+fn apply_context_options(engine: &mut PinyinEngine, config: &Config) {
+    let ctx = engine.context_mut();
+    ctx.set_option("ascii_mode", config.switches.ascii_mode);
+    ctx.set_option("full_shape", config.switches.full_shape);
+    ctx.set_option("ascii_punct", config.switches.ascii_punct);
+    ctx.set_option("traditionalization", config.switches.traditionalization);
+    ctx.set_option("simplification", config.switches.traditionalization);
+    ctx.set_option("emoji", config.switches.emoji);
+}
+
+/// Translate Yunshu's own configuration into the core's component schema.
+fn schema_from_config(config: &Config) -> yunshu_core::Schema {
+    use yunshu_core::gear::TranslatorOptions;
+
+    let mut schema = yunshu_core::Schema::new("pinyin");
+    schema.schema_name = "拼音".to_string();
+    schema.page_size = config.menu.page_size;
+    schema.select_keys = config.menu.select_keys.clone();
+    schema.engine_processors = config.engine.processors.clone();
+    schema.engine_segmentors = config.engine.segmentors.clone();
+    schema.engine_translators = config.engine.translators.clone();
+    schema.engine_filters = config.engine.filters.clone();
+    schema.speller_alphabet = config.speller.alphabet.clone();
+    schema.speller_initials = config.speller.initials.clone();
+    schema.speller_delimiter = config.speller.delimiter.clone();
+    schema.speller_algebra = config.speller.algebra.clone();
+    schema.date_triggers = Some(yunshu_core::gear::DateTriggers {
+        date: config.date_translator.date.clone(),
+        time: config.date_translator.time.clone(),
+        week: config.date_translator.week.clone(),
+        datetime: config.date_translator.datetime.clone(),
+        timestamp: config.date_translator.timestamp.clone(),
+        date_zh: config.date_translator.date_zh.clone(),
+        date_en: config.date_translator.date_en.clone(),
+    });
+    schema.lunar_trigger = config.lunar.trigger.clone();
+    schema.lunar_template = config.lunar.template.clone();
+    schema.pin_candidates = config.pin_candidate.pins.clone();
+    schema.reduce_english_index = config.reduce_english.index;
+    schema.reduce_english_words = config.reduce_english.words.clone();
+    schema.translator_options = TranslatorOptions {
+        enable_completion: config.script_translator.enable_completion,
+        enable_sentence: config.script_translator.enable_sentence,
+        enable_user_dict: config.script_translator.enable_user_dict,
+        initial_quality: config.script_translator.initial_quality,
+        spelling_hints: config.script_translator.spelling_hints,
+        algebra: config.speller.algebra.clone(),
+        delimiters: config.speller.delimiter.clone(),
+        ..TranslatorOptions::default()
+    };
+    schema
+}
+
 impl YunshuEngine {
     pub fn new(dictionary: Option<Arc<Dictionary>>, config: Arc<Mutex<Config>>) -> Self {
-        let schema = yunshu_core::Schema::default_pinyin();
-        let engine = PinyinEngine::with_schema_shared(dictionary, schema);
+        let (schema, config_snapshot) = {
+            let config = config.lock().unwrap_or_else(|e| e.into_inner());
+            (schema_from_config(&config), config.clone())
+        };
+        let mut engine = PinyinEngine::with_schema_shared(dictionary, schema);
+        apply_context_options(&mut engine, &config_snapshot);
+        if config_snapshot.user_dict.enabled {
+            let path = yunshu_config::paths::userdb_dir().join("pinyin.userdb");
+            if !engine.load_user_dictionary(&path) {
+                tracing::warn!(path = %path.display(), "failed to load user dictionary");
+            }
+        }
         Self {
             state: Arc::new(EngineState {
                 engine: Mutex::new(engine),
                 menu_cursor: Mutex::new(0),
+                page: Mutex::new(0),
                 ascii_mode: Mutex::new(false),
                 config,
                 quotes: Mutex::new(QuoteState::default()),
@@ -96,7 +162,8 @@ impl YunshuEngine {
     /// wrote it). Called on focus/enable.
     fn reload_config(&self) {
         let loaded = Config::load();
-        *self.config.lock().unwrap_or_else(|e| e.into_inner()) = loaded;
+        *self.config.lock().unwrap_or_else(|e| e.into_inner()) = loaded.clone();
+        apply_context_options(&mut self.engine(), &loaded);
     }
 
     fn engine(&self) -> MutexGuard<'_, PinyinEngine> {
@@ -202,8 +269,8 @@ impl YunshuEngine {
         let config = self.config();
         let props = wire::prop_list(vec![
             Self::input_mode_property(ascii_mode, schema_name),
-            Self::full_width_property(config.full_width),
-            Self::full_punct_property(config.full_punct, !ascii_mode),
+            Self::full_width_property(config.full_width()),
+            Self::full_punct_property(config.full_punct(), !ascii_mode),
             Self::setup_property(),
         ]);
         if let Err(err) = Self::register_properties(emitter.clone(), props).await {
@@ -224,7 +291,7 @@ impl YunshuEngine {
         // ibus-pinyin disables the punctuation toggle in ASCII mode.
         self.emit_property(
             emitter,
-            Self::full_punct_property(config.full_punct, !ascii_mode),
+            Self::full_punct_property(config.full_punct(), !ascii_mode),
         )
         .await;
     }
@@ -240,18 +307,18 @@ impl YunshuEngine {
         let ascii_mode = self.engine().context().get_option("ascii_mode");
 
         if ascii_mode {
-            if config.full_width {
+            if config.full_width() {
                 return Some(to_full_width(&ch.to_string()));
             }
             return None;
         }
 
-        if !config.full_punct {
+        if !config.full_punct() {
             return None;
         }
         let mapped = {
             let mut quotes = self.quotes.lock().unwrap_or_else(|e| e.into_inner());
-            punctuation(ch, config.full_width, &mut quotes)?
+            punctuation(ch, config.full_width(), &mut quotes)?
         };
 
         let mut text = String::new();
@@ -296,8 +363,30 @@ impl YunshuEngine {
         }
     }
 
+    /// Slice the full candidate list into the current page and append
+    /// candidate comments to the display text (IBus lookup tables have no
+    /// separate comment column).
+    fn page_items(&self, candidates: &[String], comments: &[String]) -> Vec<String> {
+        let page_size = self.config().menu.page_size.max(1);
+        let page = *self.page.lock().unwrap_or_else(|e| e.into_inner());
+        let start = page.saturating_mul(page_size).min(candidates.len());
+        let end = (start + page_size).min(candidates.len());
+        candidates[start..end]
+            .iter()
+            .enumerate()
+            .map(|(offset, text)| {
+                let comment = comments.get(start + offset).map(String::as_str).unwrap_or("");
+                if comment.is_empty() || comment == text {
+                    text.clone()
+                } else {
+                    format!("{text}  {comment}")
+                }
+            })
+            .collect()
+    }
+
     /// Convert a `KeyAction` into the events the panel needs.
-    fn events_for(action: KeyAction) -> (bool, Vec<UiEvent>) {
+    fn events_for(&self, action: KeyAction) -> (bool, Vec<UiEvent>) {
         match action {
             KeyAction::Forward => (false, Vec::new()),
             KeyAction::Consumed => (true, vec![UiEvent::Hide]),
@@ -308,12 +397,14 @@ impl YunshuEngine {
                 if preedit.is_empty() && candidates.is_empty() {
                     (true, vec![UiEvent::Hide])
                 } else {
+                    let comments = self.engine().candidate_comments();
+                    let items = self.page_items(&candidates, &comments);
                     let caret = preedit.chars().take(caret.max(0) as usize).count() as u32;
                     (
                         true,
                         vec![
                             UiEvent::Preedit { text: preedit, caret, visible: true },
-                            UiEvent::Candidates { items: candidates, cursor: 0 },
+                            UiEvent::Candidates { items, cursor: 0 },
                         ],
                     )
                 }
@@ -384,16 +475,24 @@ impl YunshuEngine {
     async fn reset_and_hide(&self, emitter: &SignalEmitter<'_>) {
         self.engine().reset();
         *self.menu_cursor.lock().unwrap_or_else(|e| e.into_inner()) = 0;
+        *self.page.lock().unwrap_or_else(|e| e.into_inner()) = 0;
         let _ = Self::emit(emitter, [UiEvent::Hide]).await;
     }
 
     /// Re-emit the current preedit/candidates (used by page/cursor moves).
     async fn resync(&self, emitter: &SignalEmitter<'_>) {
-        let (preedit, candidates, cursor) = {
+        let (preedit, candidates, comments, cursor) = {
             let engine = self.engine();
             let preedit = engine.context().get_preedit();
-            (preedit.text, engine.candidate_strings(), *self.menu_cursor.lock().unwrap())
+            (
+                preedit.text,
+                engine.candidate_strings(),
+                engine.candidate_comments(),
+                *self.menu_cursor.lock().unwrap(),
+            )
         };
+        let items = self.page_items(&candidates, &comments);
+        let cursor = cursor.min(items.len().saturating_sub(1) as u32);
 
         let mut events = Vec::new();
         if preedit.is_empty() && candidates.is_empty() {
@@ -406,7 +505,7 @@ impl YunshuEngine {
                     visible: true,
                 });
             }
-            events.push(UiEvent::Candidates { items: candidates, cursor });
+            events.push(UiEvent::Candidates { items, cursor });
         }
         let _ = Self::emit(emitter, events).await;
     }
@@ -454,14 +553,15 @@ impl YunshuEngine {
         // converted too.
         if let KeyAction::Commit(text) = action {
             let config = self.config();
-            action = KeyAction::Commit(if config.full_width {
+            action = KeyAction::Commit(if config.full_width() {
                 to_full_width(&text)
             } else {
                 text
             });
         }
 
-        let (handled, events) = Self::events_for(action);
+        *self.page.lock().unwrap_or_else(|e| e.into_inner()) = 0;
+        let (handled, events) = self.events_for(action);
 
         if handled {
             if matches!(events.first(), Some(UiEvent::Hide)) {
@@ -508,11 +608,24 @@ impl YunshuEngine {
     }
 
     async fn page_up(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
-        // Candidates are sent in a single page for now.
+        let page_size = self.config().menu.page_size.max(1);
+        let total = self.engine().candidate_strings().len();
+        let page = *self.page.lock().unwrap_or_else(|e| e.into_inner());
+        let last = total.saturating_sub(1) / page_size;
+        let next = if page > 0 { page - 1 } else { last };
+        *self.page.lock().unwrap_or_else(|e| e.into_inner()) = next;
+        *self.menu_cursor.lock().unwrap_or_else(|e| e.into_inner()) = 0;
         self.resync(&emitter).await;
     }
 
     async fn page_down(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
+        let page_size = self.config().menu.page_size.max(1);
+        let total = self.engine().candidate_strings().len();
+        let page = *self.page.lock().unwrap_or_else(|e| e.into_inner());
+        let last = total.saturating_sub(1) / page_size;
+        let next = if page < last { page + 1 } else { 0 };
+        *self.page.lock().unwrap_or_else(|e| e.into_inner()) = next;
+        *self.menu_cursor.lock().unwrap_or_else(|e| e.into_inner()) = 0;
         self.resync(&emitter).await;
     }
 
@@ -525,10 +638,14 @@ impl YunshuEngine {
     }
 
     async fn cursor_down(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
-        let total = self.engine().candidate_strings().len() as u32;
+        let page_size = self.config().menu.page_size.max(1);
+        let total = self.engine().candidate_strings().len();
+        let page = *self.page.lock().unwrap_or_else(|e| e.into_inner());
+        let start = (page * page_size).min(total);
+        let on_page = total.saturating_sub(start).min(page_size);
         {
             let mut cursor = self.menu_cursor.lock().unwrap_or_else(|e| e.into_inner());
-            if *cursor + 1 < total {
+            if (*cursor as usize) + 1 < on_page {
                 *cursor += 1;
             }
         }
@@ -560,18 +677,18 @@ impl YunshuEngine {
                 self.resync(&emitter).await;
             }
             "mode.full" => {
-                self.update_config(|config| config.full_width = !config.full_width);
+                self.update_config(|config| config.set_full_width(!config.full_width()));
                 let config = self.config();
-                self.emit_property(&emitter, Self::full_width_property(config.full_width))
+                self.emit_property(&emitter, Self::full_width_property(config.full_width()))
                     .await;
             }
             "mode.full_punct" => {
-                self.update_config(|config| config.full_punct = !config.full_punct);
+                self.update_config(|config| config.set_full_punct(!config.full_punct()));
                 let config = self.config();
                 let ascii_mode = self.engine().context().get_option("ascii_mode");
                 self.emit_property(
                     &emitter,
-                    Self::full_punct_property(config.full_punct, !ascii_mode),
+                    Self::full_punct_property(config.full_punct(), !ascii_mode),
                 )
                 .await;
             }
@@ -587,8 +704,10 @@ impl YunshuEngine {
         _state: u32,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) {
-        let action = self.engine().choose_candidate(index as usize);
-        let (_, events) = Self::events_for(action);
+        let page_size = self.config().menu.page_size.max(1);
+        let page = *self.page.lock().unwrap_or_else(|e| e.into_inner());
+        let action = self.engine().choose_candidate(page * page_size + index as usize);
+        let (_, events) = self.events_for(action);
         *self.menu_cursor.lock().unwrap_or_else(|e| e.into_inner()) = 0;
         let _ = Self::emit(&emitter, events).await;
     }

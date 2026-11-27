@@ -272,6 +272,8 @@ pub struct TranslatorOptions {
     pub enable_word_completion: bool,
     /// Maximum number of homophones per word position.
     pub max_homophones_per_candidate: usize,
+    /// Spelling transforms from `speller/algebra`.
+    pub algebra: Vec<String>,
 }
 
 impl Default for TranslatorOptions {
@@ -294,6 +296,7 @@ impl Default for TranslatorOptions {
             always_show_comments: false,
             enable_word_completion: false,
             max_homophones_per_candidate: 10,
+            algebra: Vec::new(),
         }
     }
 }

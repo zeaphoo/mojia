@@ -281,7 +281,37 @@ impl UserDictionary {
             return false;
         }
         self.fetch_tick_count();
+        self.entries.clear();
+        for (key, value) in self.db.iter_pairs() {
+            if key == "__tick__" {
+                continue;
+            }
+            let Some((code, text)) = key.split_once('\t') else {
+                continue;
+            };
+            let mut parts = value.split('\t');
+            let weight = parts.next().and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+            let tick = parts.next().and_then(|v| v.parse::<TickCount>().ok()).unwrap_or(0);
+            let commit_count = parts.next().and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
+            self.entries.insert(
+                key.clone(),
+                UserDictEntry {
+                    text: text.to_string(),
+                    code: code.to_string(),
+                    weight,
+                    tick,
+                    commit_count,
+                },
+            );
+        }
         true
+    }
+
+    /// Register a syllable from the system dictionary so user entries can be
+    /// matched against the syllable graph.
+    pub fn add_syllable(&mut self, syllable: &str, id: SyllableId) {
+        self.syllabary.insert(syllable.to_string(), id);
+        self.rev_syllabary.insert(id, syllable.to_string());
     }
 
     /// Fetch the tick count from the database.

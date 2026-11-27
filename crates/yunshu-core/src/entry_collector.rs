@@ -9,12 +9,20 @@
 //! - Syllabary collection (unique pinyin syllables)
 //! - Automatic pinyin lookup for entries without explicit code
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::dict_entry::{RawCode, RawDictEntry};
 use crate::dict_settings::{parse_dict_settings, DictSettings};
+
+/// An entry from a code-less dictionary (e.g. `tencent.dict.yaml`) that still
+/// needs a pinyin code derived from its characters.
+#[derive(Debug, Clone)]
+struct PendingEntry {
+    text: String,
+    weight: f64,
+}
 
 /// The entry collector holds parsed raw entries and the syllabary.
 #[derive(Debug, Clone, Default)]
@@ -25,6 +33,12 @@ pub struct EntryCollector {
     pub entries: Vec<RawDictEntry>,
     /// Number of entries skipped (no code, duplicate, etc.).
     pub skipped: usize,
+    /// Entries waiting for automatic pinyin encoding.
+    pending: Vec<PendingEntry>,
+    /// `(text, code)` pairs already collected. Earlier dictionaries win.
+    seen: HashSet<(String, String)>,
+    /// Files already visited, to make recursive imports safe.
+    visited: HashSet<PathBuf>,
 }
 
 impl EntryCollector {
@@ -33,6 +47,9 @@ impl EntryCollector {
             syllabary: BTreeSet::new(),
             entries: Vec::new(),
             skipped: 0,
+            pending: Vec::new(),
+            seen: HashSet::new(),
+            visited: HashSet::new(),
         }
     }
 
@@ -41,6 +58,12 @@ impl EntryCollector {
     /// `dict_path`: path to the .dict.yaml file (e.g. "rime_ice.dict.yaml")
     /// `dict_root`: base directory for resolving relative imports
     pub fn collect_file(&mut self, dict_path: &Path, dict_root: &Path) -> Result<(), CollectionError> {
+        // Recursive imports must not loop back to the same file.
+        let identity = fs::canonicalize(dict_path).unwrap_or_else(|_| dict_path.to_path_buf());
+        if !self.visited.insert(identity) {
+            return Ok(());
+        }
+
         let content = fs::read_to_string(dict_path)
             .map_err(|e| CollectionError::Io(format!("reading {:?}: {}", dict_path, e)))?;
 
@@ -49,7 +72,10 @@ impl EntryCollector {
         let (settings, entry_start) = parse_dict_settings(&lines)
             .map_err(|e| CollectionError::Parse(format!("{:?}: {}", dict_path, e)))?;
 
-        // Handle import_tables (for aggregator dicts like rime_ice.dict.yaml)
+        // Resolve import_tables first, so earlier dictionaries win on
+        // duplicates. An aggregator may also have entries of its own after
+        // the import list (rime_ice.dict.yaml has A–Z and digits), so keep
+        // parsing this file instead of returning early.
         if settings.has_imports && !settings.import_tables.is_empty() {
             for import_name in &settings.import_tables {
                 let import_path = settings.resolve_import(import_name, dict_root.to_str().unwrap_or(""));
@@ -67,10 +93,9 @@ impl EntryCollector {
                     }
                 }
             }
-            return Ok(());
         }
 
-        // Parse entry lines
+        // Parse this file's own entry lines.
         self.collect_entries(&lines[entry_start..], &settings, dict_path)?;
 
         Ok(())
@@ -159,28 +184,65 @@ impl EntryCollector {
 
             match raw_code {
                 Some(code) if !code.is_empty() => {
-                    // Add syllables to syllabary
-                    for syl in code.iter() {
-                        if !syl.is_empty() {
-                            self.syllabary.insert(syl.to_string());
-                        }
-                    }
-                    self.entries.push(RawDictEntry {
-                        text,
-                        raw_code: code,
-                        weight,
-                    });
+                    self.add_entry(text, code, weight);
                 }
                 _ => {
-                    // No code available — for dicts like tencent.dict.yaml
-                    // that only have text+weight. We skip these for now;
-                    // full support would require character-level pinyin lookup.
-                    self.skipped += 1;
+                    // No code column: derive it later from the character table
+                    // (tencent.dict.yaml is text+weight only).
+                    self.pending.push(PendingEntry { text, weight });
                 }
             }
         }
 
         Ok(())
+    }
+
+    /// Add an entry unless an earlier dictionary already provided the same
+    /// text with the same code. rime-ice's import order is significant:
+    /// the first dictionary wins.
+    fn add_entry(&mut self, text: String, code: RawCode, weight: f64) {
+        let key = (text.clone(), code.to_string());
+        if !self.seen.insert(key) {
+            self.skipped += 1;
+            return;
+        }
+        for syl in code.iter() {
+            if !syl.is_empty() {
+                self.syllabary.insert(syl.to_string());
+            }
+        }
+        self.entries.push(RawDictEntry {
+            text,
+            raw_code: code,
+            weight,
+        });
+    }
+
+    /// Resolve code-less entries after all dictionaries have been collected.
+    ///
+    /// rime-ice's `tencent.dict.yaml` has only `text` and `weight`; its codes
+    /// come from the single-character table (`8105.dict.yaml`). This mirrors
+    /// librime's encoder: the highest-weight reading is used for each char.
+    pub fn finalize(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+
+        let mut table = CharPinyinTable::new();
+        table.build_from_entries(&self.entries);
+
+        let pending = std::mem::take(&mut self.pending);
+        for PendingEntry { text, weight } in pending {
+            match table.code_for_text(&text) {
+                Some(code) if !code.is_empty() => self.add_entry(text, code, weight),
+                _ => self.skipped += 1,
+            }
+        }
+    }
+
+    /// Number of entries still waiting for automatic pinyin.
+    pub fn pending_count(&self) -> usize {
+        self.pending.len()
     }
 
     /// Collect a specific dict by name from a base path.
@@ -217,6 +279,9 @@ impl EntryCollector {
         self.syllabary.extend(other.syllabary);
         self.entries.extend(other.entries);
         self.skipped += other.skipped;
+        self.pending.extend(other.pending);
+        self.seen.extend(other.seen);
+        self.visited.extend(other.visited);
     }
 }
 
@@ -257,17 +322,32 @@ impl CharPinyinTable {
     }
 
     /// Build from existing entry data — for each single-character entry,
-    /// record its pinyin reading.
+    /// record its pinyin reading. Higher-weight readings are tried first.
     pub fn build_from_entries(&mut self, entries: &[RawDictEntry]) {
-        for entry in entries {
-            if entry.text.chars().count() == 1 && !entry.raw_code.is_empty() {
-                let ch = entry.text.chars().next().unwrap();
-                for syl in entry.raw_code.iter() {
-                    self.readings
-                        .entry(ch)
-                        .or_default()
-                        .push(syl.to_string());
-                }
+        let mut singles: Vec<&RawDictEntry> = entries
+            .iter()
+            .filter(|entry| entry.text.chars().count() == 1 && !entry.raw_code.is_empty())
+            .collect();
+        singles.sort_by(|a, b| {
+            b.weight
+                .partial_cmp(&a.weight)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for entry in singles {
+            self.add_entry(entry);
+        }
+    }
+
+    /// Record the readings of one single-character entry.
+    pub fn add_entry(&mut self, entry: &RawDictEntry) {
+        if entry.text.chars().count() != 1 || entry.raw_code.is_empty() {
+            return;
+        }
+        let ch = entry.text.chars().next().unwrap();
+        let readings = self.readings.entry(ch).or_default();
+        for syl in entry.raw_code.iter() {
+            if !syl.is_empty() && !readings.iter().any(|existing| existing == syl) {
+                readings.push(syl.to_string());
             }
         }
     }
@@ -335,6 +415,98 @@ mod tests {
         assert!(collector.syllabary.contains("ni"), "ni should be in syllabary");
         assert!(collector.syllabary.contains("hao"), "hao should be in syllabary");
         assert!(collector.syllabary.contains("de"), "de should be in syllabary");
+    }
+
+    fn write_dict(dir: &std::path::Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    #[test]
+    fn test_code_less_entries_are_encoded_from_char_table() {
+        let dir = std::env::temp_dir().join(format!(
+            "yunshu-collector-nocode-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        write_dict(
+            &dir,
+            "cn_dicts/8105.dict.yaml",
+            "---\nname: 8105\nsort: by_weight\n...\n你\tni\t100\n好\thao\t90\n",
+        );
+        write_dict(
+            &dir,
+            "cn_dicts/tencent.dict.yaml",
+            "---\nname: tencent\ncolumns:\n  - text\n  - weight\n...\n你好\t50\n你们\t40\n",
+        );
+        let agg = write_dict(
+            &dir,
+            "rime_ice.dict.yaml",
+            "---\nname: rime_ice\nimport_tables:\n  - cn_dicts/8105\n  - cn_dicts/tencent\n...\nA\tA\t10\n",
+        );
+
+        let mut collector = EntryCollector::new();
+        collector.collect_file(&agg, &dir).unwrap();
+        assert_eq!(collector.pending_count(), 2);
+        collector.finalize();
+
+        let nihao = collector
+            .entries
+            .iter()
+            .find(|entry| entry.text == "你好")
+            .expect("你好 should be encoded");
+        assert_eq!(nihao.raw_code.to_string(), "ni hao");
+        assert!(collector.entries.iter().any(|entry| entry.text == "A"));
+        assert!(collector.syllabary.contains("ni"));
+        assert!(collector.syllabary.contains("hao"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_earlier_dictionary_wins_on_duplicate() {
+        let dir = std::env::temp_dir().join(format!(
+            "yunshu-collector-dupe-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        write_dict(
+            &dir,
+            "cn_dicts/first.dict.yaml",
+            "---\nname: first\n...\n你好\tni hao\t100\n",
+        );
+        write_dict(
+            &dir,
+            "cn_dicts/second.dict.yaml",
+            "---\nname: second\n...\n你好\tni hao\t50\n",
+        );
+        let agg = write_dict(
+            &dir,
+            "rime_ice.dict.yaml",
+            "---\nname: rime_ice\nimport_tables:\n  - cn_dicts/first\n  - cn_dicts/second\n...\n",
+        );
+
+        let mut collector = EntryCollector::new();
+        collector.collect_file(&agg, &dir).unwrap();
+        collector.finalize();
+
+        let matches: Vec<_> = collector
+            .entries
+            .iter()
+            .filter(|entry| entry.text == "你好")
+            .collect();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].weight, 100.0);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

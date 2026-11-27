@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use crate::gear::TranslatorOptions;
+
 /// Schema wraps a configuration with cached frequently-used settings.
 ///
 /// In librime, Schema is loaded from a .schema.yaml file and provides
@@ -23,6 +25,28 @@ pub struct Schema {
     pub engine_filters: Vec<String>,
     /// Arbitrary config values.
     pub config: HashMap<String, String>,
+    /// Speller alphabet (characters accepted as input).
+    pub speller_alphabet: String,
+    /// Characters that may start a syllable.
+    pub speller_initials: String,
+    /// Delimiters between syllables; the first is the display delimiter.
+    pub speller_delimiter: String,
+    /// Spelling transforms (`derive/...`, `abbrev/...`, ...).
+    pub speller_algebra: Vec<String>,
+    /// Options passed to the main translator.
+    pub translator_options: TranslatorOptions,
+    /// input code → candidate texts pinned to the top.
+    pub pin_candidates: std::collections::BTreeMap<String, Vec<String>>,
+    /// English candidates moved to this zero-based position.
+    pub reduce_english_index: usize,
+    /// Candidate texts demoted by the English reduction filter.
+    pub reduce_english_words: Vec<String>,
+    /// Date/time translator triggers; `None` disables the translator.
+    pub date_triggers: Option<crate::gear::DateTriggers>,
+    /// Lunar translator trigger.
+    pub lunar_trigger: String,
+    /// Lunar output template.
+    pub lunar_template: String,
 }
 
 impl Schema {
@@ -38,6 +62,17 @@ impl Schema {
             engine_translators: Vec::new(),
             engine_filters: Vec::new(),
             config: HashMap::new(),
+            speller_alphabet: "zyxwvutsrqponmlkjihgfedcba".to_string(),
+            speller_initials: "zyxwvutsrqponmlkjihgfedcba".to_string(),
+            speller_delimiter: " '".to_string(),
+            speller_algebra: Vec::new(),
+            translator_options: TranslatorOptions::default(),
+            pin_candidates: std::collections::BTreeMap::new(),
+            reduce_english_index: 2,
+            reduce_english_words: Vec::new(),
+            date_triggers: Some(crate::gear::DateTriggers::default()),
+            lunar_trigger: "nl".to_string(),
+            lunar_template: "{干支年}{生肖}年{俗称农历月}{农历日}".to_string(),
         }
     }
 
@@ -96,6 +131,8 @@ impl Schema {
         schema.engine_translators = vec![
             "echo_translator".to_string(),
             "script_translator".to_string(),
+            "date_translator".to_string(),
+            "lunar_translator".to_string(),
         ];
 
         schema.engine_filters = vec![

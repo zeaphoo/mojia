@@ -151,7 +151,7 @@ impl Dictionary {
                         code: extra_code.unwrap_or_else(|| code.clone()),
                         custom_code: String::new(),
                         weight: entry.weight as f64,
-                        quality_len: 0.0,
+                        quality_len: accessor.credibility(),
                         commit_count: 0,
                         remaining_code_length: 0,
                         matching_code_size: 0,
@@ -172,8 +172,8 @@ impl Dictionary {
             entries,
             cursor: 0,
             matching_code_size: code.len(),
-            credibility: 0.0,
-            quality_len: 0.0,
+            credibility: accessor.credibility(),
+            quality_len: accessor.credibility(),
             remaining_code,
         }
     }

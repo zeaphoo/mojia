@@ -54,6 +54,17 @@ impl UserDb {
     }
 }
 
+impl UserDb {
+    /// Snapshot of all key/value pairs, including values written this session.
+    pub fn iter_pairs(&self) -> Vec<(String, String)> {
+        let mut pairs: HashMap<String, String> = self.db.iter_pairs().into_iter().collect();
+        for (key, entry) in &self.entries {
+            pairs.insert(key.clone(), entry.value.clone());
+        }
+        pairs.into_iter().collect()
+    }
+}
+
 impl Sink for UserDb {
     fn put(&mut self, key: &str, value: &str) -> bool {
         let entry = UserDbValue {

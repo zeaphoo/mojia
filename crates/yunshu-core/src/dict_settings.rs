@@ -130,8 +130,14 @@ pub fn parse_dict_settings(lines: &[String]) -> Result<(DictSettings, usize), Di
                     let import_start = front_start + 1 + rest.iter().position(|l| l.trim() == "import_tables:" || l.trim().starts_with("import_tables:")).unwrap();
                     for import_line in &lines[import_start + 1..settings_block_end] {
                         let import_trimmed = import_line.trim();
+                        if import_trimmed.is_empty() || import_trimmed.starts_with('#') {
+                            continue;
+                        }
                         if import_trimmed.starts_with("- ") {
-                            settings.import_tables.push(import_trimmed[2..].trim().to_string());
+                            let name = strip_inline_comment(&import_trimmed[2..]);
+                            if !name.is_empty() {
+                                settings.import_tables.push(name.to_string());
+                            }
                         } else if !import_trimmed.starts_with('-') {
                             break;
                         }
@@ -144,8 +150,11 @@ pub fn parse_dict_settings(lines: &[String]) -> Result<(DictSettings, usize), Di
                     let mut cols = Vec::new();
                     for col_line in &lines[col_start + 1..settings_block_end] {
                         let col_trimmed = col_line.trim();
+                        if col_trimmed.is_empty() || col_trimmed.starts_with('#') {
+                            continue;
+                        }
                         if col_trimmed.starts_with("- ") {
-                            cols.push(col_trimmed[2..].trim().to_string());
+                            cols.push(strip_inline_comment(&col_trimmed[2..]).to_string());
                         } else if !col_trimmed.starts_with('-') {
                             break;
                         }
@@ -192,9 +201,13 @@ pub fn parse_dict_settings(lines: &[String]) -> Result<(DictSettings, usize), Di
                             in_exclude = false;
                         } else if t.starts_with("- ") && in_encoder {
                             if in_rules {
-                                settings.encoder_rules.push(t[2..].trim().to_string());
+                                settings
+                                    .encoder_rules
+                                    .push(strip_inline_comment(&t[2..]).to_string());
                             } else if in_exclude {
-                                settings.encoder_exclude_patterns.push(t[2..].trim().to_string());
+                                settings
+                                    .encoder_exclude_patterns
+                                    .push(strip_inline_comment(&t[2..]).to_string());
                             }
                         } else if !t.starts_with('-') && !t.starts_with('#') {
                             in_encoder = false;
@@ -216,6 +229,11 @@ pub fn parse_dict_settings(lines: &[String]) -> Result<(DictSettings, usize), Di
         .unwrap_or(settings_block_end);
 
     Ok((settings, entry_start))
+}
+
+/// Strip a trailing `# comment` from a YAML scalar/list item.
+fn strip_inline_comment(value: &str) -> &str {
+    value.split('#').next().unwrap_or(value).trim()
 }
 
 /// Parse a simple "key: value" YAML pair.
@@ -293,6 +311,25 @@ mod tests {
         assert!(settings.has_imports);
         assert_eq!(settings.import_tables.len(), 2);
         assert_eq!(settings.import_tables[0], "cn_dicts/8105");
+    }
+
+    #[test]
+    fn test_parse_import_tables_with_comments() {
+        let content = vec![
+            "---".to_string(),
+            "name: rime_ice".to_string(),
+            "import_tables:".to_string(),
+            "  - cn_dicts/8105     # 字表".to_string(),
+            "  # - cn_dicts/41448  # 大字表".to_string(),
+            "  - cn_dicts/base     # 基础词库".to_string(),
+            "...".to_string(),
+        ];
+
+        let (settings, _) = parse_dict_settings(&content).unwrap();
+        assert_eq!(
+            settings.import_tables,
+            vec!["cn_dicts/8105".to_string(), "cn_dicts/base".to_string()]
+        );
     }
 
     #[test]

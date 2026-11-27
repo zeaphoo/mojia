@@ -139,7 +139,7 @@ pub use syllable_graph::{
 pub use string_table::{StringTable, StringTableBuilder};
 pub use prism::{Prism, PrismData, TrieData, DoubleArrayTrie, PrismMatch};
 pub use table::{Table, Entry, LongEntry, HeadIndexNode, TrunkIndexNode, PhraseIndex, TableAccessor};
-pub use syllabifier::Syllabifier;
+pub use syllabifier::{Syllabifier, SpellingTable};
 pub use dict_settings::{DictSettings, parse_dict_settings, DictSettingsError};
 pub use entry_collector::{EntryCollector, CharPinyinTable, CharPinyinEntry, CollectionError};
 pub use dict_compiler::{CompiledDict, compile_dict, build_char_pinyin_table, save_compiled_dict, load_compiled_dict, CompileError};

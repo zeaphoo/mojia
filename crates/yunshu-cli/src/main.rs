@@ -10,6 +10,7 @@ use clap::{Parser, Subcommand};
 use yunshu_core::{compile_dict, save_compiled_dict};
 use yunshu_core::Dictionary;
 
+mod data;
 mod selftest;
 use yunshu_engine::dict::{data_dir, prism_path, table_path};
 
@@ -44,8 +45,27 @@ enum Command {
     Info,
     /// Print the data directory.
     Path,
+    /// Manage imported dictionary data.
+    Data {
+        #[command(subcommand)]
+        command: DataCommand,
+    },
     /// Talk to ibus-daemon like an application and verify end-to-end input.
     Selftest,
+}
+
+#[derive(Subcommand, Debug)]
+enum DataCommand {
+    /// Copy rime-ice data files (not its configuration) into the data directory.
+    Import {
+        /// Directory that contains `cn_dicts/`, `opencc/`, `custom_phrase.txt`, ...
+        #[arg(long, value_name = "DIR")]
+        from: PathBuf,
+
+        /// Overwrite files that already exist.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 fn main() -> Result<()> {
@@ -59,6 +79,9 @@ fn main() -> Result<()> {
             println!("{}", dir.display());
             Ok(())
         }
+        Command::Data { command } => match command {
+            DataCommand::Import { from, force } => import_data(&dir, &from, force),
+        },
         Command::Selftest => selftest::run(),
     }
 }
@@ -120,19 +143,25 @@ fn info(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// First `*.dict.yaml` in `<data>/dicts`, sorted for determinism.
+/// Preferred source dictionary in `<data>/dicts`: aggregator first, then
+/// `pinyin.dict.yaml`, then the first `*.dict.yaml` in sorted order.
 fn first_dict(dir: &Path) -> Result<Option<PathBuf>> {
-    let dicts = dir.join("dicts");
-    let Ok(entries) = std::fs::read_dir(&dicts) else {
-        return Ok(None);
-    };
-    let mut paths: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.to_string_lossy().ends_with(".dict.yaml"))
-        .collect();
-    paths.sort();
-    Ok(paths.into_iter().next())
+    data::preferred_dict(&dir.join("dicts"))
+}
+
+fn import_data(dir: &Path, from: &Path, force: bool) -> Result<()> {
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let report = data::import_data(from, dir, force)?;
+    println!(
+        "imported {} dictionaries and {} OpenCC files from {} ({} skipped)",
+        report.dicts,
+        report.opencc,
+        from.display(),
+        report.skipped,
+    );
+    println!("  data: {}", dir.display());
+    println!("  next: yunshu-cli deploy");
+    Ok(())
 }
 
 fn write_mini_dict(dir: &Path) -> Result<PathBuf> {

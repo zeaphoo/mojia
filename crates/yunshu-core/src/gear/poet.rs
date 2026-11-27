@@ -12,6 +12,11 @@ use crate::dict_entry::{DictEntry, DictEntryList};
 use crate::gear::grammar::{self, Grammar};
 use crate::gear::translator_commons::Sentence;
 
+/// Extra penalty per word in multi-sentence output. This keeps the poet from
+/// composing a sentence out of many high-frequency single characters when a
+/// good multi-character phrase covers the same span.
+const SENTENCE_WORD_PENALTY: f64 = 50.0;
+
 /// Word graph: maps start position → (end position → entry list)
 pub type WordGraph = HashMap<usize, HashMap<usize, DictEntryList>>;
 
@@ -187,7 +192,7 @@ impl Poet {
                             self.grammar.as_deref(),
                             &context,
                             &entry.text,
-                            entry.weight,
+                            entry.weight.max(1.0).ln(),
                             is_rear,
                         );
 
@@ -255,9 +260,10 @@ impl Poet {
                                 self.grammar.as_deref(),
                                 &context,
                                 &entry.text,
-                                entry.weight,
+                                entry.weight.max(1.0).ln(),
                                 is_rear,
-                            );
+                            )
+                            - SENTENCE_WORD_PENALTY;
 
                         let new_line = source.extend(entry.clone(), end, weight);
 

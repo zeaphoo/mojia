@@ -676,8 +676,11 @@ impl Table {
 
         if let Some(edges) = syllable_graph.edges.get(&start_pos) {
             for (&end_pos, spellings) in edges {
-                for (&syllable_id, _) in spellings {
-                    let accessor = self.query_words(syllable_id);
+                for (&syllable_id, props) in spellings {
+                    let credibility = props.credibility;
+                    let accessor = self
+                        .query_words(syllable_id)
+                        .with_credibility(credibility);
                     if !accessor.is_exhausted() {
                         result.entry(end_pos).or_default().push(accessor);
                     }
@@ -686,6 +689,7 @@ impl Table {
                         start_pos,
                         end_pos,
                         syllable_id,
+                        credibility,
                         &mut result,
                     );
                 }
@@ -700,6 +704,7 @@ impl Table {
         _original_start: usize,
         current_pos: usize,
         first_syllable: SyllableId,
+        first_credibility: f64,
         result: &mut BTreeMap<usize, Vec<TableAccessor>>,
     ) {
         let Some((_, phrase_off)) = self.head(first_syllable) else {
@@ -709,18 +714,20 @@ impl Table {
             return;
         }
 
-        let mut stack: Vec<(usize, u32, Code)> = vec![(
+        let mut stack: Vec<(usize, u32, Code, f64)> = vec![(
             current_pos,
             phrase_off,
             Code::from_slice(&[first_syllable]),
+            first_credibility,
         )];
 
-        while let Some((pos, nodes_off, code)) = stack.pop() {
+        while let Some((pos, nodes_off, code, credibility)) = stack.pop() {
             let Some(edges) = syllable_graph.edges.get(&pos) else {
                 continue;
             };
             for (&end, spellings) in edges {
-                for (&syllable, _) in spellings {
+                for (&syllable, props) in spellings {
+                    let next_credibility = credibility + props.credibility;
                     let Some((entries_off, next_off)) = self.find_trunk_node(nodes_off, syllable)
                     else {
                         continue;
@@ -735,7 +742,8 @@ impl Table {
                             self.clone(),
                             entries_off,
                             tail_of(next_off),
-                        );
+                        )
+                        .with_credibility(next_credibility);
                         if !accessor.is_exhausted() {
                             result.entry(end).or_default().push(accessor);
                         }
@@ -745,7 +753,9 @@ impl Table {
                         continue;
                     }
                     match self.phrase_tag(next_off) {
-                        Some(TAG_TRUNK) => stack.push((end, next_off, full_code)),
+                        Some(TAG_TRUNK) => {
+                            stack.push((end, next_off, full_code, next_credibility))
+                        }
                         Some(TAG_TAIL) => {
                             if let Some((tail_count, tail_off)) = self.tail_array(next_off) {
                                 for i in 0..tail_count {
@@ -771,7 +781,8 @@ impl Table {
                                         next_off,
                                         i,
                                         i + 1,
-                                    );
+                                    )
+                                    .with_credibility(next_credibility);
                                     if !accessor.is_exhausted() {
                                         result
                                             .entry(final_end)
@@ -959,6 +970,7 @@ pub struct TableAccessor {
     tail_end: usize,
     tail_cursor: usize,
     exhausted: bool,
+    credibility: f64,
 }
 
 impl TableAccessor {
@@ -974,6 +986,7 @@ impl TableAccessor {
             tail_end: 0,
             tail_cursor: 0,
             exhausted: true,
+            credibility: 0.0,
         }
     }
 
@@ -1004,6 +1017,7 @@ impl TableAccessor {
             tail_end,
             tail_cursor: tail_first,
             exhausted,
+            credibility: 0.0,
         }
     }
 
@@ -1022,6 +1036,7 @@ impl TableAccessor {
             tail_end: end,
             tail_cursor: first,
             exhausted,
+            credibility: 0.0,
         }
     }
 
@@ -1085,7 +1100,12 @@ impl TableAccessor {
     }
 
     pub fn credibility(&self) -> f64 {
-        0.0
+        self.credibility
+    }
+
+    fn with_credibility(mut self, credibility: f64) -> Self {
+        self.credibility = credibility;
+        self
     }
 }
 

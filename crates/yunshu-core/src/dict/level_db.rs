@@ -68,6 +68,16 @@ impl LevelDb {
     }
 }
 
+impl LevelDb {
+    /// Snapshot of all key/value pairs (used by user dictionary loading).
+    pub fn iter_pairs(&self) -> Vec<(String, String)> {
+        self.data
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect()
+    }
+}
+
 impl Sink for LevelDb {
     fn put(&mut self, key: &str, value: &str) -> bool {
         self.data.insert(key.to_string(), value.to_string());

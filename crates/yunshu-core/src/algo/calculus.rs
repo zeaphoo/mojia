@@ -48,6 +48,36 @@ fn translate_pattern(pattern: &str) -> String {
     }
     result
 }
+/// Convert librime replacement syntax (`$1v`, `$1zh`) to Rust regex syntax
+/// (`${1}v`, `${1}zh`). Without this, Rust treats `$1v` as a group named `1v`.
+fn translate_replacement(replacement: &str) -> String {
+    let mut result = String::with_capacity(replacement.len());
+    let mut chars = replacement.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '$' {
+            let mut digits = String::new();
+            while let Some(&next) = chars.peek() {
+                if next.is_ascii_digit() {
+                    digits.push(next);
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            if digits.is_empty() {
+                result.push('$');
+            } else {
+                result.push_str("${");
+                result.push_str(&digits);
+                result.push('}');
+            }
+        } else {
+            result.push(ch);
+        }
+    }
+    result
+}
+
 #[derive(Debug)]
 pub struct Calculus {
     factories: HashMap<String, fn(&[String]) -> Box<dyn Calculation>>,
@@ -162,7 +192,11 @@ impl Transformation {
             let pattern = regex::Regex::new(&translate_pattern(&args[0])).ok();
             Transformation {
                 pattern,
-                replacement: if args.len() >= 2 { args[1].clone() } else { String::new() },
+                replacement: if args.len() >= 2 {
+                    translate_replacement(&args[1])
+                } else {
+                    String::new()
+                },
             }
         } else {
             Transformation { pattern: None, replacement: String::new() }
@@ -237,7 +271,7 @@ impl Derivation {
         if args.len() >= 2 {
             Derivation {
                 pattern: regex::Regex::new(&translate_pattern(&args[0])).ok(),
-                replacement: args[1].clone(),
+                replacement: translate_replacement(&args[1]),
             }
         } else {
             Derivation { pattern: None, replacement: String::new() }
@@ -278,7 +312,7 @@ impl Fuzzing {
         if args.len() >= 2 {
             Fuzzing {
                 pattern: regex::Regex::new(&translate_pattern(&args[0])).ok(),
-                replacement: args[1].clone(),
+                replacement: translate_replacement(&args[1]),
             }
         } else {
             Fuzzing { pattern: None, replacement: String::new() }
@@ -321,7 +355,7 @@ impl Abbreviation {
         if args.len() >= 2 {
             Abbreviation {
                 pattern: regex::Regex::new(&translate_pattern(&args[0])).ok(),
-                replacement: args[1].clone(),
+                replacement: translate_replacement(&args[1]),
             }
         } else {
             Abbreviation { pattern: None, replacement: String::new() }
@@ -364,7 +398,7 @@ impl Correction {
         if args.len() >= 2 {
             Correction {
                 pattern: regex::Regex::new(&translate_pattern(&args[0])).ok(),
-                replacement: args[1].clone(),
+                replacement: translate_replacement(&args[1]),
             }
         } else {
             Correction { pattern: None, replacement: String::new() }

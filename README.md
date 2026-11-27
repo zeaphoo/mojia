@@ -129,12 +129,60 @@ ibus restart
 标点映射取 rime `symbols.yaml` 中 `half_shape`/`full_shape` 的第一个候选；
 `mode.full` 打开时使用 `full_shape` 表并额外把 ASCII 转全角。
 
-配置保存在 `~/.config/yunshu/config.yaml`：
+配置保存在 `~/.config/yunshu/config.yaml`，是云书自己的格式（不读取
+rime-ice 的 `default.yaml` / `*.schema.yaml`）：
 
 ```yaml
-full_width: false   # mode.full
-full_punct: true    # mode.full_punct
+version: 1
+
+engine:
+  processors: [ascii_composer, recognizer, key_binder, speller, punctuator, selector, navigator, express_editor]
+  segmentors: [ascii_segmentor, matcher, abc_segmentor, punct_segmentor, fallback_segmentor]
+  translators: [punct_translator, script_translator]
+  filters: [corrector, pin_cand_filter, reduce_english_filter, simplifier, uniquifier]
+
+switches:
+  ascii_mode: false
+  ascii_punct: false      # false = 中文标点（等价于旧版的 full_punct: true）
+  full_shape: false       # 等价于旧版的 full_width
+  traditionalization: false
+  emoji: false
+
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  delimiter: " '"
+  algebra:
+    - abbrev/^([a-z]).+$/$1/
+    - abbrev/^([zcs]h).+$/$1/
+
+script_translator:
+  dictionaries: [8105, base, ext]
+  enable_completion: true
+  enable_sentence: true
+  enable_user_dict: true
+  initial_quality: 1.2
+
+menu:
+  page_size: 7
+  select_keys: "1234567890"
+
+user_dict:
+  enabled: true
+  path: userdb
+
+# 置顶候选：编码 → 词语列表
+pin_candidate:
+  pins: {}
+
+# 降低英文候选位置
+reduce_english:
+  index: 2
+  words: []
 ```
+
+旧版只有 `full_width` / `full_punct` 的配置文件会在加载时自动迁移。
+配置带版本号和严格字段校验，拼错字段会在日志中报错。
+路径可以用 `$YUNSHU_CONFIG_DIR`（目录）或 `$YUNSHU_CONFIG`（文件）覆盖。
 
 引擎在 `FocusIn` 时重新读取该文件，所以改完设置后切换一下输入框即可生效。
 修改也可通过菜单项直接完成（会立即写回配置文件）。
@@ -146,7 +194,19 @@ full_punct: true    # mode.full_punct
 | `$YUNSHU_DATA_DIR` | 覆盖数据目录（测试用） |
 | `$XDG_DATA_HOME/yunshu` | 默认数据目录（通常 `~/.local/share/yunshu`） |
 | `pinyin.prism.bin` / `pinyin.table.bin` | `yunshu-cli deploy` 生成的二进制词典 |
-| `dicts/*.dict.yaml` | 源词典 |
+| `dicts/*.dict.yaml` | 源词典（从 rime-ice 复制进来，不从其配置目录读取） |
+| `build/` / `userdb/` / `opencc/` | 预留：编译产物、用户词典、转换数据 |
+
+导入 rime-ice 的数据（只复制词典、custom_phrase、opencc，不复制它的配置）：
+
+```bash
+yunshu-cli data import --from ~/.config/ibus/rime
+yunshu-cli deploy
+```
+
+`data import` 会把 `cn_dicts/`、`en_dicts/`、`*.dict.yaml`、`custom_phrase.txt`、
+`opencc/*.txt|json` 复制到 `~/.local/share/yunshu`，之后引擎只读这个目录。
+重复执行默认跳过已存在文件，`--force` 覆盖。
 
 引擎**不在启动路径上编译词典**：`deploy` 离线完成，避免首键卡顿。
 
@@ -156,10 +216,14 @@ full_punct: true    # mode.full_punct
 rime-ice（或任意 rime `.dict.yaml`）：
 
 ```bash
-yunshu-cli deploy --dict ~/rime-ice/cn_dicts/rime_ice.dict.yaml
+# 推荐：聚合词典（含 8105 字表、base/ext/tencent 等）
+yunshu-cli deploy --dict ~/rime-ice/rime_ice.dict.yaml
 # 或单个分表：
 yunshu-cli deploy --dict ~/rime-ice/cn_dicts/base.dict.yaml
 ```
+
+聚合词典的 `import_tables` 会递归展开；`text + weight` 形式的无 code 词库
+（如 `tencent.dict.yaml`）会用 8105 字表自动注音。
 
 `base.dict.yaml` 实测 542,882 条，编译约 8 秒，生成的 table 约 19 MB；
 mmap 后引擎常驻内存约 16 MB。

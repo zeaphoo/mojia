@@ -19,6 +19,10 @@ pub struct Menu {
     result: Option<Box<dyn Translation>>,
     candidates: CandidateList,
     filters: Vec<Box<dyn crate::filter::Filter>>,
+    /// The merged translation after all filters have been applied.
+    filtered: Option<Box<dyn Translation>>,
+    /// Input code for input-dependent filters.
+    input: String,
 }
 
 impl Menu {
@@ -28,6 +32,8 @@ impl Menu {
             result: None,
             candidates: Vec::new(),
             filters: Vec::new(),
+            filtered: None,
+            input: String::new(),
         }
     }
 
@@ -51,15 +57,37 @@ impl Menu {
         self.filters.push(filter);
     }
 
+    /// Set the input code used by input-dependent filters.
+    pub fn set_input(&mut self, input: &str) {
+        self.input = input.to_string();
+    }
+
     /// Prepare at least `candidate_count` candidates.
     pub fn prepare(&mut self, candidate_count: usize) -> usize {
-        if self.merged.is_none() && self.result.is_none() {
+        // Apply filters lazily, once, before pulling the first candidate.
+        if self.filtered.is_none() && !self.filters.is_empty() {
+            let source: Option<Box<dyn Translation>> = if let Some(result) = self.result.take() {
+                Some(result)
+            } else {
+                self.merged.take().map(|merged| Box::new(merged) as Box<dyn Translation>)
+            };
+            if let Some(mut current) = source {
+                for filter in &self.filters {
+                    current = filter.apply_with_input(current, &self.candidates, &self.input);
+                }
+                self.filtered = Some(current);
+            }
+        }
+
+        if self.merged.is_none() && self.result.is_none() && self.filtered.is_none() {
             return 0;
         }
 
         // Ensure we have enough candidates
         while self.candidates.len() < candidate_count {
-            let next = if let Some(result) = &mut self.result {
+            let next = if let Some(filtered) = &mut self.filtered {
+                filtered.take()
+            } else if let Some(result) = &mut self.result {
                 result.take()
             } else if let Some(merged) = &mut self.merged {
                 merged.take()

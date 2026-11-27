@@ -205,6 +205,16 @@ impl DictEntryIterator {
         self.current_entry.read().clone()
     }
 
+    /// Like `peek`, but first elects the best chunk. Used by translators
+    /// before taking the first candidate.
+    pub fn peek_mut(&mut self) -> Option<Arc<DictEntry>> {
+        if self.current_entry.get_mut().is_none() && !self.is_exhausted() {
+            self.partial_sort();
+            self.load_current();
+        }
+        self.current_entry.get_mut().clone()
+    }
+
     pub fn next(&mut self) -> bool {
         *self.current_entry.write() = None;
         self.find_next_entry()
@@ -295,7 +305,7 @@ impl DictEntryIterator {
             }
             let a = &best_chunk.entries[best_chunk.cursor];
             let b = &chunk.entries[chunk.cursor];
-            if b.weight > a.weight {
+            if entry_score(b) > entry_score(a) {
                 best_index = i;
             }
         }
@@ -304,6 +314,10 @@ impl DictEntryIterator {
             self.chunk_index.store(ci, Ordering::SeqCst); // reset after swap
         }
     }
+}
+
+fn entry_score(entry: &DictEntry) -> f64 {
+    entry.weight.max(1.0).ln() + entry.quality_len
 }
 
 impl Default for DictEntryIterator {

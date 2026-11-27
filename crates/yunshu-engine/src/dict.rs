@@ -10,18 +10,9 @@ use std::sync::Arc;
 
 use yunshu_core::Dictionary;
 
-/// `$XDG_DATA_HOME/yunshu`, falling back to `~/.local/share/yunshu`.
+/// `$YUNSHU_DATA_DIR`, `$XDG_DATA_HOME/yunshu`, or `~/.local/share/yunshu`.
 pub fn data_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("YUNSHU_DATA_DIR") {
-        if !dir.trim().is_empty() {
-            return PathBuf::from(dir);
-        }
-    }
-    let base = std::env::var("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|_| std::env::var("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-        .unwrap_or_else(|_| PathBuf::from("."));
-    base.join("yunshu")
+    yunshu_config::paths::data_dir()
 }
 
 pub fn prism_path(dir: &Path) -> PathBuf {

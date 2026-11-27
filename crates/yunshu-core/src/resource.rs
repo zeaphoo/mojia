@@ -217,3 +217,22 @@ mod tests {
         assert_eq!("my_config", rr.to_resource_id("my_config.yaml"));
     }
 }
+
+
+/// Best-effort OpenCC data directory used by the engine.
+///
+/// The frontend sets `YUNSHU_DATA_DIR`; when absent we fall back to the
+/// standard XDG location. Kept here so core components do not need to depend
+/// on the config crate.
+pub fn data_opencc_dir() -> std::path::PathBuf {
+    if let Ok(dir) = std::env::var("YUNSHU_DATA_DIR") {
+        if !dir.trim().is_empty() {
+            return std::path::PathBuf::from(dir).join("opencc");
+        }
+    }
+    let base = std::env::var("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|_| std::env::var("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share")))
+        .unwrap_or_else(|_| std::path::PathBuf::from("."));
+    base.join("yunshu").join("opencc")
+}

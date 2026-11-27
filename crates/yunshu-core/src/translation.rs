@@ -226,13 +226,17 @@ impl MergedTranslation {
         self.translations.len()
     }
 
-    fn elect(&self) -> Option<Arc<Candidate>> {
+    fn elect(&self) -> Option<(usize, Arc<Candidate>)> {
         let mut best: Option<(usize, Arc<Candidate>)> = None;
         for (i, t) in self.translations.iter().enumerate() {
             if let Some(cand) = t.peek() {
                 match &best {
-                    Some((_, best_cand)) => {
-                        if cand.quality > best_cand.quality {
+                    Some((best_index, _)) => {
+                        if t.compare(
+                            &*self.translations[*best_index],
+                            &self.previous_candidates,
+                        ) < 0
+                        {
                             best = Some((i, cand));
                         }
                     }
@@ -242,7 +246,7 @@ impl MergedTranslation {
                 }
             }
         }
-        best.map(|(_, cand)| cand)
+        best
     }
 }
 
@@ -251,24 +255,16 @@ impl Translation for MergedTranslation {
         if self.exhausted() {
             return false;
         }
-        // Advance the translation that was previously elected
-        if self.elected < self.translations.len() {
-            self.translations[self.elected].next();
+        // Advance the translation that is currently elected.
+        if let Some((elected, _)) = self.elect() {
+            self.elected = elected;
+            self.translations[elected].next();
         }
-        // Re-elect
-        if let Some((i, _)) = self.translations.iter().enumerate().find_map(|(i, t)| {
-            t.peek().map(|c| (i, c))
-        }) {
-            self.elected = i;
-            true
-        } else {
-            self.elected = self.translations.len();
-            false
-        }
+        self.elect().is_some()
     }
 
     fn peek(&self) -> Option<Arc<Candidate>> {
-        self.elect()
+        self.elect().map(|(_, candidate)| candidate)
     }
 
     fn compare(&self, other: &dyn Translation, _candidates: &CandidateList) -> i32 {
@@ -359,23 +355,29 @@ pub struct DistinctTranslation {
 impl DistinctTranslation {
     pub fn new(translation: Box<dyn Translation>) -> Self {
         let inner = CacheTranslation::new(translation);
-        DistinctTranslation {
-            inner,
-            seen: std::collections::HashSet::new(),
+        let mut seen = std::collections::HashSet::new();
+        // The cache is already primed; remember the first candidate so that
+        // a later duplicate is skipped.
+        if let Some(candidate) = inner.peek() {
+            seen.insert(candidate.text.clone());
         }
+        DistinctTranslation { inner, seen }
     }
 }
 
 impl Translation for DistinctTranslation {
     fn next(&mut self) -> bool {
-        while self.inner.next() {
-            if let Some(cand) = self.inner.peek() {
-                if self.seen.insert(cand.text.clone()) {
-                    return true;
-                }
+        loop {
+            if !self.inner.next() {
+                return false;
+            }
+            let Some(candidate) = self.inner.peek() else {
+                return false;
+            };
+            if self.seen.insert(candidate.text.clone()) {
+                return true;
             }
         }
-        false
     }
 
     fn peek(&self) -> Option<Arc<Candidate>> {

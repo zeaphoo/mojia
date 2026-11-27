@@ -51,6 +51,28 @@ impl Speller {
         speller
     }
 
+    /// Create a speller from Yunshu's own configuration.
+    pub fn with_config(
+        ticket: Ticket,
+        alphabet: &str,
+        initials: &str,
+        delimiter: &str,
+    ) -> Self {
+        let mut speller = Speller::new(ticket);
+        if !alphabet.is_empty() {
+            speller.alphabet = alphabet.to_string();
+        }
+        if !initials.is_empty() {
+            speller.initials = initials.to_string();
+        } else {
+            speller.initials = speller.alphabet.clone();
+        }
+        if !delimiter.is_empty() {
+            speller.delimiters = delimiter.to_string();
+        }
+        speller
+    }
+
     fn load_config(&mut self) {
         // In librime, loads from config file. Defaults are set above.
         if self.initials.is_empty() {

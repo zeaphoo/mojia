@@ -8,16 +8,19 @@
 //! and correction.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
+use crate::algo::algebra::Projection;
 use crate::candidate::Candidate;
 use crate::dict::user_dictionary::{UserDictEntryIterator, UserDictionary};
 use crate::dict_entry::DictEntry;
 use crate::dict_loader::Dictionary;
+use crate::gear::poet::{Poet, WordGraph};
 use crate::gear::translator_commons::{Phrase, PhraseSyllabifier, Sentence, Spans, TranslatorOptions};
+use crate::prism::Prism;
 use crate::processor::Translator;
 use crate::segmentation::Segment;
-use crate::syllabifier::Syllabifier;
+use crate::syllabifier::{SpellingTable, Syllabifier};
 use crate::syllable_graph::SyllableGraph;
 use crate::ticket::Ticket;
 use crate::translation::Translation;
@@ -34,7 +37,9 @@ pub struct ScriptTranslator {
     ticket: Ticket,
     options: TranslatorOptions,
     dictionary: Option<Arc<Dictionary>>,
-    user_dict: Option<UserDictionary>,
+    user_dict: Option<Arc<RwLock<UserDictionary>>>,
+    /// Precomputed algebra spellings (abbreviations, fuzzy spellings, ...).
+    spelling_table: Option<Arc<SpellingTable>>,
 }
 
 impl ScriptTranslator {
@@ -44,19 +49,30 @@ impl ScriptTranslator {
             options: TranslatorOptions::default(),
             dictionary: None,
             user_dict: None,
+            spelling_table: None,
         }
     }
 
     pub fn new_with_dict(ticket: Ticket, dictionary: Arc<Dictionary>) -> Self {
+        Self::new_with_dict_and_options(ticket, dictionary, TranslatorOptions::default())
+    }
+
+    pub fn new_with_dict_and_options(
+        ticket: Ticket,
+        dictionary: Arc<Dictionary>,
+        options: TranslatorOptions,
+    ) -> Self {
+        let spelling_table = build_spelling_table(&dictionary, &options);
         ScriptTranslator {
             ticket,
-            options: TranslatorOptions::default(),
+            options,
             dictionary: Some(dictionary),
             user_dict: None,
+            spelling_table,
         }
     }
 
-    pub fn set_user_dict(&mut self, user_dict: UserDictionary) {
+    pub fn set_user_dict(&mut self, user_dict: Arc<RwLock<UserDictionary>>) {
         self.user_dict = Some(user_dict);
     }
 
@@ -98,6 +114,19 @@ impl ScriptTranslator {
 }
 
 impl Translator for ScriptTranslator {
+    fn set_user_dict(&mut self, dict: Arc<RwLock<UserDictionary>>) {
+        self.user_dict = Some(dict);
+    }
+
+    fn learn(&mut self, text: &str, code: &str, commits: i32) {
+        if let Some(dict) = &self.user_dict {
+            let mut dict = dict.write().unwrap_or_else(|e| e.into_inner());
+            dict.new_transaction();
+            dict.update_entry(text, code, commits);
+            dict.commit_pending_transaction();
+        }
+    }
+
     fn query(&self, input: &str, segment: &Segment) -> Option<Box<dyn Translation>> {
         // Only handle segments tagged "abc"
         if !segment.has_tag("abc") {
@@ -119,6 +148,7 @@ impl Translator for ScriptTranslator {
             self.options.delimiters.clone(),
             self.options.enable_completion,
             self.options.strict_spelling,
+            self.spelling_table.clone(),
         );
         let consumed = syllabifier.build_syllable_graph(prism);
         if consumed == 0 {
@@ -131,6 +161,7 @@ impl Translator for ScriptTranslator {
 
         let mut user_phrase: Option<UserDictEntryCollector> = None;
         if let Some(ref ud) = self.user_dict {
+            let ud = ud.read().unwrap_or_else(|e| e.into_inner());
             let collector = ud.lookup_syllable_graph(&syllabifier.graph, 0);
             if !collector.is_empty() {
                 user_phrase = Some(collector);
@@ -141,6 +172,12 @@ impl Translator for ScriptTranslator {
             return None;
         }
 
+        // Build the word graph used for automatic sentence composition.
+        // Sentence making needs entries starting at every graph vertex, not
+        // just at position 0 (the candidate list only starts at 0).
+        let sentence_graph = normal_spelling_graph(&syllabifier.graph);
+        let word_graph = build_sentence_graph(&sentence_graph, dict, segment_text.len());
+
         // Create the translation
         let mut translation = ScriptTranslation::new(
             segment.start,
@@ -148,9 +185,31 @@ impl Translator for ScriptTranslator {
             self.max_sentences(),
             syllabifier,
         );
-        translation.evaluate(Some(phrase), user_phrase, self.initial_quality());
+        translation.evaluate(
+            Some(phrase),
+            user_phrase,
+            self.initial_quality(),
+            Some(word_graph),
+        );
 
         Some(Box::new(translation))
+    }
+}
+
+fn build_spelling_table(
+    dictionary: &Dictionary,
+    options: &TranslatorOptions,
+) -> Option<Arc<SpellingTable>> {
+    if options.algebra.is_empty() {
+        return None;
+    }
+    let mut projection = Projection::new();
+    projection.load(&options.algebra);
+    let table = SpellingTable::build(dictionary.prism(), Some(&projection));
+    if table.is_empty() {
+        None
+    } else {
+        Some(Arc::new(table))
     }
 }
 
@@ -167,6 +226,7 @@ struct ScriptSyllabifier {
     delimiters: String,
     enable_completion: bool,
     strict_spelling: bool,
+    spellings: Option<Arc<SpellingTable>>,
 }
 
 impl ScriptSyllabifier {
@@ -176,6 +236,7 @@ impl ScriptSyllabifier {
         delimiters: String,
         enable_completion: bool,
         strict_spelling: bool,
+        spellings: Option<Arc<SpellingTable>>,
     ) -> Self {
         ScriptSyllabifier {
             input: input.to_string(),
@@ -184,12 +245,20 @@ impl ScriptSyllabifier {
             delimiters,
             enable_completion,
             strict_spelling,
+            spellings,
         }
     }
 
     fn build_syllable_graph(&mut self, prism: &crate::prism::Prism) -> usize {
-        let s = Syllabifier::new();
-        self.graph = s.build_syllable_graph(&self.input, prism);
+        let mut syllabifier = Syllabifier::new();
+        syllabifier.delimiters = self.delimiters.clone();
+        syllabifier.enable_completion = self.enable_completion;
+        syllabifier.strict_spelling = self.strict_spelling;
+        self.graph = syllabifier.build_syllable_graph_with_spellings(
+            &self.input,
+            prism,
+            self.spellings.as_deref(),
+        );
         self.graph.interpreted_length
     }
 }
@@ -386,8 +455,36 @@ impl ScriptTranslation {
         phrase: Option<BTreeMap<usize, DictEntryIterator>>,
         user_phrase: Option<UserDictEntryCollector>,
         initial_quality: f64,
+        word_graph: Option<WordGraph>,
     ) {
         self.initial_quality = initial_quality;
+
+        let has_full_phrase = phrase
+            .as_ref()
+            .and_then(|phrases| phrases.get(&self.full_code_length))
+            .map(|iter| iter.entry_count() > 0)
+            .unwrap_or(false);
+
+        if self.max_sentences > 0 && !has_full_phrase {
+            if let Some(graph) = word_graph {
+                let poet = Poet::new(Poet::compare_weight);
+                let mut sentences = poet.make_sentences(
+                    &graph,
+                    self.full_code_length,
+                    "",
+                    self.max_sentences,
+                    f64::MAX,
+                );
+                for sentence in &mut sentences {
+                    sentence.offset(self.start);
+                    // The sentence spans the whole segment, not the byte
+                    // length of its Chinese text.
+                    Arc::make_mut(&mut sentence.phrase.candidate).end =
+                        self.start + self.full_code_length;
+                }
+                self.sentences = sentences;
+            }
+        }
 
         if let Some(ref p) = phrase {
             // Find highest end_pos for reverse iteration
@@ -547,7 +644,8 @@ impl ScriptTranslation {
                         self.start + user_len,
                         e,
                     );
-                    let quality = (phrase.entry().weight).exp()
+                    let quality = phrase.entry().weight.max(1.0).ln()
+                        + phrase.entry().quality_len
                         + self.initial_quality;
                     phrase.set_quality(quality);
                     self.candidate = Some(phrase);
@@ -555,9 +653,9 @@ impl ScriptTranslation {
                 }
             } else if sys_len > 0 {
                 // System phrase
-                let entry = self.phrase.as_ref()
-                    .and_then(|ph| self.phrase_pos.and_then(|p| ph.get(&p)))
-                    .and_then(|it| it.peek());
+                let entry = self.phrase.as_mut()
+                    .and_then(|ph| self.phrase_pos.and_then(|p| ph.get_mut(&p)))
+                    .and_then(|it| it.peek_mut());
 
                 if let Some(e) = entry {
                     self.candidate_source = CandidateSource::SysPhrase;
@@ -567,7 +665,8 @@ impl ScriptTranslation {
                         self.start + sys_len,
                         e.clone(),
                     );
-                    let quality = (phrase.entry().weight).exp()
+                    let quality = phrase.entry().weight.max(1.0).ln()
+                        + phrase.entry().quality_len
                         + self.initial_quality;
                     phrase.set_quality(quality);
                     self.candidate = Some(phrase);
@@ -645,14 +744,74 @@ impl Translation for ScriptTranslation {
         self.candidate.as_ref().map(|p| p.candidate.clone())
     }
 
-    fn compare(&self, _other: &dyn Translation, _candidates: &crate::candidate::CandidateList) -> i32 {
-        // ScriptTranslation comparisons are handled by quality ordering
-        0
+    fn compare(&self, other: &dyn Translation, _candidates: &crate::candidate::CandidateList) -> i32 {
+        let (Some(a), Some(b)) = (self.peek(), other.peek()) else {
+            return if self.peek().is_some() { -1 } else { 1 };
+        };
+        // Longer spans (whole phrases, sentences) come first; within the same
+        // span, the higher dictionary weight wins.
+        if a.end != b.end {
+            return if a.end > b.end { -1 } else { 1 };
+        }
+        match a.quality.partial_cmp(&b.quality) {
+            Some(std::cmp::Ordering::Less) => 1,
+            Some(std::cmp::Ordering::Greater) => -1,
+            _ => 0,
+        }
     }
 
     fn exhausted(&self) -> bool {
         self.exhausted
     }
+}
+
+/// Sentence making uses only normal (full-pinyin) edges. Abbreviations and
+/// completions would otherwise let a sentence be composed from one-letter
+/// fragments, which is not what rime's poet does.
+fn normal_spelling_graph(graph: &SyllableGraph) -> SyllableGraph {
+    let mut normal = graph.clone();
+    for end_vertices in normal.edges.values_mut() {
+        for spellings in end_vertices.values_mut() {
+            spellings.retain(|_, props| props.spelling_type == crate::syllable_graph::SpellingType::Normal);
+        }
+        end_vertices.retain(|_, spellings| !spellings.is_empty());
+    }
+    normal.indices.clear();
+    normal
+}
+
+fn build_sentence_graph(
+    graph: &SyllableGraph,
+    dictionary: &Dictionary,
+    total_length: usize,
+) -> WordGraph {
+    let mut word_graph = WordGraph::new();
+
+    for &start in graph.edges.keys() {
+        let collector = dictionary.lookup(graph, start);
+        for (&end_pos, iter) in &collector {
+            if end_pos > total_length {
+                continue;
+            }
+            let mut iter = iter.clone();
+            loop {
+                let Some(entry) = iter.peek() else {
+                    break;
+                };
+                word_graph
+                    .entry(start)
+                    .or_default()
+                    .entry(end_pos)
+                    .or_default()
+                    .push(entry.clone());
+                if !iter.next() {
+                    break;
+                }
+            }
+        }
+    }
+
+    word_graph
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────
