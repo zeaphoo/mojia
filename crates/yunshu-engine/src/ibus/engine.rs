@@ -88,9 +88,11 @@ impl YunshuEngine {
     }
 
     /// The `InputMode` property shown by the panel and by GNOME Shell's input
-    /// source indicator. The symbol is the first character of the label, so
-    /// Chinese mode shows the schema's first character and ASCII mode shows
-    /// "A" (mirrors ibus-rime).
+    /// source indicator.
+    ///
+    /// The indicator shows the property *symbol*: 「书」 for Chinese mode
+    /// (matching the component's `<symbol>`) and 「A」 for ASCII mode. The
+    /// label carries the schema name so the menu still reads 「拼音」.
     fn input_mode_property(ascii_mode: bool, schema_name: &str) -> Value<'static> {
         let label = if ascii_mode {
             "Abc".to_string()
@@ -99,11 +101,7 @@ impl YunshuEngine {
         } else {
             "中文".to_string()
         };
-        let symbol = label
-            .chars()
-            .next()
-            .map(|c| c.to_string())
-            .unwrap_or_default();
+        let symbol = if ascii_mode { "A" } else { "书" }.to_string();
 
         wire::property(&wire::Property {
             key: "InputMode",

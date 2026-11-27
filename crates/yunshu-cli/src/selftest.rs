@@ -67,7 +67,7 @@ impl Monitor {
         });
 
         // Give the monitor time to subscribe before we type.
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(Duration::from_millis(500));
         Ok(Self { child, lines })
     }
 
@@ -148,22 +148,38 @@ async fn async_main() -> Result<()> {
     }
 
     // The engine registers its InputMode property on focus/enable.
-    if !monitor.wait_for("RegisterProperties", "'InputMode'", Duration::from_secs(3)) {
+    if !monitor.wait_for("RegisterProperties", "'InputMode'", Duration::from_secs(5)) {
         bail!("engine did not register the InputMode property on focus");
     }
+    // Let ibus-daemon finish wiring the freshly created engine object.
+    tokio::time::sleep(Duration::from_millis(200)).await;
 
-    for ch in "nihao".chars() {
-        let handled = context
-            .process_key_event(ch as u32, 0, 0)
-            .await
-            .with_context(|| format!("ProcessKeyEvent({ch})"))?;
-        if !handled {
-            bail!("engine did not consume '{ch}'");
+    // The very first input context after an engine (re)start can race with
+    // ibus-daemon finishing the name/engine wiring; retry once if no preedit
+    // made it through.
+    let mut preedit_seen = false;
+    for attempt in 0..2 {
+        if attempt > 0 {
+            context.process_key_event(0xff1b, 0, 0).await.ok(); // Escape
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        for ch in "nihao".chars() {
+            let handled = context
+                .process_key_event(ch as u32, 0, 0)
+                .await
+                .with_context(|| format!("ProcessKeyEvent({ch})"))?;
+            if !handled {
+                bail!("engine did not consume '{ch}'");
+            }
+        }
+        if monitor.wait_for("UpdatePreeditText", "'nihao'", Duration::from_secs(3)) {
+            preedit_seen = true;
+            break;
         }
     }
-
-    if !monitor.wait_for("UpdatePreeditText", "'nihao'", Duration::from_secs(3)) {
-        bail!("no UpdatePreeditText('nihao') observed");
+    if !preedit_seen {
+        let seen = monitor.snapshot().join("\n");
+        bail!("no UpdatePreeditText('nihao') observed; monitor saw:\n{seen}");
     }
     if !monitor.wait_for("UpdateLookupTable", "'你好'", Duration::from_secs(3)) {
         let seen = monitor.snapshot().join("\n");
@@ -193,10 +209,10 @@ async fn async_main() -> Result<()> {
         bail!("engine consumed 'a' in ASCII mode");
     }
 
-    // Shift back to Chinese mode: the symbol is the first char of the schema.
+    // Shift back to Chinese mode: the symbol is 书.
     context.process_key_event(SHIFT_L, 0, 0).await?;
     context.process_key_event(SHIFT_L, 0, RELEASE).await?;
-    if !monitor.wait_for("UpdateProperty", "'拼'", Duration::from_secs(3)) {
+    if !monitor.wait_for("UpdateProperty", "'书'", Duration::from_secs(3)) {
         bail!("Shift did not switch back to Chinese mode");
     }
     if !context.process_key_event(b'n' as u32, 0, 0).await? {
@@ -226,6 +242,6 @@ async fn async_main() -> Result<()> {
     println!("  preedit:    nihao");
     println!("  candidates: include 你好");
     println!("  committed:  你好");
-    println!("  shift:      InputMode 拼 ↔ A, commit_code commits raw input");
+    println!("  shift:      InputMode 书 ↔ A, commit_code commits raw input");
     Ok(())
 }

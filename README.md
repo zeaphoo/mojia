@@ -100,7 +100,7 @@ ibus restart
 | `Caps_Lock` | 切到英文并交给系统（`clear` + `good_old_caps_lock`） |
 | `Eisu_toggle` | `clear` |
 
-切换后引擎会更新 IBus 的 `InputMode` 属性（symbol：中文模式为 schema 名首字，
+切换后引擎会更新 IBus 的 `InputMode` 属性（symbol：中文模式为 `书`，
 英文模式为 `A`），GNOME Shell 顶栏的输入源指示器随之变化。英文模式下按键
 直接返回给应用，不经过组词；如果在组合过程中用 `inline_ascii` 风格切换，
 则保留原始 ASCII 预览，组合结束后自动退回中文模式。
