@@ -271,6 +271,12 @@ impl PinyinEngine {
             self.candidate_texts.clear();
             self.preedit_display.clear();
             self.caret = 0;
+            // Empty input means empty composition. Leaving the previous
+            // segments behind after the last Backspace made `get_preedit()`
+            // slice an empty string with stale offsets: it panicked inside
+            // the D-Bus method, so the panel never got the update and the
+            // last character stayed on screen as if it had been deleted.
+            self.ctx.composition.clear();
             return;
         }
 

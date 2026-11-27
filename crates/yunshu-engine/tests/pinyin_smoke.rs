@@ -90,6 +90,7 @@ fn long_phrase_only_matches_its_own_input() {
     };
 
     let short = candidates(&mut engine, "shurufa");
+    engine.process_key(0xFF1B, 0, true); // Escape clears the composition
     assert!(short.contains(&"输入法".to_string()), "got {short:?}");
     assert!(
         !short.contains(&"输入法匠".to_string()),
@@ -101,5 +102,109 @@ fn long_phrase_only_matches_its_own_input() {
         full.contains(&"输入法匠".to_string()),
         "the phrase must still be found for its own input: {full:?}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Backspacing the composition down to nothing must leave the engine in a
+/// usable state.
+///
+/// `compose()` used to return early for empty input without clearing the
+/// composition, so the stale segments were then sliced against an empty input
+/// by `get_preedit()`: that panicked inside `ProcessKeyEvent`, the panel never
+/// received the update, and the last character appeared to have been deleted.
+#[test]
+fn backspace_to_empty_clears_composition() {
+    use std::panic::catch_unwind;
+    use yunshu_core::Engine as _;
+
+    let dir = temp_dir("bs-empty");
+    let dict_path = dir.join("mini.dict.yaml");
+    std::fs::write(&dict_path, MINI_DICT).unwrap();
+    let compiled = compile_dict(&dict_path, &dir).unwrap();
+    let prism = dir.join("pinyin.prism.bin");
+    let table = dir.join("pinyin.table.bin");
+    save_compiled_dict(&compiled, &prism, &table).unwrap();
+    let dict = Dictionary::load(&prism, &table).unwrap();
+    let mut engine = PinyinEngine::with_schema_shared(
+        Some(std::sync::Arc::new(dict)),
+        Schema::default_pinyin(),
+    );
+
+    for ch in "nihao".chars() {
+        engine.process_key(ch as u32, 0, true);
+    }
+    let mut remaining = "nihao";
+    for _ in 0.."nihao".len() {
+        let ok = catch_unwind(std::panic::AssertUnwindSafe(|| {
+            engine.process_key(0xFF08, 0, true);
+            engine.context().get_preedit()
+        }));
+        let preedit = ok.expect("Backspace must not panic");
+        remaining = &remaining[..remaining.len() - 1];
+        assert_eq!(preedit.text, remaining, "preedit after Backspace");
+    }
+    let preedit = engine.context().get_preedit();
+    assert!(preedit.text.is_empty(), "preedit should be empty: {preedit:?}");
+    assert!(engine.candidates().is_empty());
+
+    // The engine keeps working afterwards.
+    for ch in "shi".chars() {
+        engine.process_key(ch as u32, 0, true);
+    }
+    assert_eq!(engine.context().get_preedit().text, "shi");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// No key sequence may panic, whatever order the processors leave the context
+/// in. This is the cheap net that catches `get_preedit()`-style slicing bugs.
+#[test]
+fn key_sequences_never_panic() {
+    use yunshu_core::Engine as _;
+
+    let dir = temp_dir("keys-fuzz");
+    let dict_path = dir.join("mini.dict.yaml");
+    std::fs::write(&dict_path, MINI_DICT).unwrap();
+    let compiled = compile_dict(&dict_path, &dir).unwrap();
+    let prism = dir.join("pinyin.prism.bin");
+    let table = dir.join("pinyin.table.bin");
+    save_compiled_dict(&compiled, &prism, &table).unwrap();
+    let dict = std::sync::Arc::new(Dictionary::load(&prism, &table).unwrap());
+
+    let alphabet: [u32; 8] = [
+        b'n' as u32,
+        b'i' as u32,
+        b',' as u32,
+        b'1' as u32,
+        0x20,     // space
+        0xFF0D,   // Return
+        0xFF08,   // Backspace
+        0xff1b,   // Escape
+    ];
+    for len in 1..=3usize {
+        for code in 0..alphabet.len().pow(len as u32) {
+            let mut n = code;
+            let mut seq = Vec::with_capacity(len);
+            for _ in 0..len {
+                seq.push(alphabet[n % alphabet.len()]);
+                n /= alphabet.len();
+            }
+            let mut engine = PinyinEngine::with_schema_shared(
+                Some(std::sync::Arc::clone(&dict)),
+                Schema::default_pinyin(),
+            );
+            let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                for kv in &seq {
+                    engine.process_key(*kv, 0, true);
+                    engine.context().get_preedit();
+                    engine.candidates();
+                }
+            }));
+            assert!(
+                ok.is_ok(),
+                "panicked on key sequence {:x?}",
+                seq
+            );
+        }
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

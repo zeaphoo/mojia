@@ -48,6 +48,10 @@ impl Composition {
                 text.push(' ');
             }
             let seg_start = text.len();
+            // Segments and input can briefly disagree (a processor may have
+            // edited one but not the other); never panic on that, just show
+            // what is there.
+            let raw = full_input.get(seg.start..seg.end).unwrap_or("");
 
             match seg.status {
                 SegmentStatus::Confirmed => {
@@ -55,7 +59,7 @@ impl Composition {
                     if let Some(cand) = seg.get_selected_candidate() {
                         text.push_str(&cand.text);
                     } else {
-                        text.push_str(&full_input[seg.start..seg.end]);
+                        text.push_str(raw);
                     }
                 }
                 SegmentStatus::Selected | SegmentStatus::Guess => {
@@ -64,16 +68,16 @@ impl Composition {
                         if !cand.preedit.is_empty() {
                             text.push_str(&cand.preedit);
                         } else {
-                            text.push_str(&full_input[seg.start..seg.end]);
+                            text.push_str(raw);
                         }
                     } else {
-                        text.push_str(&full_input[seg.start..seg.end]);
+                        text.push_str(raw);
                     }
                     sel_start = seg_start;
                     sel_end = text.len();
                 }
                 SegmentStatus::Void => {
-                    text.push_str(&full_input[seg.start..seg.end]);
+                    text.push_str(raw);
                 }
             }
         }
@@ -141,7 +145,12 @@ impl Composition {
             if let Some(cand) = seg.get_selected_candidate() {
                 result.push_str(&cand.text);
             } else {
-                result.push_str(&self.segments.input()[seg.start..seg.end]);
+                result.push_str(
+                    self.segments
+                        .input()
+                        .get(seg.start..seg.end)
+                        .unwrap_or(""),
+                );
             }
         }
         result
