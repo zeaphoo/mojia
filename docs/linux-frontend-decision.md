@@ -97,6 +97,11 @@
   未分词输入的 syllable graph 是指数级的（实测单次查询 1.3 s 至 >60 s）。
 - 只学习「真正的候选」：`learn_commit` 跳过 `text == input`（回车上屏裸编码、
   `commit_code`），否则裸拼音会被记成自己的候选并永久排在第一位。
+- 词典编译**不能截断音码**：`Table` 只索引 3 个音节（`INDEX_CODE_MAX_LENGTH`），
+  更长的词组必须放进 tail 并按「额外音码能否在 syllable graph 上走通」决定归属。
+  曾经把长码截成 3 个音节塞进同一个节点，于是 输入法匠（shu ru fa jiang）会作为
+  `shurufa` 的候选出现，句子合成也会拼出用户根本没打的字
+  （`nihaozaishanghai` → 你好再见吧上海）。
 - `Table` 的 clone 必须廉价：每次查询会产生上千个 `TableAccessor`，每个都持有
   一份 `Table`。syllabary 是 `Vec<String>` 时每次 clone 深拷贝 400+ 字符串，
   实测让 `zzz` 的一次查询从 0.9 ms 涨到 30 ms。现在它是 `Arc<Vec<String>>`。
