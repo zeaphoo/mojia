@@ -18,8 +18,7 @@ use crate::dict_entry::ShortDictEntry;
 use crate::entry_collector::{CharPinyinTable, EntryCollector};
 use crate::prism::{Prism, PrismData, TrieData};
 use crate::syllable_id::Code;
-use crate::string_table::StringTable;
-use crate::table::{Entry, HeadIndexNode, LongEntry, PhraseIndex, Table, TrunkIndexNode};
+use crate::table::Table;
 use crate::vocabulary::Vocabulary;
 
 /// Compiled dictionary output.
@@ -321,180 +320,12 @@ fn load_prism(path: &Path) -> Result<Prism, CompileError> {
 //         [entries: entry_count × (extra_code_len: u32, extra_code: i32[], entry: Entry)]
 
 fn save_table(table: &Table, path: &Path) -> Result<(), CompileError> {
-    let mut buf = Vec::new();
-    buf.write_all(TABLE_MAGIC)?;
-    write_u32(&mut buf, CURRENT_VERSION)?;
-
-    // Syllabary
-    let syllabary = table.get_syllabary();
-    write_u32(&mut buf, syllabary.len() as u32)?;
-    for s in syllabary {
-        write_str(&mut buf, s)?;
-    }
-
-    // String table (IDs are positional)
-    let strings = table.string_table().strings();
-    write_u32(&mut buf, strings.len() as u32)?;
-    for s in strings {
-        write_str(&mut buf, s)?;
-    }
-
-    // Hierarchical index
-    let index = table.index();
-    write_u32(&mut buf, index.len() as u32)?;
-    for head in index {
-        write_entries(&mut buf, &head.entries)?;
-        write_phrase_index(&mut buf, head.next_level.as_ref())?;
-    }
-
-    write_u32(&mut buf, table.num_entries() as u32)?;
-
-    fs::write(path, &buf)?;
+    fs::write(path, table.bytes())?;
     Ok(())
 }
 
 fn load_table(path: &Path) -> Result<Table, CompileError> {
-    let data = fs::read(path)?;
-    let mut cursor = &data[..];
-
-    let mut magic = [0u8; 6];
-    cursor.read_exact(&mut magic)?;
-    if &magic != TABLE_MAGIC {
-        return Err(CompileError::Format("bad table magic".into()));
-    }
-    let version = read_u32(&mut cursor)?;
-    if version != CURRENT_VERSION {
-        return Err(CompileError::Format(format!(
-            "unsupported table version {version}"
-        )));
-    }
-
-    let syllabary_count = read_u32(&mut cursor)? as usize;
-    let mut syllabary = Vec::with_capacity(syllabary_count);
-    for _ in 0..syllabary_count {
-        syllabary.push(read_str(&mut cursor)?);
-    }
-
-    let string_count = read_u32(&mut cursor)? as usize;
-    let mut strings = Vec::with_capacity(string_count);
-    for _ in 0..string_count {
-        strings.push(read_str(&mut cursor)?);
-    }
-
-    let index_size = read_u32(&mut cursor)? as usize;
-    let mut index = Vec::with_capacity(index_size);
-    for _ in 0..index_size {
-        let entries = read_entries(&mut cursor)?;
-        let next_level = read_phrase_index(&mut cursor)?;
-        index.push(HeadIndexNode { entries, next_level });
-    }
-
-    let num_entries = read_u32(&mut cursor)? as usize;
-    let num_syllables = syllabary.len();
-
-    Ok(Table::from_parts(
-        syllabary,
-        StringTable::from_strings(strings),
-        index,
-        num_entries,
-        num_syllables,
-    ))
-}
-
-// ── Table binary helpers ─────────────────────────────────────────────
-
-fn write_entries<W: Write>(w: &mut W, entries: &[Entry]) -> Result<(), CompileError> {
-    write_u32(w, entries.len() as u32)?;
-    for entry in entries {
-        write_u32(w, entry.text_id)?;
-        write_f32(w, entry.weight)?;
-    }
-    Ok(())
-}
-
-fn read_entries<R: Read>(r: &mut R) -> Result<Vec<Entry>, CompileError> {
-    let count = read_u32(r)? as usize;
-    let mut entries = Vec::with_capacity(count);
-    for _ in 0..count {
-        let text_id = read_u32(r)?;
-        let weight = read_f32(r)?;
-        entries.push(Entry::new(text_id, weight));
-    }
-    Ok(entries)
-}
-
-const TAG_NONE: u8 = 0;
-const TAG_TRUNK: u8 = 1;
-const TAG_TAIL: u8 = 2;
-
-fn write_phrase_index<W: Write>(
-    w: &mut W,
-    index: Option<&PhraseIndex>,
-) -> Result<(), CompileError> {
-    match index {
-        None => {
-            w.write_all(&[TAG_NONE])?;
-        }
-        Some(PhraseIndex::Trunk(nodes)) => {
-            w.write_all(&[TAG_TRUNK])?;
-            write_u32(w, nodes.len() as u32)?;
-            for node in nodes {
-                write_i32(w, node.key)?;
-                write_entries(w, &node.entries)?;
-                write_phrase_index(w, node.next_level.as_ref())?;
-            }
-        }
-        Some(PhraseIndex::Tail(entries)) => {
-            w.write_all(&[TAG_TAIL])?;
-            write_u32(w, entries.len() as u32)?;
-            for long in entries {
-                write_u32(w, long.extra_code.len() as u32)?;
-                for code in &long.extra_code {
-                    write_i32(w, *code)?;
-                }
-                write_u32(w, long.entry.text_id)?;
-                write_f32(w, long.entry.weight)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn read_phrase_index<R: Read>(r: &mut R) -> Result<Option<PhraseIndex>, CompileError> {
-    let mut tag = [0u8; 1];
-    r.read_exact(&mut tag)?;
-    match tag[0] {
-        TAG_NONE => Ok(None),
-        TAG_TRUNK => {
-            let count = read_u32(r)? as usize;
-            let mut nodes = Vec::with_capacity(count);
-            for _ in 0..count {
-                let key = read_i32(r)?;
-                let entries = read_entries(r)?;
-                let next_level = read_phrase_index(r)?;
-                nodes.push(TrunkIndexNode { key, entries, next_level });
-            }
-            Ok(Some(PhraseIndex::Trunk(nodes)))
-        }
-        TAG_TAIL => {
-            let count = read_u32(r)? as usize;
-            let mut entries = Vec::with_capacity(count);
-            for _ in 0..count {
-                let extra_len = read_u32(r)? as usize;
-                let mut extra_code = Vec::with_capacity(extra_len);
-                for _ in 0..extra_len {
-                    extra_code.push(read_i32(r)?);
-                }
-                let text_id = read_u32(r)?;
-                let weight = read_f32(r)?;
-                entries.push(LongEntry::new(extra_code, text_id, weight));
-            }
-            Ok(Some(PhraseIndex::Tail(entries)))
-        }
-        other => Err(CompileError::Format(format!(
-            "bad phrase index tag {other}"
-        ))),
-    }
+    Table::load(path).map_err(CompileError::Format)
 }
 
 // ── Error type ──────────────────────────────────────────────────────

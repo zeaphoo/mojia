@@ -100,12 +100,29 @@ ibus restart
 
 引擎**不在启动路径上编译词典**：`deploy` 离线完成，避免首键卡顿。
 
+### 词典大小
+
+仓库自带的 `data/mini.dict.yaml` 只有 34 条，只用于冒烟测试。正式使用请部署
+rime-ice（或任意 rime `.dict.yaml`）：
+
+```bash
+yunshu-cli deploy --dict ~/rime-ice/cn_dicts/rime_ice.dict.yaml
+# 或单个分表：
+yunshu-cli deploy --dict ~/rime-ice/cn_dicts/base.dict.yaml
+```
+
+`base.dict.yaml` 实测 542,882 条，编译约 8 秒，生成的 table 约 19 MB；
+mmap 后引擎常驻内存约 16 MB。
+
 ## 架构要点
 
 - **一个进程、多个 Engine 对象**：`ibus-daemon` 启动一次 `yunshu-engine`，
   每个输入上下文对应一个 `org.freedesktop.IBus.Engine` 对象。
 - **词典共享**：所有 Engine 共享同一个 `Arc<Dictionary>`，不会按上下文克隆
   几十 MB 的 prism/table。
+- **Table 使用 mmap**：二进制词典是偏移式扁平布局，运行时直接 `mmap`
+  查询，不再解析成几十万个小 `Vec`。542k 词条时加载从 0.77s / 144MB RSS
+  降到 ~0s / 13MB（见 `docs/migration-from-tapkey.md`）。
 - **按键/UI 解耦**：`yunshu-core` 只认自己的 `KeyEvent`/`KeyAction`；
   keyval、修饰键、IBus 信号全部在 `yunshu-engine/src/ibus` 里转换。
 - **候选分页**：当前把候选一次性放进一个 page（GNOME 面板会自行布局），

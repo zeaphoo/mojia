@@ -26,6 +26,7 @@ parking_lot = "0.12"
 log = "0.4"
 uuid = { version = "1", features = ["v4"] }
 chrono = "0.4"
+memmap2 = "0.9"
 zbus = "5"
 zvariant = "5"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time"] }

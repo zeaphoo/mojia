@@ -32,6 +32,11 @@ if [[ $# -ge 1 ]]; then
     "$ROOT/target/release/yunshu-cli" deploy --dict "$1"
 else
     "$ROOT/target/release/yunshu-cli" deploy --mini
+    cat <<'HINT'
+NOTE: the bundled mini dictionary only has ~34 entries, just enough to smoke
+      test. For real use deploy rime-ice:
+        ./scripts/install.sh path/to/rime_ice.dict.yaml
+HINT
 fi
 
 echo "==> restarting ibus"

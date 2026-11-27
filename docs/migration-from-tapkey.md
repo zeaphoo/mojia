@@ -103,7 +103,27 @@ variant，所以 attachments 字段必须直接传 `HashMap<String, Value>` 而�
 修复：把 fixture（120K）复制到 `crates/yunshu-core/tests/data/`，路径改为
 `CARGO_MANIFEST_DIR/tests/data`，仓库自包含。
 
-### 7. 其他
+### 7. Table 改为 mmap 扁平布局
+
+原实现把整个表解析成 `Vec<HeadIndexNode>` + 每层小 `Vec` + `StringTable`
+（`Vec<String>` 和 `HashMap<String,u32>` 各存一份字符串）。542k 词条实测
+加载 0.77s、RSS 144MB，约为文件大小的 9 倍。
+
+新格式（`YSTABLE2`）全部是偏移量：header、两个字符串池、head 数组、
+EntryList、Trunk/Tail 节点。`Table::build` 在内存里生成同样的字节布局，
+`Table::load` 直接 `memmap2::Mmap` 映射，查询按偏移读取标量，不做
+`unsafe` 指针转换，因此也不受限端序影响。
+
+| | 旧实现 | mmap |
+|---|---|---|
+| table 文件 | 16 MB | 19 MB |
+| 加载耗时 | 0.77 s | ~0 ms |
+| 引擎 RSS | 144 MB | 13–17 MB |
+| 查询 | Vec 索引 | 偏移读取（页按需 fault） |
+
+`prism` 仍是堆上解析（实测仅 15 KB / 410 音节），暂不 mmap。
+
+### 8. 其他
 
 - `Service::create_session()` 总是用 `Dictionary::empty()`，引擎根本不走
   `Service`，直接持有 `PinyinEngine`。
@@ -143,7 +163,7 @@ ibus engine yunshu
 2. `yunshu-cli selftest`：以普通应用身份走 ibus-daemon 验证端到端输入
    （信号用 `gdbus monitor` 观察，因为 ibus 转发的信号 sender 字段是
    well-known name，zbus 的严格解析会拒绝）。
-3. 用真实 rime-ice 词典做性能/内存基准（table 扁平化/mmap、启动时间）。
+3. table 已 mmap；后续可在词库更大（或 schema 更多）时评估 prism mmap。
 4. 用户词典（`~/.local/share/yunshu/userdb`）+ 与 core 的 `user_dictionary` 对接。
 5. 配置：`~/.config/yunshu/config.yaml`（候选数、简繁、模糊音），加 `yunshu-cli config`。
 6. Windows TSF / macOS IMKit 适配器；届时应保持 `ibus/wire.rs` 之外零平台依赖。

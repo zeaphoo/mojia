@@ -136,14 +136,13 @@ impl Dictionary {
                         .unwrap_or("")
                         .to_string();
 
-                    let extra_code = acc.extra_code()
-                        .map(|ec| {
-                            let mut full_code = code.clone();
-                            for &sid in ec {
-                                full_code.push(sid);
-                            }
-                            full_code
-                        });
+                    let extra_code = acc.extra_code().map(|ec| {
+                        let mut full_code = code.clone();
+                        for sid in ec {
+                            full_code.push(sid);
+                        }
+                        full_code
+                    });
 
                     let dict_entry = Arc::new(DictEntry {
                         text,
@@ -167,11 +166,7 @@ impl Dictionary {
             }
         }
 
-        let remaining_code = {
-            let extra = acc.extra_code();
-            let _extra_slice: &[SyllableId] = extra.unwrap_or(&[]);
-            String::new()
-        };
+        let remaining_code = String::new();
 
         DictChunk {
             entries,
