@@ -210,6 +210,16 @@ impl PinyinEngine {
             return;
         }
 
+        // In ASCII mode rime shows the raw input as preedit and performs no
+        // dictionary lookup.
+        if self.ctx.get_option("ascii_mode") {
+            self.candidates.clear();
+            self.candidate_texts.clear();
+            self.preedit_display = self.input.clone();
+            self.caret = self.preedit_display.len() as i32;
+            return;
+        }
+
         if self.pipeline_active {
             self.compose_pipeline();
         } else {
@@ -482,22 +492,34 @@ impl crate::Engine for PinyinEngine {
     }
 
     fn process_key(&mut self, keyval: u32, state: u32, is_press: bool) -> KeyAction {
-        if !is_press {
-            return KeyAction::Forward;
-        }
-
-        // Build KeyEvent
+        // Build KeyEvent. Releases are forwarded to processors too:
+        // `ascii_composer` toggles on the release of a lone switch key, and
+        // every other processor ignores releases on its own.
         let mut modifier = Modifier::empty();
         if state & 0x01 != 0 { modifier |= Modifier::SHIFT; }
         if state & 0x04 != 0 { modifier |= Modifier::CONTROL; }
         if state & 0x08 != 0 { modifier |= Modifier::ALT; }
+        if !is_press { modifier |= Modifier::RELEASE; }
         let key_event = KeyEvent { keycode: keyval, modifier };
 
         // Run processor chain
         if self.pipeline_active {
             let result = self.process_key_event(&key_event);
+
+            // A processor may have committed text explicitly (e.g. ascii mode
+            // switch styles). This can happen for Accepted *and* Noop results,
+            // so check before looking at the result.
+            let commit = self.ctx.take_commit_text();
+            if !commit.is_empty() {
+                self.reset();
+                return KeyAction::Commit(commit);
+            }
+
             match result {
                 ProcessResult::Accepted => {
+                    if !is_press {
+                        return KeyAction::Forward;
+                    }
                     self.compose();
                     if self.ctx.input.is_empty() && !self.input.is_empty() {
                         // Input was consumed (e.g., auto-commit)
@@ -519,6 +541,10 @@ impl crate::Engine for PinyinEngine {
                     // Fall through to basic key handling
                 }
             }
+        }
+
+        if !is_press {
+            return KeyAction::Forward;
         }
 
         // Basic key handling (fallback / keys not handled by processors)

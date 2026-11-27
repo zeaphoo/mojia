@@ -77,13 +77,15 @@ impl Schema {
         let mut schema = Schema::new("pinyin");
         schema.schema_name = "拼音".to_string();
 
+        // Order matters: ascii_composer must see keys before the speller so
+        // that ASCII mode can reject them and let the application type.
         schema.engine_processors = vec![
-            "speller".to_string(),
-            "selector".to_string(),
-            "navigator".to_string(),
             "ascii_composer".to_string(),
             "recognizer".to_string(),
             "key_binder".to_string(),
+            "speller".to_string(),
+            "selector".to_string(),
+            "navigator".to_string(),
         ];
 
         schema.engine_segmentors = vec![

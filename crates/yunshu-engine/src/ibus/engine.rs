@@ -31,6 +31,9 @@ pub enum UiEvent {
 pub struct EngineState {
     engine: Mutex<PinyinEngine>,
     menu_cursor: Mutex<u32>,
+    /// Mirrors the core's `ascii_mode` option so we only emit `UpdateProperty`
+    /// when it actually changes.
+    ascii_mode: Mutex<bool>,
     /// Cursor rectangle reported by the client, kept for future use.
     #[allow(dead_code)]
     cursor_rect: Mutex<(i32, i32, i32, i32)>,
@@ -57,6 +60,7 @@ impl YunshuEngine {
             state: Arc::new(EngineState {
                 engine: Mutex::new(engine),
                 menu_cursor: Mutex::new(0),
+                ascii_mode: Mutex::new(false),
                 cursor_rect: Mutex::new((0, 0, 0, 0)),
             }),
         }
@@ -64,6 +68,73 @@ impl YunshuEngine {
 
     fn engine(&self) -> MutexGuard<'_, PinyinEngine> {
         self.engine.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Update the cached mode; returns `true` when it changed.
+    fn set_ascii_mode(&self, mode: bool) -> bool {
+        let mut cached = self.ascii_mode.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = *cached != mode;
+        *cached = mode;
+        changed
+    }
+
+    /// (ascii_mode, schema_name) as currently known to the core.
+    fn mode_snapshot(&self) -> (bool, String) {
+        let engine = self.engine();
+        (
+            engine.context().get_option("ascii_mode"),
+            engine.schema().schema_name.clone(),
+        )
+    }
+
+    /// The `InputMode` property shown by the panel and by GNOME Shell's input
+    /// source indicator. The symbol is the first character of the label, so
+    /// Chinese mode shows the schema's first character and ASCII mode shows
+    /// "A" (mirrors ibus-rime).
+    fn input_mode_property(ascii_mode: bool, schema_name: &str) -> Value<'static> {
+        let label = if ascii_mode {
+            "Abc".to_string()
+        } else if !schema_name.is_empty() {
+            schema_name.to_string()
+        } else {
+            "中文".to_string()
+        };
+        let symbol = label
+            .chars()
+            .next()
+            .map(|c| c.to_string())
+            .unwrap_or_default();
+
+        wire::property(&wire::Property {
+            key: "InputMode",
+            prop_type: 0, // PROP_TYPE_NORMAL
+            label: &label,
+            icon: "",
+            tooltip: "中 ↔ A",
+            sensitive: true,
+            visible: true,
+            state: 0, // PROP_STATE_UNCHECKED
+            symbol: &symbol,
+        })
+    }
+
+    async fn emit_register_properties(
+        &self,
+        emitter: &SignalEmitter<'_>,
+        ascii_mode: bool,
+        schema_name: &str,
+    ) {
+        let props = wire::prop_list(vec![Self::input_mode_property(ascii_mode, schema_name)]);
+        if let Err(err) = Self::register_properties(emitter.clone(), props).await {
+            tracing::warn!(error = %err, "failed to register IBus properties");
+        }
+    }
+
+    async fn emit_input_mode(&self, emitter: &SignalEmitter<'_>, ascii_mode: bool, schema_name: &str) {
+        let prop = Self::input_mode_property(ascii_mode, schema_name);
+        if let Err(err) = Self::update_property(emitter.clone(), prop).await {
+            tracing::warn!(error = %err, "failed to update InputMode property");
+        }
     }
 
     /// Convert a `KeyAction` into the events the panel needs.
@@ -200,17 +271,16 @@ impl YunshuEngine {
         if state & wire::IBUS_IGNORED_MODIFIERS != 0 {
             return false;
         }
-        // Key releases are not interesting to the engine.
-        if state & wire::IBUS_RELEASE_MASK != 0 {
-            return false;
-        }
         // Ctrl/Alt + letter is an application shortcut, not composition input.
         let chord = state & (wire::IBUS_CONTROL_MASK | wire::IBUS_MOD1_MASK);
         if chord != 0 && keyval < 0x100 && (keyval as u8).is_ascii_graphic() {
             return false;
         }
 
-        let action = self.engine().process_key(keyval, state, true);
+        // Releases are passed to the core: ascii_composer toggles on the
+        // release of a lone Shift/CapsLock key.
+        let is_press = state & wire::IBUS_RELEASE_MASK == 0;
+        let action = self.engine().process_key(keyval, state, is_press);
         let (handled, events) = Self::events_for(action);
 
         if handled {
@@ -221,10 +291,19 @@ impl YunshuEngine {
                 tracing::warn!(error = %err, "failed to emit IBus signals");
             }
         }
+
+        let (ascii_mode, schema_name) = self.mode_snapshot();
+        if self.set_ascii_mode(ascii_mode) {
+            self.emit_input_mode(&emitter, ascii_mode, &schema_name).await;
+        }
         handled
     }
 
     async fn focus_in(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
+        let (ascii_mode, schema_name) = self.mode_snapshot();
+        self.set_ascii_mode(ascii_mode);
+        self.emit_register_properties(&emitter, ascii_mode, &schema_name)
+            .await;
         self.resync(&emitter).await;
     }
 
@@ -234,7 +313,12 @@ impl YunshuEngine {
         self.reset_and_hide(&emitter).await;
     }
 
-    async fn enable(&self) {}
+    async fn enable(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
+        let (ascii_mode, schema_name) = self.mode_snapshot();
+        self.set_ascii_mode(ascii_mode);
+        self.emit_register_properties(&emitter, ascii_mode, &schema_name)
+            .await;
+    }
 
     async fn disable(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
         self.reset_and_hide(&emitter).await;
@@ -274,7 +358,29 @@ impl YunshuEngine {
 
     async fn set_capabilities(&self, _caps: u32) {}
 
-    async fn property_activate(&self, _name: String, _state: u32) {}
+    async fn property_activate(
+        &self,
+        name: String,
+        _state: u32,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) {
+        match name.as_str() {
+            "InputMode" => {
+                let (ascii_mode, schema_name) = {
+                    let mut engine = self.engine();
+                    let new_mode = !engine.context().get_option("ascii_mode");
+                    engine.context_mut().set_option("ascii_mode", new_mode);
+                    (new_mode, engine.schema().schema_name.clone())
+                };
+                self.set_ascii_mode(ascii_mode);
+                self.emit_input_mode(&emitter, ascii_mode, &schema_name).await;
+                self.resync(&emitter).await;
+            }
+            "deploy" => tracing::info!("deploy requested (not implemented yet)"),
+            "sync" => tracing::info!("sync requested (not implemented yet)"),
+            other => tracing::debug!(property = other, "unhandled property"),
+        }
+    }
 
     async fn candidate_clicked(
         &self,

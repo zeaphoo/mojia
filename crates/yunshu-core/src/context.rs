@@ -25,6 +25,8 @@ pub struct Context {
     pub abort_notifier: Notifier,
     // Tracks whether raw input has been consumed by confirmation
     raw_input_consumed: bool,
+    /// Commit text produced by processors since the last `take_commit_text`.
+    last_commit_text: String,
 }
 
 impl std::fmt::Debug for Context {
@@ -55,6 +57,7 @@ impl Context {
             delete_notifier: Vec::new(),
             abort_notifier: Vec::new(),
             raw_input_consumed: false,
+            last_commit_text: String::new(),
         }
     }
 
@@ -259,14 +262,29 @@ impl Context {
         if text.is_empty() {
             return false;
         }
-        self.commit_history
-            .push(CommitRecord::new("commit", &text));
+        self.commit_text(&text);
+        true
+    }
+
+    /// Commit explicit text (used by `ascii_composer` switch styles, where the
+    /// committed string is not necessarily the confirmed composition).
+    pub fn commit_text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.last_commit_text.push_str(text);
+        self.commit_history.push(CommitRecord::new("commit", text));
         self.clear_input();
         self.composition.clear();
+        self.raw_input_consumed = false;
         for f in &self.commit_notifier {
             f(self);
         }
-        true
+    }
+
+    /// Take commit text produced by processors since the last call.
+    pub fn take_commit_text(&mut self) -> String {
+        std::mem::take(&mut self.last_commit_text)
     }
 
     pub fn get_commit_text(&self) -> String {

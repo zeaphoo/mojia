@@ -134,6 +134,8 @@ async fn async_main() -> Result<()> {
         .build()
         .await?;
 
+    let monitor = Monitor::start(&bus_address)?;
+
     // Focus is an explicit capability in IBus; without it FocusIn is rejected.
     const CAPS: u32 = 0x1f; // PREEDIT | AUXILIARY | LOOKUP | FOCUS | PROPERTY
     context
@@ -145,7 +147,10 @@ async fn async_main() -> Result<()> {
         tracing::debug!(%err, "SetEngine failed (already using the global engine?)");
     }
 
-    let monitor = Monitor::start(&bus_address)?;
+    // The engine registers its InputMode property on focus/enable.
+    if !monitor.wait_for("RegisterProperties", "'InputMode'", Duration::from_secs(3)) {
+        bail!("engine did not register the InputMode property on focus");
+    }
 
     for ch in "nihao".chars() {
         let handled = context
@@ -174,6 +179,44 @@ async fn async_main() -> Result<()> {
         bail!("no CommitText('你好') observed; monitor saw:\n{seen}");
     }
 
+    // ── Shift toggles Chinese/ASCII mode ──────────────────────────────
+    const RELEASE: u32 = 1 << 30;
+    const SHIFT_L: u32 = 0xffe1;
+
+    context.process_key_event(SHIFT_L, 0, 0).await?;
+    context.process_key_event(SHIFT_L, 0, RELEASE).await?;
+    if !monitor.wait_for("UpdateProperty", "'A'", Duration::from_secs(3)) {
+        bail!("Shift did not switch to ASCII mode (no InputMode symbol 'A')");
+    }
+    // In ASCII mode the engine must not consume letters.
+    if context.process_key_event(b'a' as u32, 0, 0).await? {
+        bail!("engine consumed 'a' in ASCII mode");
+    }
+
+    // Shift back to Chinese mode: the symbol is the first char of the schema.
+    context.process_key_event(SHIFT_L, 0, 0).await?;
+    context.process_key_event(SHIFT_L, 0, RELEASE).await?;
+    if !monitor.wait_for("UpdateProperty", "'拼'", Duration::from_secs(3)) {
+        bail!("Shift did not switch back to Chinese mode");
+    }
+    if !context.process_key_event(b'n' as u32, 0, 0).await? {
+        bail!("engine did not consume 'n' after switching back to Chinese");
+    }
+    context.process_key_event(0xff1b, 0, 0).await?; // Escape clears it
+
+    // ── rime-ice default: Shift_L = commit_code ───────────────────────
+    for ch in "nihao".chars() {
+        if !context.process_key_event(ch as u32, 0, 0).await? {
+            bail!("engine did not consume '{ch}' during commit_code test");
+        }
+    }
+    context.process_key_event(SHIFT_L, 0, 0).await?;
+    context.process_key_event(SHIFT_L, 0, RELEASE).await?;
+    if !monitor.wait_for("CommitText", "'nihao'", Duration::from_secs(3)) {
+        let seen = monitor.snapshot().join("\n");
+        bail!("commit_code did not commit the raw code; monitor saw:\n{seen}");
+    }
+
     context.focus_out().await.ok();
     drop(monitor);
     drop(context);
@@ -183,5 +226,6 @@ async fn async_main() -> Result<()> {
     println!("  preedit:    nihao");
     println!("  candidates: include 你好");
     println!("  committed:  你好");
+    println!("  shift:      InputMode 拼 ↔ A, commit_code commits raw input");
     Ok(())
 }

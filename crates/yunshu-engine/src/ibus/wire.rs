@@ -27,9 +27,10 @@ pub const IBUS_HYPER_MASK: u32 = 1 << 27;
 pub const IBUS_META_MASK: u32 = 1 << 28;
 pub const IBUS_RELEASE_MASK: u32 = 1 << 30;
 
-/// Modifiers that should never reach the input method.
+/// Modifiers that should never reach the input method. Caps Lock is *not*
+/// ignored: rime's ascii_composer uses it as a mode switch key.
 pub const IBUS_IGNORED_MODIFIERS: u32 =
-    IBUS_LOCK_MASK | IBUS_MOD4_MASK | IBUS_SUPER_MASK | IBUS_HYPER_MASK | IBUS_META_MASK;
+    IBUS_MOD4_MASK | IBUS_SUPER_MASK | IBUS_HYPER_MASK | IBUS_META_MASK;
 
 // ── Keyvals ────────────────────────────────────────────────────────────
 pub mod keyval {
@@ -134,16 +135,59 @@ pub fn lookup_table(
     )
 }
 
-/// Build an `IBusPropList` tuple value containing no properties.
-pub fn empty_prop_list() -> Value<'static> {
+/// Fields of an `IBusProperty`.
+pub struct Property<'a> {
+    pub key: &'a str,
+    pub prop_type: u32,
+    pub label: &'a str,
+    pub icon: &'a str,
+    pub tooltip: &'a str,
+    pub sensitive: bool,
+    pub visible: bool,
+    pub state: u32,
+    pub symbol: &'a str,
+}
+
+/// Build an `IBusProperty` tuple value.
+///
+/// Layout (ibus 1.5): `(s s a{sv} s u v s v b b u v v)` — GType name,
+/// attachments, key, type, label, icon, tooltip, sensitive, visible, state,
+/// sub-props, symbol.
+pub fn property(p: &Property<'_>) -> Value<'static> {
+    Value::from(
+        StructureBuilder::new()
+            .add_field("IBusProperty")
+            .add_field(empty_attachments())
+            .add_field(p.key.to_owned())
+            .add_field(p.prop_type)
+            .add_field(text(p.label))
+            .add_field(p.icon.to_owned())
+            .add_field(text(p.tooltip))
+            .add_field(p.sensitive)
+            .add_field(p.visible)
+            .add_field(p.state)
+            .add_field(empty_prop_list())
+            .add_field(text(p.symbol))
+            .build()
+            .expect("non-empty structure"),
+    )
+}
+
+/// Build an `IBusPropList` tuple value.
+pub fn prop_list(props: Vec<Value<'static>>) -> Value<'static> {
     Value::from(
         StructureBuilder::new()
             .add_field("IBusPropList")
             .add_field(empty_attachments())
-            .add_field(Vec::<Value<'static>>::new())
+            .add_field(props)
             .build()
             .expect("non-empty structure"),
     )
+}
+
+/// Build an `IBusPropList` tuple value containing no properties.
+pub fn empty_prop_list() -> Value<'static> {
+    prop_list(Vec::new())
 }
 
 /// Fields of an `IBusEngineDesc` needed to register an engine.
@@ -289,6 +333,27 @@ mod tests {
             vec![text("engine")],
         );
         assert_eq!(signature_of(&v), "(sa{sv}ssssssssavav)");
+    }
+
+    #[test]
+    fn property_layout_matches_ibus() {
+        let v = property(&Property {
+            key: "InputMode",
+            prop_type: 0,
+            label: "拼音",
+            icon: "",
+            tooltip: "中 ↔ A",
+            sensitive: true,
+            visible: true,
+            state: 0,
+            symbol: "拼",
+        });
+        assert_eq!(signature_of(&v), "(sa{sv}suvsvbbuvv)");
+    }
+
+    #[test]
+    fn prop_list_layout_matches_ibus() {
+        assert_eq!(signature_of(&prop_list(vec![])), "(sa{sv}av)");
     }
 
     #[test]

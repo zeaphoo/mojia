@@ -89,6 +89,26 @@ ibus restart
 > `yunshu-engine --register` 是无 root 的开发用替代，**只在本次
 > ibus-daemon 生命周期内有效**。
 
+## 中英切换
+
+默认行为与 rime-ice 的 `default.yaml` 一致：
+
+| 按键 | 行为 |
+|---|---|
+| `Shift_L` | 切换中/英（`commit_code`：如果正在输入，先上屏原始编码） |
+| `Shift_R` | 不处理（`noop`） |
+| `Caps_Lock` | 切到英文并交给系统（`clear` + `good_old_caps_lock`） |
+| `Eisu_toggle` | `clear` |
+
+切换后引擎会更新 IBus 的 `InputMode` 属性（symbol：中文模式为 schema 名首字，
+英文模式为 `A`），GNOME Shell 顶栏的输入源指示器随之变化。英文模式下按键
+直接返回给应用，不经过组词；如果在组合过程中用 `inline_ascii` 风格切换，
+则保留原始 ASCII 预览，组合结束后自动退回中文模式。
+
+切换按键绑定目前硬编码在
+`crates/yunshu-core/src/gear/ascii_composer.rs`（rime-ice 默认值），
+后续接入配置系统后可读取 `default.yaml` 的 `ascii_composer/switch_key`。
+
 ## 数据目录
 
 | 路径 | 内容 |
