@@ -1,0 +1,217 @@
+//! Shell ⇄ 合成器 的控制面 IPC。
+//!
+//! M2 用 unix socket + 行分隔 JSON（`$XDG_RUNTIME_DIR/mojia-0.ctl`）。
+//! 消息结构就是 D-Bus 版 `org.mojia.Wm` 的形状（见 docs/02-architecture.md §7），
+//! M4 换传输层时不需要改消息定义。
+//!
+//! 为什么控制面不走 Wayland：窗口列表/工作区是低频状态，不值得为它写私有协议；
+//! 逐帧数据（Overview 进度）才走 Wayland（M3）。
+
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::net::{UnixListener, UnixStream},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    thread,
+};
+
+use serde::{Deserialize, Serialize};
+use smithay::reexports::calloop;
+use tracing::{debug, warn};
+
+/// 一个窗口对外暴露的信息（够 Dock / Alt-Tab / 任务栏用）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WindowInfo {
+    pub id: u64,
+    pub app_id: String,
+    pub title: String,
+    pub workspace: usize,
+    pub focused: bool,
+    /// "left-half" / "maximized" / …（浮动为 null）
+    pub snapped: Option<String>,
+}
+
+/// 合成器状态的快照（每次变化推一份，简单但足够）
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub windows: Vec<WindowInfo>,
+    pub workspace: usize,
+    pub workspace_count: usize,
+    /// 提示 Shell 用哪个修饰键显示快捷键提示
+    pub mod_key: String,
+}
+
+/// Shell → 合成器的请求
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "request", rename_all = "snake_case")]
+pub enum Request {
+    Activate { id: u64 },
+    Close { id: u64 },
+    SwitchWorkspace { index: usize },
+    CycleWindow { forward: bool },
+    /// 调试/自检
+    Ping,
+}
+
+/// 合成器 → Shell 的消息
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum ServerMessage {
+    State { snapshot: Snapshot },
+}
+
+/// 每个连接的写端
+type ClientSender = std::sync::mpsc::Sender<String>;
+
+/// 控制面 socket 路径：与 Wayland socket 同名，后缀 `.ctl`
+pub fn control_path(wayland_socket: &str) -> PathBuf {
+    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
+    Path::new(&dir).join(format!("{wayland_socket}.ctl"))
+}
+
+/// 控制面服务端。持有监听线程与全部连接的写端。
+pub struct ControlServer {
+    path: PathBuf,
+    clients: Arc<Mutex<Vec<ClientSender>>>,
+    latest: Arc<Mutex<String>>,
+}
+
+impl ControlServer {
+    /// 在 `path` 上监听。`on_request` 由合成器注册（calloop channel）。
+    pub fn bind(
+        path: impl AsRef<Path>,
+        on_request: calloop::channel::Sender<Request>,
+    ) -> std::io::Result<Self> {
+        let path = path.as_ref().to_path_buf();
+        // 清掉上次异常退出留下的 socket 文件
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path)?;
+
+        let clients: Arc<Mutex<Vec<ClientSender>>> = Arc::new(Mutex::new(Vec::new()));
+        let latest: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+
+        let thread_clients = Arc::clone(&clients);
+        let thread_latest = Arc::clone(&latest);
+
+        thread::Builder::new()
+            .name("mojia-ctl-accept".into())
+            .spawn(move || {
+                for stream in listener.incoming() {
+                    match stream {
+                        Ok(stream) => {
+                            if let Err(err) =
+                                handle_client(stream, &thread_clients, &thread_latest, &on_request)
+                            {
+                                debug!(%err, "控制面连接结束");
+                            }
+                        }
+                        Err(err) => warn!(%err, "accept 失败"),
+                    }
+                }
+            })?;
+
+        debug!(?path, "控制面 socket 就绪");
+        Ok(ControlServer {
+            path,
+            clients,
+            latest,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// 把最新快照推给所有 Shell 连接
+    pub fn publish(&self, snapshot: &Snapshot) {
+        let message = match serde_json::to_string(&ServerMessage::State {
+            snapshot: snapshot.clone(),
+        }) {
+            Ok(message) => message,
+            Err(err) => {
+                warn!(%err, "序列化快照失败");
+                return;
+            }
+        };
+
+        if let Ok(mut latest) = self.latest.lock() {
+            *latest = message.clone();
+        }
+
+        let mut clients = self.clients.lock().unwrap();
+        clients.retain(|sender| sender.send(message.clone()).is_ok());
+    }
+}
+
+impl Drop for ControlServer {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn handle_client(
+    stream: UnixStream,
+    clients: &Arc<Mutex<Vec<ClientSender>>>,
+    latest: &Arc<Mutex<String>>,
+    on_request: &calloop::channel::Sender<Request>,
+) -> std::io::Result<()> {
+    let writer = stream.try_clone()?;
+    let (sender, receiver) = std::sync::mpsc::channel::<String>();
+
+    // 读线程：把请求转发给合成器主循环
+    let request_sender = on_request.clone();
+    let mut reader = BufReader::new(stream);
+    thread::Builder::new()
+        .name("mojia-ctl-read".into())
+        .spawn(move || {
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        match serde_json::from_str::<Request>(trimmed) {
+                            Ok(request) => {
+                                if request_sender.send(request).is_err() {
+                                    break;
+                                }
+                            }
+                            Err(err) => warn!(%err, payload = trimmed, "无法解析控制面请求"),
+                        }
+                    }
+                    Err(err) => {
+                        debug!(%err, "控制面读失败");
+                        break;
+                    }
+                }
+            }
+        })?;
+
+    // 写线程：先把当前快照发过去，然后按需推送
+    let mut latest_now = latest.lock().map(|l| l.clone()).unwrap_or_default();
+    let mut writer = writer;
+    thread::Builder::new()
+        .name("mojia-ctl-write".into())
+        .spawn(move || {
+            if !latest_now.is_empty() {
+                latest_now.push('\n');
+                if writer.write_all(latest_now.as_bytes()).is_err() || writer.flush().is_err() {
+                    return;
+                }
+            }
+            for message in receiver {
+                let mut payload = message;
+                payload.push('\n');
+                if writer.write_all(payload.as_bytes()).is_err() || writer.flush().is_err() {
+                    return;
+                }
+            }
+        })?;
+
+    clients.lock().unwrap().push(sender);
+    Ok(())
+}

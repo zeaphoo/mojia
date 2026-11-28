@@ -1,0 +1,128 @@
+//! 与合成器控制面（unix socket，行分隔 JSON）通信。
+
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixStream,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    thread,
+};
+
+use serde::{Deserialize, Serialize};
+
+// ---- 与 mojia-comp/src/ipc.rs 保持一致的消息定义 ----
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WindowInfo {
+    pub id: u64,
+    #[serde(default)]
+    pub app_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub workspace: usize,
+    #[serde(default)]
+    pub focused: bool,
+    #[serde(default)]
+    pub snapped: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Snapshot {
+    #[serde(default)]
+    pub windows: Vec<WindowInfo>,
+    #[serde(default)]
+    pub workspace: usize,
+    #[serde(default)]
+    pub workspace_count: usize,
+    #[serde(default)]
+    pub mod_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "request", rename_all = "snake_case")]
+pub enum Request {
+    Activate { id: u64 },
+    Close { id: u64 },
+    SwitchWorkspace { index: usize },
+    CycleWindow { forward: bool },
+    Ping,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+enum ServerMessage {
+    State { snapshot: Snapshot },
+}
+
+/// 控制面 socket 路径（与合成器同规则）
+pub fn control_path(wayland_socket: &str) -> PathBuf {
+    let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
+    Path::new(&dir).join(format!("{wayland_socket}.ctl"))
+}
+
+#[derive(Clone)]
+pub struct Client {
+    writer: Arc<Mutex<UnixStream>>,
+}
+
+impl Client {
+    /// 连接合成器。返回客户端与快照接收端。
+    pub fn connect(socket: &Path) -> std::io::Result<(Self, async_channel::Receiver<Snapshot>)> {
+        let stream = UnixStream::connect(socket)?;
+        let mut reader = BufReader::new(stream.try_clone()?);
+        let (sender, receiver) = async_channel::unbounded();
+
+        thread::Builder::new()
+            .name("mojia-shell-ctl".into())
+            .spawn(move || {
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line) {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            let trimmed = line.trim();
+                            if trimmed.is_empty() {
+                                continue;
+                            }
+                            match serde_json::from_str::<ServerMessage>(trimmed) {
+                                Ok(ServerMessage::State { snapshot }) => {
+                                    if sender.send_blocking(snapshot).is_err() {
+                                        break;
+                                    }
+                                }
+                                Err(err) => {
+                                    tracing::warn!(%err, payload = trimmed, "无法解析合成器消息")
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            tracing::warn!(%err, "读取控制面失败");
+                            break;
+                        }
+                    }
+                }
+                tracing::warn!("控制面连接已断开");
+            })?;
+
+        Ok((
+            Client {
+                writer: Arc::new(Mutex::new(stream)),
+            },
+            receiver,
+        ))
+    }
+
+    pub fn request(&self, request: &Request) {
+        let Ok(payload) = serde_json::to_string(request) else {
+            return;
+        };
+        if let Ok(mut writer) = self.writer.lock() {
+            if writer.write_all(payload.as_bytes()).is_err() || writer.write_all(b"\n").is_err() {
+                tracing::warn!("发送控制面请求失败");
+            }
+            let _ = writer.flush();
+        }
+    }
+}

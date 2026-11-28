@@ -1,0 +1,125 @@
+/* mojia-shell 的最小主题：面板与 Dock 用同一套深色半透明风格 */
+
+.mojia-panel {
+  background-color: rgba(20, 22, 28, 0.96);
+  color: #e6e8ef;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.panel-content {
+  padding: 0 10px;
+  min-height: 34px;
+}
+
+.panel-clock {
+  font-weight: 600;
+  font-size: 13px;
+  letter-spacing: 0.3px;
+  color: #e6e8ef;
+}
+
+.panel-button {
+  background-image: none;
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 2px 6px;
+  min-height: 0;
+  min-width: 0;
+  border-radius: 6px;
+  color: #e6e8ef;
+}
+
+.panel-button:hover {
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
+/* 工作区指示点 */
+.ws-dot {
+  background-image: none;
+  background-color: rgba(255, 255, 255, 0.22);
+  color: transparent;
+  border: none;
+  box-shadow: none;
+  min-width: 18px;
+  min-height: 6px;
+  padding: 0;
+  margin: 0;
+  border-radius: 3px;
+}
+
+.ws-dot:hover {
+  background-image: none;
+  background-color: rgba(255, 255, 255, 0.4);
+}
+
+.ws-dot.occupied {
+  background-color: rgba(255, 255, 255, 0.45);
+}
+
+.ws-dot.active {
+  background-color: #ff7a45;
+  min-width: 26px;
+}
+
+/* 窗口列表 popover */
+.window-row {
+  padding: 4px 6px;
+  border-radius: 6px;
+}
+
+.window-row:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.window-row .focused {
+  font-weight: 600;
+}
+
+.small-button {
+  min-height: 0;
+  min-width: 0;
+  padding: 2px 6px;
+}
+
+.dim-label {
+  color: rgba(230, 232, 239, 0.55);
+  padding: 8px 6px;
+}
+
+/* Dock */
+.mojia-dock {
+  background-color: rgba(20, 22, 28, 0.94);
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.dock-items {
+  padding: 8px 12px;
+}
+
+.dock-item {
+  background-image: none;
+  background-color: rgba(255, 255, 255, 0.06);
+  border: none;
+  box-shadow: none;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 4px;
+  border-radius: 10px;
+}
+
+.dock-item:hover {
+  background-color: rgba(255, 255, 255, 0.16);
+}
+
+.dock-item.focused {
+  background-color: rgba(255, 122, 69, 0.22);
+  border: 1px solid rgba(255, 122, 69, 0.55);
+}
+
+.dock-empty {
+  color: rgba(230, 232, 239, 0.5);
+  font-size: 12px;
+  padding: 6px 10px;
+}

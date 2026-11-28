@@ -23,24 +23,28 @@
 | [docs/05-references.md](docs/05-references.md) | Smithay 生态的参考实现清单：读什么、抄什么、按里程碑的阅读顺序 |
 | [docs/06-m0-notes.md](docs/06-m0-notes.md) | **M0 实现记录**：怎么跑、实现结构、踩过的坑、已知限制 |
 | [docs/07-m1-notes.md](docs/07-m1-notes.md) | **M1 实现记录**：dmabuf、吸附、动态工作区、MRU 焦点栈、纯逻辑分层 |
+| [docs/08-shell-components.md](docs/08-shell-components.md) | **Shell 组件全景**：顶栏/Dock/桌面图标/托盘/剪贴板…以及"为什么不做扩展系统" |
+| [docs/09-m2-notes.md](docs/09-m2-notes.md) | **M2 实现记录**：layer-shell、工作区、Shell 控制面、顶栏与 Dock |
 
 ## 当前状态
 
-**M1 完成**：可日用的 nested Wayland 合成器（约 3500 行 Rust / Smithay 0.7）。
+**M2 骨架完成**：合成器 + Shell（顶栏与 Dock）分成两个进程跑起来了（约 5200 行 Rust / Smithay 0.7 / GTK4）。
 
-- GL 客户端可用（linux-dmabuf v4 + feedback）
-- 吸附：拖到边缘/角落 → 半屏/四分之一，顶部 → 最大化，带预览与 restore 几何
-- 动态工作区 + `Mod+1..9` / `Mod+Shift+N` / `Mod+PageUp/Down`
-- MRU 焦点栈（`Mod+Tab`）、焦点窗口销毁后自动回收焦点
+- 合成器：dmabuf、吸附、动态工作区、MRU 焦点栈、`zwlr_layer_shell_v1`、**工作区（work area）**
+- Shell：顶栏（工作区指示 / 日期时钟 / 窗口列表）+ 底部 Dock（运行中的应用，点击激活、右键关闭）
+- 两者通过 unix socket 控制面交换窗口列表与工作区状态
 - 空闲 CPU = 0，24 个单元测试，clippy 干净
 
 ```bash
+sh scripts/setup-deps.sh    # 一次性：编译系统缺失的 gtk4-layer-shell 到 ~/.local/mojia
+. scripts/env.sh
 cargo build
-./scripts/demo.sh                      # 或 MOJIA_MOD_KEY=ctrl ./scripts/demo.sh
+
+MOJIA_MOD_KEY=ctrl ./target/debug/mojia-comp --shell   # 带 Shell 起会话
 cargo test --workspace
 ```
 
-![M1](docs/images/m1-snap.png)
+![M2](docs/images/m2-shell.png)
 
 | 快捷键（`<Mod>` 默认 Super） | 作用 |
 |---|---|
@@ -50,9 +54,11 @@ cargo test --workspace
 | `<Mod>`+1..9 / +Shift+1..9 | 切工作区 / 把窗口搬过去 |
 | `<Mod>`+Q / `<Mod>`+Escape | 关闭窗口 / 退出合成器 |
 
+> 顶栏的工作区点、Dock 的图标都可以直接点；面板弹出菜单（popover）还没打通，见 docs/09。
+
 > nested 跑在 GNOME 里时 Super 会被宿主占用，用 `MOJIA_MOD_KEY=ctrl`（或 `--mod-key`）。
 
-下一步：M2（Shell 化：layer-shell 顶栏、私有协议、启动器、`mojiactl`）。
+下一步：M3（popup 打通、panel items 托盘/输入法/Vitals、Dock 完整化、桌面图标、剪贴板历史、Overview）。
 
 ## 代码结构
 
@@ -60,14 +66,16 @@ cargo test --workspace
 crates/
   mojia-core/   几何 + 纯计算（零依赖，可单测）
   mojia-wm/     吸附 / 动态工作区 / MRU 焦点栈 / Managed（只依赖 mojia-core，24 个单测）
-  mojia-comp/   合成器：smithay 后端、输入、渲染、协议、以及把策略作用到 Space 的胶水层
-scripts/demo.sh
+  mojia-comp/   合成器：smithay 后端、输入、渲染、协议、layer-shell、控制面 IPC
+  mojia-shell/  Shell UI（GTK4 + layer-shell）：顶栏、Dock
+scripts/        env.sh / setup-deps.sh / demo.sh
 docs/
 ```
 
 ## 环境要求（构建）
 
-Ubuntu 24.04 已验证具备：GTK4 4.14、libadwaita、wayland-server、libinput、libdrm、gbm、EGL/GLESv2、libseat、gtk4-layer-shell。
+Ubuntu 24.04 已验证具备：GTK4 4.14、wayland-server、libinput、libdrm、gbm、EGL/GLESv2、libseat、meson/ninja。
+**`libgtk4-layer-shell` 系统里没有**，用 `scripts/setup-deps.sh` 编译到 `~/.local/mojia`（不需要 root）。
 > 注意：本机当前无外网，落地代码时需要 `cargo vendor` 预置依赖。
 
 ## 许可证

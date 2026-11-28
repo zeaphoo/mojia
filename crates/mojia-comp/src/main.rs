@@ -11,6 +11,7 @@ mod draws;
 mod grabs;
 mod handlers;
 mod input;
+mod ipc;
 mod state;
 mod wm;
 
@@ -49,10 +50,27 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     backend::winit::init(&mut event_loop, &mut data)?;
 
+    // ---- Shell 控制面（unix socket + 行分隔 JSON）----
+    let (request_tx, request_rx) = smithay::reexports::calloop::channel::channel::<ipc::Request>();
+    event_loop
+        .handle()
+        .insert_source(request_rx, |event, _, data| {
+            if let smithay::reexports::calloop::channel::Event::Msg(request) = event {
+                data.state.handle_control_request(request);
+            }
+        })?;
+
+    let control_path = ipc::control_path(&data.state.socket_name.to_string_lossy());
+    data.state.control = Some(ipc::ControlServer::bind(&control_path, request_tx)?);
+    data.state.publish_state();
+
     let socket = data.state.socket_name.to_string_lossy().to_string();
     info!(socket = %socket, "mojia-comp 已启动（nested 后端）");
     eprintln!();
     eprintln!("  mojia-comp 已启动，Wayland socket: {socket}");
+    if let Some(control) = data.state.control.as_ref() {
+        eprintln!("  Shell 控制面 socket: {}", control.path().display());
+    }
     eprintln!("  在新终端里运行客户端：");
     eprintln!("    WAYLAND_DISPLAY={socket} gnome-text-editor");
     eprintln!("    WAYLAND_DISPLAY={socket} gtk4-demo");
@@ -68,12 +86,34 @@ fn main() -> Result<(), Box<dyn Error>> {
     eprintln!("    {mod_key}+Escape     退出合成器");
     eprintln!();
 
+    if args.shell {
+        spawn_shell();
+    }
+
     for cmd in &args.commands {
         spawn(cmd);
     }
 
     event_loop.run(None, &mut data, |_| {})?;
     Ok(())
+}
+
+/// 拉起同目录下的 mojia-shell
+fn spawn_shell() {
+    let Ok(exe) = std::env::current_exe() else {
+        warn!("无法定位自身路径，跳过 --shell");
+        return;
+    };
+    let shell = exe.with_file_name("mojia-shell");
+    if !shell.exists() {
+        warn!(path = %shell.display(), "找不到 mojia-shell，请先 cargo build");
+        return;
+    }
+    info!(path = %shell.display(), "启动 mojia-shell");
+    match Command::new(&shell).spawn() {
+        Ok(_) => {}
+        Err(err) => warn!(%err, "启动 mojia-shell 失败"),
+    }
 }
 
 fn spawn(cmd: &str) {
@@ -91,6 +131,8 @@ pub struct Args {
     pub commands: Vec<String>,
     /// 快捷键修饰键（默认 Super；nested 模式跑在 GNOME 里时要改成 alt/ctrl）
     pub mod_key: crate::state::ModKey,
+    /// 启动后自动拉起 mojia-shell（同目录下的二进制）
+    pub shell: bool,
     /// DRM 预留：--nested 只是显式声明（M0 唯一后端）
     pub _nested: bool,
 }
@@ -105,6 +147,7 @@ impl Args {
             socket: "mojia-0".into(),
             commands: Vec::new(),
             mod_key,
+            shell: false,
             _nested: false,
         };
 
@@ -119,6 +162,7 @@ impl Args {
                            --socket <名字>      Wayland socket 名（默认 mojia-0）\n  \
                            --command <命令>     启动后自动运行该客户端，可重复\n  \
                            --mod-key <键>       快捷键修饰键: super(默认) | alt | ctrl\n  \
+                           --shell              同时拉起同目录的 mojia-shell（顶栏 + Dock）\n  \
                            --nested             使用嵌套后端（M1 唯一后端，显式声明用）\n  \
                            -h, --help           显示帮助"
                     );
@@ -135,6 +179,7 @@ impl Args {
                 "--command" | "-c" => {
                     parsed.commands.push(args.next().ok_or("--command 需要一个参数")?);
                 }
+                "--shell" => parsed.shell = true,
                 "--nested" => parsed._nested = true,
                 other => return Err(format!("未知参数: {other}").into()),
             }

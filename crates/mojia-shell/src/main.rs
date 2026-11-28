@@ -1,0 +1,99 @@
+//! mojia-shell —— Mojia 的 Shell UI（GTK4 + layer-shell）。
+//!
+//! M2 范围：顶栏（工作区 + 时钟 + 窗口列表）与底部 Dock（运行中的窗口）。
+//! 组件全景见 docs/08-shell-components.md。
+
+mod client;
+mod dock;
+mod panel;
+
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
+
+use gtk::prelude::*;
+use gtk4_layer_shell::is_supported;
+
+use client::Client;
+
+const STYLE: &str = include_str!("style.css");
+
+fn main() {
+    let filter = std::env::var("MOJIA_DEBUG").unwrap_or_else(|_| "mojia_shell=info,warn".into());
+    tracing_subscriber::fmt().with_env_filter(filter).init();
+
+    let socket = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "mojia-0".into());
+    let control = client::control_path(&socket);
+
+    let app = gtk::Application::builder()
+        .application_id("org.mojia.Shell")
+        .build();
+
+    app.connect_activate(move |app| {
+        // 只初始化一次（activate 可能被重复触发）
+        if app.active_window().is_some() {
+            return;
+        }
+
+        install_style(app);
+
+        // 注意：必须在 GTK 初始化之后才能问 layer-shell 支持情况
+        if !is_supported() {
+            eprintln!("mojia-shell: 当前合成器不支持 zwlr_layer_shell_v1，无法运行");
+            std::process::exit(1);
+        }
+
+        let (shell_client, snapshots) = match Client::connect(&control) {
+            Ok(pair) => pair,
+            Err(err) => {
+                eprintln!(
+                    "mojia-shell: 连不上合成器控制面 {}: {err}\n\
+                     （先用 mojia-comp 启动会话，再运行 mojia-shell）",
+                    control.display()
+                );
+                std::process::exit(1);
+            }
+        };
+
+        let panel = panel::Panel::new(app, shell_client.clone());
+        let dock = dock::Dock::new(app, shell_client.clone());
+        panel.present();
+        dock.present();
+
+        // 状态推送：主线程消费，避免跨线程碰 GTK
+        let panel_update = Rc::clone(&panel);
+        let dock_update = Rc::clone(&dock);
+        glib::spawn_future_local(async move {
+            while let Ok(snapshot) = snapshots.recv().await {
+                tracing::debug!(windows = snapshot.windows.len(), ws = snapshot.workspace, "收到快照");
+                panel_update.update(snapshot.clone());
+                dock_update.update(snapshot);
+            }
+            tracing::warn!("与合成器的连接结束");
+        });
+    });
+
+    app.run();
+}
+
+fn install_style(_app: &gtk::Application) {
+    let Some(display) = gtk::gdk::Display::default() else {
+        return;
+    };
+
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(STYLE);
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+}
+
+/// 供调试：打印控制面路径
+#[allow(dead_code)]
+fn control_path_for_debug() -> PathBuf {
+    client::control_path(&std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "mojia-0".into()))
+}
+
+thread_local! {
+    static _UNUSED: RefCell<()> = const { RefCell::new(()) };
+}

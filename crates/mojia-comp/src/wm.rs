@@ -9,13 +9,51 @@ use mojia_wm::{detach_rect, detect_zone, Managed, SnapZone, WindowId, WindowKind
 use smithay::{desktop::Window, utils::IsAlive};
 use tracing::debug;
 
-use crate::{convert, state::Mojia};
+use crate::{convert, ipc, state::Mojia};
+
+/// 从 xdg_toplevel 读标题与 app_id（客户端在 commit 时设置）
+pub fn window_title_and_app_id(window: &Window) -> (String, String) {
+    use smithay::wayland::{compositor, shell::xdg::XdgToplevelSurfaceData};
+    let Some(toplevel) = window.toplevel() else {
+        return (String::new(), String::new());
+    };
+    compositor::with_states(toplevel.wl_surface(), |states| {
+        let attributes = states
+            .data_map
+            .get::<XdgToplevelSurfaceData>()
+            .unwrap()
+            .lock()
+            .unwrap();
+        (
+            attributes.title.clone().unwrap_or_default(),
+            attributes.app_id.clone().unwrap_or_default(),
+        )
+    })
+}
+
+/// 吸附区域的可读名字（给 Shell 用）
+pub fn snap_zone_name(zone: SnapZone) -> &'static str {
+    match zone {
+        SnapZone::LeftHalf => "left-half",
+        SnapZone::RightHalf => "right-half",
+        SnapZone::TopHalf => "top-half",
+        SnapZone::BottomHalf => "bottom-half",
+        SnapZone::TopLeft => "top-left",
+        SnapZone::TopRight => "top-right",
+        SnapZone::BottomLeft => "bottom-left",
+        SnapZone::BottomRight => "bottom-right",
+        SnapZone::Maximized => "maximized",
+    }
+}
 
 /// 被管理的窗口 = smithay 的 Window + 我们的纯数据
 pub struct WindowEntry {
     pub id: WindowId,
     pub window: Window,
     pub managed: Managed,
+    /// 缓存的标题，用于判断是否需要向 Shell 推送
+    pub title: String,
+    pub app_id: String,
 }
 
 impl Mojia {
@@ -63,10 +101,13 @@ impl Mojia {
 
         debug!(id, workspace, %rect, "注册窗口");
 
+        let (title, app_id) = window_title_and_app_id(&window);
         self.windows.push(WindowEntry {
             id,
             window: window.clone(),
             managed: Managed::new(id, workspace, rect),
+            title,
+            app_id,
         });
         self.space.map_element(window.clone(), loc, true);
         self.focus_stack.focus(id);
@@ -110,6 +151,7 @@ impl Mojia {
         let changed = self.space.elements().count() != before || !dead.is_empty();
         if changed {
             self.mark_dirty();
+            self.publish_state();
         }
         changed
     }
@@ -123,8 +165,18 @@ impl Mojia {
         if size.w <= 0 || size.h <= 0 {
             return;
         }
+        let (title, app_id) = window_title_and_app_id(window);
+        let mut title_changed = false;
         if let Some(entry) = self.entry_mut(id) {
             entry.managed.set_client_size(size);
+            if entry.title != title || entry.app_id != app_id {
+                entry.title = title;
+                entry.app_id = app_id;
+                title_changed = true;
+            }
+        }
+        if title_changed {
+            self.publish_state();
         }
     }
 
@@ -160,12 +212,14 @@ impl Mojia {
     // ---------------------------------------------------------------- 吸附
 
     pub fn snap_window(&mut self, id: WindowId, zone: SnapZone) {
-        let output = self.output_rect();
+        // 用工作区（扣掉面板/Dock 的独占区）而不是整个输出
+        let output = self.work_area();
         if let Some(entry) = self.entry_mut(id) {
             entry.managed.apply_snap(zone, output);
         }
         self.apply_geometry(id);
         self.focus_window(self.window_of(id));
+        self.publish_state();
     }
 
     pub fn snap_focused(&mut self, zone: SnapZone) {
@@ -184,6 +238,7 @@ impl Mojia {
                 .map_element(window, convert::point_from_mj(restored.loc()), false);
         }
         self.mark_dirty();
+        self.publish_state();
     }
 
     pub fn unsnap_focused(&mut self) {
@@ -287,6 +342,7 @@ impl Mojia {
             self.space.map_element(window, loc, false);
         }
         self.mark_dirty();
+        self.publish_state();
     }
 
     fn focus_top_of_active_workspace(&mut self) {
@@ -401,5 +457,152 @@ impl Mojia {
             self.mark_dirty();
         }
         zone
+    }
+}
+
+impl Mojia {
+    // ---------------------------------------------------------------- 工作区几何
+
+    /// 工作区 = 输出减去所有 layer surface 的独占区（面板、Dock）。
+    pub fn work_area(&self) -> MjRect {
+        use smithay::desktop::layer_map_for_output;
+
+        let Some(output) = self.space.outputs().next().cloned() else {
+            return MjRect::new(0, 0, 1280, 800);
+        };
+        let Some(geometry) = self.space.output_geometry(&output) else {
+            return MjRect::new(0, 0, 1280, 800);
+        };
+
+        // 注意：non_exclusive_zone 是相对输出的坐标
+        let zone = {
+            let map = layer_map_for_output(&output);
+            map.non_exclusive_zone()
+        };
+
+        MjRect::new(
+            geometry.loc.x + zone.loc.x,
+            geometry.loc.y + zone.loc.y,
+            zone.size.w.max(1),
+            zone.size.h.max(1),
+        )
+    }
+
+    /// layer surface 的独占区变了（面板显示/隐藏、Dock 出现）→ 重排吸附/最大化窗口
+    ///
+    /// 注意：这里必须先调用 `LayerMap::arrange()`，它会根据客户端提交的
+    /// anchor/exclusive_zone 算出新的几何并**下发 configure**；
+    /// 只读 `non_exclusive_zone()` 的话客户端永远拿不到尺寸、也就永远不会出图。
+    pub fn refresh_work_area(&mut self) {
+        use smithay::desktop::layer_map_for_output;
+
+        let output = self.space.outputs().next().cloned();
+        if let Some(output) = output {
+            let changed = {
+                let mut map = layer_map_for_output(&output);
+                let changed = map.arrange();
+                for layer in map.layers() {
+                    let state = layer.cached_state();
+                    tracing::trace!(
+                        namespace = layer.namespace(),
+                        geometry = ?map.layer_geometry(layer),
+                        requested = ?state.size,
+                        anchors = ?state.anchor,
+                        exclusive = ?state.exclusive_zone,
+                        "layer 布局"
+                    );
+                }
+                changed
+            };
+            if changed {
+                self.mark_dirty();
+            }
+        }
+
+        let area = self.work_area();
+        let affected: Vec<WindowId> = self
+            .windows
+            .iter()
+            .filter(|entry| !entry.managed.is_floating())
+            .map(|entry| entry.id)
+            .collect();
+
+        for id in affected {
+            if let Some(entry) = self.entry_mut(id) {
+                entry.managed.rect = match entry.managed.kind {
+                    WindowKind::Snapped(zone) => zone.rect(area),
+                    WindowKind::Fullscreen => area,
+                    WindowKind::Floating => continue,
+                };
+            }
+            self.apply_geometry(id);
+        }
+    }
+
+    // ---------------------------------------------------------------- Shell 控制面
+
+    /// 生成给 Shell 的状态快照
+    pub fn snapshot(&self) -> ipc::Snapshot {
+        let workspace = self.workspaces.active();
+        let focused = self.focused_id();
+
+        let windows = self
+            .windows
+            .iter()
+            .map(|entry| ipc::WindowInfo {
+                id: entry.id,
+                app_id: entry.app_id.clone(),
+                title: entry.title.clone(),
+                workspace: entry.managed.workspace,
+                focused: Some(entry.id) == focused,
+                snapped: match entry.managed.kind {
+                    WindowKind::Floating => None,
+                    WindowKind::Snapped(zone) => Some(snap_zone_name(zone).to_string()),
+                    WindowKind::Fullscreen => Some("fullscreen".to_string()),
+                },
+            })
+            .collect();
+
+        ipc::Snapshot {
+            windows,
+            workspace,
+            workspace_count: self.workspaces.count(),
+            mod_key: self.mod_key.label().to_ascii_lowercase(),
+        }
+    }
+
+    pub fn publish_state(&mut self) {
+        let snapshot = self.snapshot();
+        if let Some(control) = &self.control {
+            control.publish(&snapshot);
+        }
+    }
+
+    /// 处理 Shell 发来的请求
+    pub fn handle_control_request(&mut self, request: ipc::Request) {
+        match request {
+            ipc::Request::Activate { id } => {
+                if let Some(window) = self.window_of(id) {
+                    // 窗口可能在别的工作区：先切过去
+                    if let Some(entry) = self.entry(id) {
+                        let workspace = entry.managed.workspace;
+                        if workspace != self.workspaces.active() {
+                            self.switch_workspace(workspace);
+                        }
+                    }
+                    self.focus_window(Some(window));
+                }
+            }
+            ipc::Request::Close { id } => {
+                if let Some(window) = self.window_of(id) {
+                    if let Some(toplevel) = window.toplevel() {
+                        toplevel.send_close();
+                    }
+                }
+            }
+            ipc::Request::SwitchWorkspace { index } => self.switch_workspace(index),
+            ipc::Request::CycleWindow { forward } => self.focus_mru(forward),
+            ipc::Request::Ping => {}
+        }
     }
 }

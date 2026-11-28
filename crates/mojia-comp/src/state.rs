@@ -21,12 +21,13 @@ use smithay::{
         selection::data_device::DataDeviceState,
         shell::xdg::XdgShellState,
         dmabuf::{DmabufFeedback, DmabufGlobal, DmabufState},
+        shell::wlr_layer::WlrLayerShellState,
         shm::ShmState,
         socket::ListeningSocketSource,
     },
 };
 
-use crate::{convert, draws::PointerElement, wm::WindowEntry, Args};
+use crate::{convert, draws::PointerElement, ipc, wm::WindowEntry, Args};
 
 use mojia_core::Rect as MjRect;
 use mojia_wm::{FocusStack, WindowId, Workspaces};
@@ -93,6 +94,9 @@ pub struct Mojia {
     pub popups: PopupManager,
     pub seat: Seat<Self>,
     pub dmabuf_state: DmabufState,
+    pub layer_shell_state: WlrLayerShellState,
+    /// Shell 控制面（unix socket）
+    pub control: Option<ipc::ControlServer>,
     pub dmabuf_global: Option<DmabufGlobal>,
     pub dmabuf_feedback: Option<DmabufFeedback>,
 
@@ -124,6 +128,18 @@ pub struct Mojia {
 /// 吸附预览的高亮区域（半透明白，画出"松手后窗口会占哪里"）
 pub const SNAP_PREVIEW_COLOR: [f32; 4] = [0.96, 0.97, 1.0, 0.20];
 
+/// 命中测试的结果
+#[derive(Debug, Clone)]
+pub enum Hit {
+    Window(Window),
+    Layer {
+        surface: WlSurface,
+        location: Point<f64, Logical>,
+        /// layer surface 是否可以拿键盘焦点（menu/Exclusive/OnDemand）
+        keyboard_interactive: bool,
+    },
+}
+
 pub struct SnapPreview {
     pub zone: mojia_wm::SnapZone,
     pub rect: MjRect,
@@ -143,6 +159,7 @@ impl Mojia {
         let data_device_state = DataDeviceState::new::<Self>(&dh);
         let popups = PopupManager::default();
         let dmabuf_state = DmabufState::new();
+        let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
 
         // seat：M0 假设键盘和指针永远存在
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "mojia");
@@ -168,6 +185,8 @@ impl Mojia {
             popups,
             seat,
             dmabuf_state,
+            layer_shell_state,
+            control: None,
             dmabuf_global: None,
             dmabuf_feedback: None,
             cursor_status: CursorImageStatus::default_named(),
@@ -248,13 +267,77 @@ impl Mojia {
         }
     }
 
-    /// 命中测试：返回光标下最上层窗口表面及其全局坐标。
+    /// 命中测试（含 layer surface 与窗口的正确层序）。
+    ///
+    /// 顺序：overlay → top（面板/Dock）→ 普通窗口 → bottom → background（桌面图标）。
     pub fn surface_under(&self, pos: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
-        self.space.element_under(pos).and_then(|(window, location)| {
-            window
-                .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
-                .map(|(surface, p)| (surface, (p + location).to_f64()))
-        })
+        match self.hit_test(pos) {
+            Some(Hit::Layer { surface, location, .. }) => Some((surface, location)),
+            Some(Hit::Window(window)) => {
+                let location = self.space.element_location(&window)?;
+                window
+                    .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
+                    .map(|(surface, p)| (surface, (p + location).to_f64()))
+            }
+            None => None,
+        }
+    }
+
+    /// 完整命中测试。除了"是谁"，还要告诉调用方它是不是可聚焦的 layer surface。
+    pub fn hit_test(&self, pos: Point<f64, Logical>) -> Option<Hit> {
+        use smithay::desktop::layer_map_for_output;
+        use smithay::wayland::shell::wlr_layer::Layer as WlrLayer;
+
+        let output = self.space.outputs().find(|output| {
+            self.space
+                .output_geometry(output)
+                .map(|geo| geo.to_f64().contains(pos))
+                .unwrap_or(false)
+        })?;
+        let output_geo = self.space.output_geometry(output)?;
+        let local = pos - output_geo.loc.to_f64();
+
+        let layer_hit = |wanted: &[WlrLayer]| -> Option<Hit> {
+            let map = layer_map_for_output(output);
+            for layer_kind in wanted {
+                let Some(layer) = map.layer_under(*layer_kind, local) else {
+                    continue;
+                };
+                let Some(layer_geo) = map.layer_geometry(layer) else {
+                    continue;
+                };
+                let keyboard = layer.can_receive_keyboard_focus();
+                if let Some((surface, loc)) =
+                    layer.surface_under(local - layer_geo.loc.to_f64(), WindowSurfaceType::ALL)
+                {
+                    return Some(Hit::Layer {
+                        location: (loc + layer_geo.loc).to_f64() + output_geo.loc.to_f64(),
+                        surface,
+                        keyboard_interactive: keyboard,
+                    });
+                }
+            }
+            None
+        };
+
+        if let Some(hit) = layer_hit(&[WlrLayer::Overlay, WlrLayer::Top]) {
+            return Some(hit);
+        }
+
+        if let Some((window, _render_location)) = self.space.element_under(pos) {
+            return Some(Hit::Window(window.clone()));
+        }
+
+        layer_hit(&[WlrLayer::Bottom, WlrLayer::Background])
+    }
+
+    /// 把键盘焦点交给一个 layer surface（点面板/菜单时用）
+    pub fn focus_layer_surface(&mut self, surface: WlSurface) {
+        let serial = SERIAL_COUNTER.next_serial();
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            keyboard.set_focus(self, Some(surface), serial);
+        }
+        self.mark_dirty();
     }
 
     /// 命中测试：返回光标下最上层窗口及其位置。

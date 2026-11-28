@@ -178,6 +178,7 @@ pub fn init(
                     return;
                 }
                 state.needs_redraw = false;
+                tracing::trace!("开始渲染一帧");
 
                 let size = backend.borrow().window_size();
                 let scale = Scale::from(output_for_events.current_scale().fractional_scale());
@@ -267,6 +268,18 @@ pub fn init(
                         Some(output_for_events.clone())
                     })
                 });
+
+                // layer surface（Shell 的面板/Dock）同样需要 frame callback，
+                // 否则 GTK 只在首次映射时画一帧，之后的内容更新永远不会提交。
+                let layers: Vec<_> = {
+                    let map = smithay::desktop::layer_map_for_output(&output_for_events);
+                    map.layers().cloned().collect()
+                };
+                for layer in layers {
+                    layer.send_frame(&output_for_events, elapsed, Some(Duration::ZERO), |_, _| {
+                        Some(output_for_events.clone())
+                    });
+                }
 
                 state.space.refresh();
                 state.popups.cleanup();

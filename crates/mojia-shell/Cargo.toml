@@ -1,0 +1,20 @@
+[package]
+name = "mojia-shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Mojia 的 Shell UI（GTK4 + layer-shell）：顶栏、Dock、OSD、通知"
+
+[[bin]]
+name = "mojia-shell"
+path = "src/main.rs"
+
+[dependencies]
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+gtk4-layer-shell = "0.9"
+serde_json = "1"
+async-channel = "2"
+glib = "0.21"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+serde = { version = "1", features = ["derive"] }

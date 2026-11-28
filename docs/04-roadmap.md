@@ -31,7 +31,7 @@ MRU 焦点栈与焦点回收全部完成，`mojia-core`/`mojia-wm` 拆分并配 
 未做：窗口尺寸/工作区切换动画（需要自定义场景渲染，与 M3 Overview 一起做）、
 键盘四分之一吸附（与 ctrl 作修饰键的 nested 场景冲突）、SSD、popup 键盘 grab。
 
-### M2 · Shell 化
+### M2 · Shell 化 ✅ 骨架完成
 - 接入 Smithay 自带的 `zwlr_layer_shell_v1`（`wayland::shell::wlr_layer`），并实现/接入 foreign-toplevel（优先用 `cosmic-protocols`，无则自研）。
 - `mojia-shell`：顶栏（时钟 / 工作区指示 / app 菜单）、壁纸（layer-shell background）。
 - `mojia_shell_v1` 协议 + token 鉴权；`org.mojia.Shell` D-Bus。
@@ -41,7 +41,13 @@ MRU 焦点栈与焦点回收全部完成，`mojia-core`/`mojia-wm` 拆分并配 
 **验收**：无终端的情况下完成"打开 Overview 以外的全部日常操作"（启动应用、切工作区、看时间）。
 **关键风险**：进程外 Shell 的输入焦点与 grab 冲突（面板弹出菜单时不应把焦点给窗口）→ 用 layer-shell 的 `keyboard_interactivity` + 显式 grab 所有权协议解决。
 
-### M3 · Overview（体验分水岭）
+**实际结果**（详见 [09-m2-notes.md](09-m2-notes.md)）：`zwlr_layer_shell_v1` + 工作区 + Shell 控制面
+（unix socket JSON）+ 顶栏（工作区指示/日期时钟/窗口列表）+ Dock（运行应用、点击激活、右键关闭）全部跑通，
+窗口吸附会避开面板与 Dock。
+未达成：面板 popover（layer surface 上的 xdg_popup 定位/键盘 grab）、面板 items（托盘/输入法/Vitals/农历）、
+Dock 的 pinned/拖拽/缩略图、桌面图标。注意范围已按 [08-shell-components.md](08-shell-components.md) 扩大。
+
+### M3 · Shell 完整化 + Overview（体验分水岭）
 - 合成器：工作区缩略图渲染、窗口缩放/位移、`overview_progress` 时间轴、拖拽落点。
 - Shell：搜索框（fuzzy + desktop entry + 已打开窗口）、应用网格、工作区指示、拖拽高亮。
 - 三指上滑 / `Super` 单击 / `Super+Tab` 手势。
