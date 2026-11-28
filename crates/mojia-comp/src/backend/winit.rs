@@ -1,0 +1,213 @@
+//! nested 后端：合成器跑在宿主 X11/Wayland 会话的一个窗口里，便于快速迭代。
+
+use std::{cell::RefCell, error::Error, rc::Rc, time::Duration};
+
+use smithay::{
+    backend::{
+        renderer::{
+            damage::OutputDamageTracker,
+            element::AsRenderElements,
+            gles::GlesRenderer,
+        },
+        winit::{self, WinitEvent, WinitGraphicsBackend},
+    },
+    output::{Mode, Output, PhysicalProperties, Scale as OutputScale, Subpixel},
+    reexports::calloop::EventLoop,
+    utils::{Rectangle, Scale, Transform},
+};
+use tracing::info;
+
+use crate::{
+    backend::BackendHandle,
+    draws::CustomRenderElements,
+    CalloopData,
+};
+
+/// 背景色（GNOME 暗色主题的近似值）
+const CLEAR_COLOR: [f32; 4] = [0.055, 0.059, 0.078, 1.0];
+
+pub struct WinitHandle(Rc<RefCell<WinitGraphicsBackend<GlesRenderer>>>);
+
+impl BackendHandle for WinitHandle {
+    fn request_repaint(&self) {
+        // 渲染期间会持有可变借用，此时忽略即可：那一帧本来就会画上最新状态
+        if let Ok(backend) = self.0.try_borrow() {
+            backend.window().request_redraw();
+        }
+    }
+}
+
+pub fn init(
+    event_loop: &mut EventLoop<CalloopData>,
+    data: &mut CalloopData,
+) -> Result<(), Box<dyn Error>> {
+    let (backend, winit_source) = winit::init::<GlesRenderer>()?;
+    let backend = Rc::new(RefCell::new(backend));
+
+    // ---- 输出 ----
+    let mode = Mode {
+        size: backend.borrow().window_size(),
+        refresh: 60_000,
+    };
+
+    let output = Output::new(
+        "mojia-0".to_string(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Mojia".into(),
+            model: "Nested".into(),
+        },
+    );
+    let _global = output.create_global::<crate::state::Mojia>(&data.display_handle);
+    // 注意：winit/GL 后端的帧缓冲原点在左下，必须用 Flipped180，否则整个桌面上下颠倒
+    output.change_current_state(
+        Some(mode),
+        Some(Transform::Flipped180),
+        Some(OutputScale::Fractional(1.0)),
+        Some((0, 0).into()),
+    );
+    output.set_preferred(mode);
+
+    let state = &mut data.state;
+    state.space.map_output(&output, (0, 0));
+
+    // ---- 光标 ----
+    let cursor = crate::cursor::load_cursor(1);
+    state.pointer_element.set_buffer(cursor.buffer, cursor.hotspot);
+
+    // ---- 让子进程默认连到我们 ----
+    std::env::set_var("WAYLAND_DISPLAY", &state.socket_name);
+
+    state.backend = Some(Rc::new(WinitHandle(backend.clone())));
+    state.mark_dirty(); // 触发第一帧
+
+    let mut damage_tracker = OutputDamageTracker::from_output(&output);
+    let output_for_events = output.clone();
+
+    event_loop.handle().insert_source(winit_source, move |event, _, data| {
+        let state = &mut data.state;
+        let display_handle = &mut data.display_handle;
+
+        match event {
+            WinitEvent::Resized { size, scale_factor } => {
+                info!(width = size.w, height = size.h, scale_factor, "窗口尺寸变化");
+                let mode = Mode {
+                    size,
+                    refresh: 60_000,
+                };
+                output_for_events.change_current_state(
+                    Some(mode),
+                    None,
+                    Some(OutputScale::Fractional(scale_factor)),
+                    None,
+                );
+                output_for_events.set_preferred(mode);
+                damage_tracker = OutputDamageTracker::from_output(&output_for_events);
+                // 光标位图按新缩放重新加载，避免被拉伸变糊
+                let cursor_scale = scale_factor.round().max(1.0) as i32;
+                let cursor = crate::cursor::load_cursor(cursor_scale);
+                state.pointer_element.set_buffer(cursor.buffer, cursor.hotspot);
+                state.mark_dirty();
+            }
+            WinitEvent::Input(event) => {
+                state.process_input_event(event);
+            }
+            WinitEvent::Redraw => {
+                if !state.needs_redraw {
+                    // 没有脏区域：不渲染、也不请求下一帧（空闲时 CPU ≈ 0）
+                    return;
+                }
+                state.needs_redraw = false;
+
+                let size = backend.borrow().window_size();
+                let scale = Scale::from(output_for_events.current_scale().fractional_scale());
+                let cursor_pos = state
+                    .seat
+                    .get_pointer()
+                    .map(|pointer| pointer.current_location())
+                    .unwrap_or_default();
+
+                // 光标元素
+                let cursor_location = (cursor_pos.to_physical(scale)
+                    - state.pointer_element.hotspot().to_f64())
+                .to_i32_round();
+
+                let rendered = {
+                    let mut backend_ref = backend.borrow_mut();
+                    let render_result = backend_ref.bind();
+                    match render_result {
+                        Ok((renderer, mut framebuffer)) => {
+                            let custom: Vec<CustomRenderElements<GlesRenderer>> = state
+                                .pointer_element
+                                .render_elements(renderer, cursor_location, scale, 1.0);
+
+                            smithay::desktop::space::render_output::<
+                                _,
+                                CustomRenderElements<GlesRenderer>,
+                                _,
+                                _,
+                            >(
+                                &output_for_events,
+                                renderer,
+                                &mut framebuffer,
+                                1.0,
+                                0,
+                                [&state.space],
+                                &custom,
+                                &mut damage_tracker,
+                                CLEAR_COLOR,
+                            )
+                            .is_ok()
+                        }
+                        Err(err) => {
+                            tracing::error!(%err, "绑定渲染器失败");
+                            false
+                        }
+                    }
+                };
+
+                if rendered {
+                    let submitted = {
+                        let mut backend_ref = backend.borrow_mut();
+                        backend_ref.submit(Some(&[Rectangle::from_size(size)]))
+                    };
+                    if let Err(err) = submitted {
+                        tracing::error!(%err, "提交帧失败");
+                        return;
+                    }
+                }
+
+                // 给客户端发送 frame callback：它们的动画才推得下去
+                let elapsed = state.start_time.elapsed();
+                state.space.elements().for_each(|window| {
+                    window.send_frame(&output_for_events, elapsed, Some(Duration::ZERO), |_, _| {
+                        Some(output_for_events.clone())
+                    })
+                });
+
+                state.space.refresh();
+                state.popups.cleanup();
+                let _ = display_handle.flush_clients();
+            }
+            WinitEvent::Focus(focused) => {
+                if !focused {
+                    // 宿主窗口失焦：释放键盘焦点，避免按键"卡"在客户端
+                    state.focus_window(None);
+                }
+            }
+            WinitEvent::CloseRequested => {
+                state.loop_signal.stop();
+            }
+        }
+    })?;
+
+    // 需要把 output 也留给调用方（后续放 Shell 面板、给客户端 output 信息）
+    warn_if_no_output(&output);
+
+    Ok(())
+}
+
+fn warn_if_no_output(_output: &Output) {
+    // 占位：多输出支持后在此处理
+}

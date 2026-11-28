@@ -1,0 +1,22 @@
+[package]
+name = "mojia-comp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Mojia 桌面环境的 Wayland 合成器"
+
+[[bin]]
+name = "mojia-comp"
+path = "src/main.rs"
+
+[dependencies]
+smithay = { version = "0.7", default-features = false, features = [
+    "backend_winit",
+    "desktop",
+    "renderer_gl",
+    "wayland_frontend",
+] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+bitflags = "2"
+xcursor = "0.3"

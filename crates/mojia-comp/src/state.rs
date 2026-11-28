@@ -1,0 +1,351 @@
+use std::{ffi::OsString, rc::Rc, sync::Arc, time::Instant};
+
+use smithay::{
+    desktop::{PopupManager, Space, Window, WindowSurfaceType},
+    input::{
+        pointer::CursorImageStatus,
+        Seat, SeatState,
+    },
+    reexports::{
+        calloop::{generic::Generic, EventLoop, Interest, LoopSignal, Mode, PostAction},
+        wayland_server::{
+            backend::{ClientData, ClientId, DisconnectReason},
+            protocol::wl_surface::WlSurface,
+            Display, DisplayHandle,
+        },
+    },
+    utils::{Logical, Point, SERIAL_COUNTER},
+    wayland::{
+        compositor::{CompositorClientState, CompositorState},
+        output::OutputManagerState,
+        selection::data_device::DataDeviceState,
+        shell::xdg::XdgShellState,
+        shm::ShmState,
+        socket::ListeningSocketSource,
+    },
+};
+
+use crate::{draws::PointerElement, Args};
+
+/// 合成器快捷键使用的修饰键。
+///
+/// 为什么可配置：nested 模式下跑在宿主桌面里时，宿主的 Super 键通常已被
+/// 宿主窗口管理器抓走（GNOME 的 overlay-key），此时必须换成 Alt 或 Ctrl，
+/// 否则嵌套会话里所有 Super 快捷键都收不到。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ModKey {
+    #[default]
+    Super,
+    Alt,
+    Ctrl,
+}
+
+impl ModKey {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "super" | "logo" | "meta" => Some(ModKey::Super),
+            "alt" => Some(ModKey::Alt),
+            "ctrl" | "control" => Some(ModKey::Ctrl),
+            _ => None,
+        }
+    }
+
+    pub fn is_active(self, mods: &smithay::input::keyboard::ModifiersState) -> bool {
+        match self {
+            ModKey::Super => mods.logo,
+            ModKey::Alt => mods.alt,
+            ModKey::Ctrl => mods.ctrl,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ModKey::Super => "Super",
+            ModKey::Alt => "Alt",
+            ModKey::Ctrl => "Ctrl",
+        }
+    }
+}
+
+/// 合成器的全部可变状态。
+///
+/// 约定：任何改变"用户能看到的东西"的操作都要调用 [`Mojia::mark_dirty`]，
+/// 由它去触发一次重绘（见 backend/mod.rs 的 `BackendHandle`）。
+pub struct Mojia {
+    pub start_time: Instant,
+    pub socket_name: OsString,
+    pub display_handle: DisplayHandle,
+
+    pub space: Space<Window>,
+    pub loop_signal: LoopSignal,
+
+    // ---- Smithay 状态 ----
+    pub compositor_state: CompositorState,
+    pub xdg_shell_state: XdgShellState,
+    pub shm_state: ShmState,
+    pub output_manager_state: OutputManagerState,
+    pub seat_state: SeatState<Self>,
+    pub data_device_state: DataDeviceState,
+    pub popups: PopupManager,
+    pub seat: Seat<Self>,
+
+    // ---- 渲染相关 ----
+    pub cursor_status: CursorImageStatus,
+    pub pointer_element: PointerElement,
+    /// 由具体后端（winit/udev）注入，用于按需触发重绘
+    pub backend: Option<Rc<dyn crate::backend::BackendHandle>>,
+    /// 有脏区域待重绘
+    pub needs_redraw: bool,
+    /// 窗口叠放序列号，用于调试
+    pub next_cascade: u32,
+    /// 快捷键修饰键
+    pub mod_key: ModKey,
+}
+
+impl Mojia {
+    pub fn new(event_loop: &mut EventLoop<crate::CalloopData>, display: Display<Self>, args: &Args) -> Self {
+        let start_time = Instant::now();
+        let dh = display.handle();
+
+        let compositor_state = CompositorState::new::<Self>(&dh);
+        let xdg_shell_state = XdgShellState::new::<Self>(&dh);
+        let shm_state = ShmState::new::<Self>(&dh, vec![]);
+        let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
+        let mut seat_state = SeatState::new();
+        let data_device_state = DataDeviceState::new::<Self>(&dh);
+        let popups = PopupManager::default();
+
+        // seat：M0 假设键盘和指针永远存在
+        let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "mojia");
+        seat.add_keyboard(Default::default(), 250, 35).unwrap();
+        seat.add_pointer();
+
+        let space = Space::default();
+        let socket_name = Self::init_wayland_listener(display, event_loop, &args.socket);
+        let loop_signal = event_loop.get_signal();
+
+        Self {
+            start_time,
+            display_handle: dh,
+            space,
+            loop_signal,
+            socket_name,
+            compositor_state,
+            xdg_shell_state,
+            shm_state,
+            output_manager_state,
+            seat_state,
+            data_device_state,
+            popups,
+            seat,
+            cursor_status: CursorImageStatus::default_named(),
+            pointer_element: PointerElement::default(),
+            backend: None,
+            needs_redraw: false,
+            next_cascade: 0,
+            mod_key: args.mod_key,
+        }
+    }
+
+    fn init_wayland_listener(
+        display: Display<Self>,
+        event_loop: &mut EventLoop<crate::CalloopData>,
+        socket: &str,
+    ) -> OsString {
+        let listening_socket = ListeningSocketSource::with_name(socket)
+            .or_else(|_| ListeningSocketSource::new_auto())
+            .expect("无法创建 Wayland socket");
+
+        let socket_name = listening_socket.socket_name().to_os_string();
+        let loop_handle = event_loop.handle();
+
+        loop_handle
+            .insert_source(listening_socket, move |client_stream, _, data| {
+                match data
+                    .display_handle
+                    .insert_client(client_stream, Arc::new(ClientState::default()))
+                {
+                    Ok(client) => tracing::info!(client = ?client.id(), "客户端已连接"),
+                    Err(err) => tracing::warn!(%err, "插入 Wayland 客户端失败"),
+                }
+            })
+            .expect("注册 socket 事件源失败");
+
+        loop_handle
+            .insert_source(
+                Generic::new(display, Interest::READ, Mode::Level),
+                |_, display, data| {
+                    tracing::trace!("display fd 可读，开始 dispatch");
+                    // SAFETY: display 的所有权在事件循环里，不会被 drop
+                    unsafe {
+                        let display = display.get_mut();
+                        match display.dispatch_clients(&mut data.state) {
+                            Ok(n) => {
+                                tracing::trace!(requests = n, "dispatch 完成")
+                            }
+                            Err(err) => tracing::error!(%err, "dispatch 客户端失败"),
+                        }
+                        // 关键：dispatch 只读请求，回复必须 flush 出去，
+                        // 否则客户端会一直等（并且再也不会发新请求，事件循环也随之睡死）
+                        if let Err(err) = display.flush_clients() {
+                            tracing::error!(%err, "flush 客户端失败");
+                        }
+                    }
+
+                    // 客户端销毁 surface（关窗）不会触发 commit，必须在这里清理并重绘，
+                    // 否则窗口会"留在屏幕上"。M1 会换成显式的 map/unmap 事件处理。
+                    let before = data.state.space.elements().count();
+                    data.state.space.refresh();
+                    data.state.popups.cleanup();
+                    let after = data.state.space.elements().count();
+                    if after != before {
+                        tracing::debug!(before, after, "窗口数变化");
+                        // 焦点窗口可能已经消失，交给输入路径在下次点击时重建
+                        data.state.mark_dirty();
+                    }
+                    Ok(PostAction::Continue)
+                },
+            )
+            .expect("注册 display 事件源失败");
+
+        socket_name
+    }
+
+    /// 标记需要重绘，并请求后端在下一帧重绘。
+    pub fn mark_dirty(&mut self) {
+        self.needs_redraw = true;
+        if let Some(backend) = &self.backend {
+            backend.request_repaint();
+        }
+    }
+
+    /// 命中测试：返回光标下最上层窗口表面及其全局坐标。
+    pub fn surface_under(&self, pos: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
+        self.space.element_under(pos).and_then(|(window, location)| {
+            window
+                .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
+                .map(|(surface, p)| (surface, (p + location).to_f64()))
+        })
+    }
+
+    /// 命中测试：返回光标下最上层窗口及其位置。
+    pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<(Window, Point<i32, Logical>)> {
+        self.space
+            .element_under(pos)
+            .map(|(window, location)| (window.clone(), location))
+    }
+
+    pub fn window_for_surface(&self, surface: &WlSurface) -> Option<Window> {
+        self.space
+            .elements()
+            .find(|window| window.toplevel().is_some_and(|t| t.wl_surface() == surface))
+            .cloned()
+    }
+
+    /// 聚焦某个窗口（None = 取消所有焦点）。
+    ///
+    /// 同时维护 `activated` 状态：客户端靠它决定标题栏是否高亮。
+    pub fn focus_window(&mut self, window: Option<Window>) {
+        let serial = SERIAL_COUNTER.next_serial();
+        let keyboard = self.seat.get_keyboard().unwrap();
+
+        if let Some(window) = window.as_ref() {
+            self.space.raise_element(window, true);
+        }
+
+        let focused_surface = window
+            .as_ref()
+            .and_then(|w| w.toplevel().map(|t| t.wl_surface().clone()));
+
+        keyboard.set_focus(self, focused_surface.clone(), serial);
+
+        for w in self.space.elements() {
+            let active = Some(w) == window.as_ref();
+            w.set_activated(active);
+            if let Some(toplevel) = w.toplevel() {
+                toplevel.send_pending_configure();
+            }
+        }
+
+        self.mark_dirty();
+    }
+
+    pub fn focused_window(&self) -> Option<Window> {
+        let surface = self.seat.get_keyboard().and_then(|k| k.current_focus())?;
+        self.window_for_surface(&surface)
+    }
+
+    pub fn focus_next_window(&mut self) {
+        let windows: Vec<Window> = self.space.elements().cloned().collect();
+        if windows.is_empty() {
+            return;
+        }
+        let current = self.focused_window();
+        let idx = current
+            .as_ref()
+            .and_then(|c| windows.iter().position(|w| w == c))
+            .map(|i| (i + 1) % windows.len())
+            .unwrap_or(0);
+        self.focus_window(Some(windows[idx].clone()));
+    }
+
+    pub fn close_focused(&mut self) {
+        if let Some(window) = self.focused_window() {
+            if let Some(toplevel) = window.toplevel() {
+                toplevel.send_close();
+            }
+        }
+    }
+
+    /// 级联排布下一个新窗口的位置（GNOME 式的"从中间往右下堆"）。
+    pub fn next_cascade_location(&mut self) -> Point<i32, Logical> {
+        // 只用于估算居中位置，真实尺寸由客户端自己决定
+        let assumed = (900, 640);
+        let step = 40;
+        let idx = self.next_cascade % 6;
+        self.next_cascade = self.next_cascade.wrapping_add(1);
+
+        let output_size = self
+            .space
+            .outputs()
+            .next()
+            .and_then(|o| self.space.output_geometry(o))
+            .map(|geo| geo.size)
+            .unwrap_or_else(|| (1280, 800).into());
+
+        let base_x = (output_size.w - assumed.0) / 2;
+        let base_y = (output_size.h - assumed.1) / 2;
+        Point::from((
+            (base_x + step * idx as i32).max(0),
+            (base_y + step * idx as i32).max(0),
+        ))
+    }
+
+    /// 把指针焦点设置到当前光标下的表面（并返回它）。
+    pub fn update_pointer_focus(&mut self) -> Option<(WlSurface, Point<f64, Logical>)> {
+        let pointer = self.seat.get_pointer()?;
+        let pos = pointer.current_location();
+        let under = self.surface_under(pos);
+        pointer.motion(
+            self,
+            under.clone(),
+            &smithay::input::pointer::MotionEvent {
+                location: pos,
+                serial: SERIAL_COUNTER.next_serial(),
+                time: 0,
+            },
+        );
+        pointer.frame(self);
+        under
+    }
+}
+
+#[derive(Default)]
+pub struct ClientState {
+    pub compositor_state: CompositorClientState,
+}
+
+impl ClientData for ClientState {
+    fn initialized(&self, _client_id: ClientId) {}
+    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+}

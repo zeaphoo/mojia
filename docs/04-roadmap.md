@@ -1,0 +1,105 @@
+# 04 · 路线图、验收与风险
+
+## 里程碑（每个都是可运行、可验证的垂直切片）
+
+### M0 · 骨架（nested 合成器）✅ 已完成
+- `mojia-comp --nested`：在现有 X11/Wayland 会话里开一个窗口，作为 Wayland 合成器。
+- 协议：`wl_compositor` / `wl_shm` / `wl_seat` / `xdg-shell` / `linux-dmabuf` / `wl_output`。
+- 输入：键盘、指针；光标渲染；焦点跟随。
+- 窗口：层叠绘制（z-order）、基础拖动。
+
+**验收**：在其中运行 `gtk4-demo` 与一个 Qt 应用，能聚焦、能输入、能拖动，无崩溃。
+
+**实际结果**（详见 [06-m0-notes.md](06-m0-notes.md)）：GTK4 应用（文本编辑器/时钟/计算器/字体查看器）
+均可运行并聚焦、拖动（CSD 标题栏与 `修饰键+拖动`）、缩放（CSD 边缘与 `修饰键+右键`）、
+popup 菜单正确渲染、2x HiDPI、空闲 CPU = 0 tick。
+未达成：`gtk4-demo` 未安装；GL 客户端（alacritty）因缺 dmabuf 无法建窗 → 并入 M1 首项。
+
+### M1 · 可当日常 WM 用
+- CSD 边缘 resize、`xdg-decoration`、SSD fallback（X11 窗口先不做，M4）。
+- 吸附（半屏/四分之一/最大化）、全屏、动态工作区、Alt+Tab/focus_rank。
+- 多显示器 + per-output scale、damage tracking、帧调度器、动画框架。
+- `mojia-wm` 单元测试 + 属性测试落地。
+
+**验收**：连续 8 小时在里面写代码（编辑器 + 浏览器 + 终端），CPU 空闲 ≈0%，无窗口错位。
+**这一阶段之后项目"能用"，是第一个心理关口。**
+
+### M2 · Shell 化
+- 接入 Smithay 自带的 `zwlr_layer_shell_v1`（`wayland::shell::wlr_layer`），并实现/接入 foreign-toplevel（优先用 `cosmic-protocols`，无则自研）。
+- `mojia-shell`：顶栏（时钟 / 工作区指示 / app 菜单）、壁纸（layer-shell background）。
+- `mojia_shell_v1` 协议 + token 鉴权；`org.mojia.Shell` D-Bus。
+- 启动应用：解析 `.desktop`、app 索引、`xdg-activation`。
+- `mojiactl` 可用。
+
+**验收**：无终端的情况下完成"打开 Overview 以外的全部日常操作"（启动应用、切工作区、看时间）。
+**关键风险**：进程外 Shell 的输入焦点与 grab 冲突（面板弹出菜单时不应把焦点给窗口）→ 用 layer-shell 的 `keyboard_interactivity` + 显式 grab 所有权协议解决。
+
+### M3 · Overview（体验分水岭）
+- 合成器：工作区缩略图渲染、窗口缩放/位移、`overview_progress` 时间轴、拖拽落点。
+- Shell：搜索框（fuzzy + desktop entry + 已打开窗口）、应用网格、工作区指示、拖拽高亮。
+- 三指上滑 / `Super` 单击 / `Super+Tab` 手势。
+
+**验收**：60Hz 下 Overview 动画 p99 < 8ms；120Hz 下不丢帧；搜索 1000 个 .desktop 首字延迟 < 50ms。
+
+### M4 · 真实会话
+- DRM/KMS + libinput + libseat 后端，logind 集成，多 GPU。
+- `mojia-session`（systemd user target）、`mojia-greeter`（greetd + gtk4-layer-shell）、锁屏（`ext-session-lock-v1` + `gtk4-session-lock`）。
+- `mojia-settingsd`：主题/字体/缩放/夜间模式/快捷键注册。
+- `mojia-portal`：Appearance / Screenshot / ScreenCast / Lockdown。**没有它 Flatpak 应用基本不可用。**
+- XWayland 按需启动 + XWM SSD 装饰。
+- 通知（`org.freedesktop.Notifications` + 通知中心）、OSD（音量/亮度）。
+- 输入法：`text-input-v3` + `input-method-v2`，与 fcitx5 实测。
+
+**验收**：从 greeter 登录 → 中文输入 → 跑 Flatpak 应用 → 截图 → 锁屏 → 注销，全程无鼠标键盘失效。
+
+### M5 · 第二布局引擎（Tiling 可选）
+- `Scroller` 与 `Master` 两个 tiling 引擎，per-output 切换，配置持久化。
+- tiling 下的 scratchpad、窗口交换、列宽调整快捷键。
+- 布局迁移（stacking ⇄ tiling 不丢窗口）。
+
+**验收**：同一会话中 `Super+Shift+L` 在两屏分别切换布局，窗口全部存活且合法。
+
+### M6 · 发行版化
+- mkosi 镜像（基座在 Fedora / Arch / bootc 中定夺，见 01 §5）。
+- 安装器（Calamares 或自研 adw 安装器）、首次启动向导、默认应用集、字体与图标包。
+- 更新与回滚（rpm-ostree 或 pacman 双分区）。
+- 崩溃上报/日志收集、`mojia-doctor` 诊断命令。
+
+**验收**：U 盘启动 → 安装到磁盘 → 重启进入图形登录 → 配置网络/中文 → 关闭电源。
+
+### M7 · 打磨
+- 动画曲线统一、手势惯性、模糊/圆角质量、HDR 评估。
+- 扩展机制调研（WASM vs 外部进程订阅事件总线，DR-10）。
+- 无障碍（AT-SPI，GTK4 自带大部分）与国际化。
+
+## 风险登记
+
+| # | 风险 | 影响 | 缓解 |
+|---|---|---|---|
+| R1 | Smithay 0.x API 破坏性变更 | 高（返工） | 全部封装在 `backend/` facade；pin + vendor；升级按季度评审 |
+| R2 | 进程外 Shell 的动画/输入同步 | 高（体验崩塌） | 合成器下权威 `overview_progress`；输入 grab 所有权集中到合成器 |
+| R3 | foreign-toplevel / screencopy / output-management 等协议上游缺失 | 中（工期） | 优先依赖 `cosmic-protocols`；layer-shell 已由 Smithay 提供；缺失项按需最小实现 |
+| R4 | CSD 边缘 resize 与阴影命中 | 中 | 直接抄 Mutter 的命中规则并写测试；早期就用 GTK/Qt 应用做矩阵测试 |
+| R5 | 输入法（fcitx5 实测失败） | 高（中文用户） | M4 前置到 M2 做一次 30 分钟的连通性验证，尽早暴露 |
+| R6 | 分数缩放 / 多 DPI | 中 | M1 就确定 scale 模型，避免后期改纹理管理 |
+| R7 | XWayland + flatpak portal 组合 | 中 | M4 集中处理；用 portal 官方 `portal-test` 探针 |
+| R8 | 依赖无法联网获取（当前环境） | 中（阻塞） | `cargo vendor` + 离线镜像；CI 用固定 lockfile |
+| R9 | 范围蔓延（想做 IDE/文件管理器/浏览器） | 高（项目死亡） | 严格守住"非目标"清单（01 §4） |
+
+## 度量指标（每个里程碑都测，写进 CI）
+
+| 指标 | 目标 |
+|---|---|
+| 空桌面 CPU / 内存 | ≈ 0% / comp+shell < 200MB |
+| 输入到上屏延迟 | ≤ 1 帧（用 `wp_presentation` 反馈测量） |
+| 动画帧时间 p99 | 60Hz: <8ms；120Hz: <6ms |
+| 冷启动到可交互（DRM） | < 2s |
+| `mojia-core` 测试覆盖率 | > 80%（纯逻辑，无借口） |
+| 崩溃率 | M4 起：每会话 < 1 次可自愈崩溃（session 自动重启 Shell） |
+
+## 建议的下一步动作
+
+1. 冻结 Smithay 与 gtk4-rs 版本，`cargo vendor` 到仓库（离线环境必需）。
+2. 写 M0：`mojia-comp --nested`，跑通 `gtk4-demo`（先不抽象架构，直接照 `anvil` 骨架）。
+3. 同时开一条"视觉原型"支线：纯 GTK4 做顶栏 + Overview 外观（跑在现有 GNOME/任意合成器上），用于锁定设计语言。
+4. M0 完成后立刻补 `mojia-core`/`mojia-wm` 的抽象与测试，再进入 M1。

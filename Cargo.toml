@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["crates/mojia-comp"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+rust-version = "1.79"
+
+# 合成器是交互式程序：依赖用 opt-level=3，自身用 1（编译快、运行也够快）
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
