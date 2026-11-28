@@ -226,6 +226,12 @@ reduce_english:
   index: 2
   words: []
 
+# 标点与符号：默认与 rime-ice 的 default.yaml / symbols_v.yaml 一致。
+# 这里的映射是叠加在数据文件之上的覆盖（单键 → 直接上屏的文本）。
+punctuator:
+  half_shape: {}
+  full_shape: {}
+
 # 候选转换（rime 的 simplifier 组件，yunshu 按实例各配一份）
 # `s2t` 需要系统 libopencc（Debian/Ubuntu: libopencc1.1 + libopencc-data）。
 simplifier:
@@ -260,6 +266,7 @@ emoji:
 | `$XDG_DATA_HOME/yunshu` | 默认数据目录（通常 `~/.local/share/yunshu`） |
 | `<name>.prism.bin` / `<name>.table.bin` | 每部词典一对：`rime_ice`、`melt_eng`、`custom_phrase`（旧部署的 `pinyin.*` 仍会被识别） |
 | `dicts/*.dict.yaml` | 源词典（从 rime-ice 复制进来，不从其配置目录读取） |
+| `symbols_v.yaml` / `punctuation.yaml` | 符号与标点表（rime 同名数据文件，放在数据目录根部） |
 | `build/` / `userdb/` / `opencc/` | 预留：编译产物、用户词典、转换表 |
 
 导入 rime-ice 的数据（只复制词典、custom_phrase、opencc，不复制它的配置）：
@@ -270,7 +277,8 @@ yunshu-cli deploy
 ```
 
 `data import` 会把 `cn_dicts/`、`en_dicts/`、`*.dict.yaml`、`custom_phrase.txt`、
-`opencc/*.txt|json` 复制到 `~/.local/share/yunshu`，之后引擎只读这个目录。
+`opencc/*.txt|json` 复制到 `~/.local/share/yunshu`，`symbols_v.yaml` /
+`punctuation.yaml` 复制到数据目录根部，之后引擎只读这个目录。
 重复执行默认跳过已存在文件，`--force` 覆盖。
 
 引擎**不在启动路径上编译词典**：`deploy` 离线完成，避免首键卡顿。
@@ -302,6 +310,35 @@ rime 把每个 translator 实例绑到**一部词典**上，因为它们的码�
   之前、补全候选排在常见汉字之后；`custom_phrase` 仍是 99。
 - 补全（`melt` → `melts`/`melted`）由词典自己的 prism 展开最后一个音节，
   候选带 `remaining_code_length`，比整词多扣一档分数。
+
+### 标点与符号
+
+单键标点和 `v` 模式符号都来自数据，不写死在代码里：
+
+- `punctuation.yaml` 的 `half_shape` / `full_shape`，支持 rime 的三种取值：
+  `'，'` / `{ commit: '，' }`（直接上屏）、`[ '《', '〈' ]`（候选，取第一个）、
+  `{ pair: [ '‘', '’' ] }`（成对，引号自动交替）。
+- `symbols_v.yaml` 的 `symbols:`：`vfh` → © ® ℗ …、`vbd` → 、。 「」、
+  `v1` → 一 壹 ¹ …。识别模式是 rime-ice 的 `^v([0-9]|10|[A-Za-z]+)$`。
+- 没有数据文件时用 rime-ice `default.yaml` 里的映射兜底，所以刚 clone 下来也能用。
+- 识别器会在输入**加上当前键**之后才判断模式：`v1` 里的 `1` 不是 speller 字母表
+  里的字符，由识别器自己接住（与 librime 的 `Recognizer` 一致），这也顺带让
+  URL、邮箱、纯数字输入不被 speller 丢弃。
+
+### 预编辑
+
+输入时的预编辑是**按音节分开**的，和 rime 一致：
+
+```
+输入 nihao   → 预编辑 ni hao      候选 你好 / 👋 / 拟好 …
+输入 nih        → 预编辑 ni h      （未完成的音节保持原样）
+输入 xi'an     → 预编辑 xi'an      （用户自己打了分隔符）
+输入 hello      → 预编辑 hello     （不是拼音，交给英文词典）
+```
+
+英文词（`melt_eng`）和 v 模式符号的候选自带 preedit，直接用它；其余情况由引擎
+用词典的 prism 切出音节，再用 `speller.delimiter` 的第一个字符连接，未解析的
+尾巴按原样附在后面。光标位置会跟着插入的分隔符一起后移。
 
 ### 候选转换（emoji / 简繁）
 
@@ -372,7 +409,6 @@ mmap 后引擎常驻内存约 16 MB。
   其他输入上下文的 engine 对象在上下文销毁时通过
   `org.freedesktop.IBus.Service.Destroy` 回收。
 - 用户词典、云同步尚未接入；emoji / 简繁转换需要在配置里打开对应开关。
-- 标点仍是内置表：`symbols_v.yaml` 的候选式标点（`, → ，/,`）尚未接入。
 - `yunshu-core` 仍有大量移植期的 dead code 警告。
 
 ## 协议/许可

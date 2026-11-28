@@ -84,6 +84,25 @@ fn caret_chars(text: &str, byte_pos: usize) -> u32 {
     text[..end].chars().count() as u32
 }
 
+/// Text a punctuation key commits, from the loaded punctuation table.
+///
+/// Quotes alternate between open and close and are handled separately (they
+/// own a [`QuoteState`]); an alternating definition commits its first variant,
+/// as rime does for a key without a candidate window.
+fn punctuation_commit(
+    table: &yunshu_core::gear::PunctTable,
+    ch: char,
+    full_shape: bool,
+) -> Option<String> {
+    use yunshu_core::gear::Punctuation;
+    match table.shape(full_shape).get(&ch.to_string()) {
+        Some(Punctuation::Commit(text)) => Some(text.clone()),
+        Some(Punctuation::Alternate(items)) => items.first().cloned(),
+        Some(Punctuation::Pair(open, _)) => Some(open.clone()),
+        None => None,
+    }
+}
+
 fn bool_str(value: bool) -> &'static str {
     if value {
         "true"
@@ -571,9 +590,15 @@ impl YunshuEngine {
             return None;
         }
         let ch = char::from_u32(keyval)?;
-        let (full_width, full_punct) = {
+        let key = ch.to_string();
+        let (full_width, full_punct, half_override, full_override) = {
             let config = self.config.lock().unwrap_or_else(|e| e.into_inner());
-            (config.full_width(), config.full_punct())
+            (
+                config.full_width(),
+                config.full_punct(),
+                config.punctuator.half_shape.get(&key).cloned(),
+                config.punctuator.full_shape.get(&key).cloned(),
+            )
         };
         let ascii_mode = self.engine().context().get_option("ascii_mode");
 
@@ -589,7 +614,18 @@ impl YunshuEngine {
         }
         let mapped = {
             let mut quotes = self.quotes.lock().unwrap_or_else(|e| e.into_inner());
-            punctuation(ch, full_width, &mut quotes)?
+            // Quotes alternate (open/close) and keep their own state; every
+            // other key comes from the punctuation table, which is data driven
+            // (`punctuation.yaml`, rime-ice's `default.yaml` mappings).
+            if let Some(extra) = if full_width { full_override } else { half_override } {
+                // User override from `punctuator.half_shape` / `full_shape`.
+                extra
+            } else if ch == '\'' || ch == '"' {
+                punctuation(ch, full_width, &mut quotes)?.to_string()
+            } else {
+                let table = yunshu_core::resource::shared_punct_table();
+                punctuation_commit(&table, ch, full_width)?
+            }
         };
 
         let mut text = String::new();
@@ -1109,13 +1145,30 @@ mod tests {
     }
 
     #[test]
+    fn punctuation_comes_from_the_table() {
+        let table = yunshu_core::resource::shared_punct_table();
+        // rime-ice's half shape commits everything directly.
+        assert_eq!(punctuation_commit(&table, ',', false).as_deref(), Some("，"));
+        assert_eq!(punctuation_commit(&table, '[', false).as_deref(), Some("【"));
+        assert_eq!(punctuation_commit(&table, '{', false).as_deref(), Some("「"));
+        assert_eq!(punctuation_commit(&table, '^', false).as_deref(), Some("……"));
+        assert_eq!(punctuation_commit(&table, '\\', false).as_deref(), Some("、"));
+        assert_eq!(punctuation_commit(&table, '`', false).as_deref(), Some("·"));
+        // Full shape keeps rime's lists; the first variant is committed.
+        assert_eq!(punctuation_commit(&table, '<', true).as_deref(), Some("《"));
+        assert_eq!(punctuation_commit(&table, '@', true).as_deref(), Some("＠"));
+        // A key the table does not know goes to the application.
+        assert_eq!(punctuation_commit(&table, 'z', false), None);
+    }
+
+    #[test]
     fn render_projects_preedit_and_candidates() {
         let engine = test_engine(None);
         type_str(&engine, "nihao");
         let rendered = render_now(&engine);
-        assert_eq!(rendered.preedit, "nihao");
+        assert_eq!(rendered.preedit, "ni hao", "syllables are separated");
         assert!(rendered.preedit_visible);
-        assert_eq!(rendered.caret, 5);
+        assert_eq!(rendered.caret, 6);
         assert!(rendered.lookup_visible);
         assert_eq!(rendered.items.first().map(String::as_str), Some("你好"));
         assert_eq!(rendered.cursor, 0);

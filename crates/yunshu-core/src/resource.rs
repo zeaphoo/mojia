@@ -270,3 +270,22 @@ pub fn shared_opencc_preset(preset: &str) -> Option<std::sync::Arc<crate::gear::
 pub fn shared_opencc() -> Option<std::sync::Arc<crate::gear::Opencc>> {
     shared_opencc_preset("s2t")
 }
+
+/// Punctuation and symbol tables, loaded once per process.
+///
+/// Reads `punctuation.yaml` and `symbols_v.yaml` from the data directory on
+/// top of the mappings rime-ice ships in `default.yaml`; an absent file simply
+/// leaves the built-in table in place.
+pub fn shared_punct_table() -> std::sync::Arc<crate::gear::PunctTable> {
+    use std::sync::OnceLock;
+    static TABLE: OnceLock<std::sync::Arc<crate::gear::PunctTable>> = OnceLock::new();
+    TABLE
+        .get_or_init(|| {
+            let dir = data_opencc_dir()
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_default();
+            std::sync::Arc::new(crate::gear::PunctTable::load(&dir))
+        })
+        .clone()
+}

@@ -133,15 +133,16 @@ fn backspace_to_empty_clears_composition() {
     for ch in "nihao".chars() {
         engine.process_key(ch as u32, 0, true);
     }
-    let mut remaining = "nihao";
-    for _ in 0.."nihao".len() {
+    // The preedit separates recognised syllables (`ni hao`) and keeps an
+    // unfinished one as typed (`ni h`).
+    assert_eq!(engine.context().get_preedit().text, "ni hao");
+    for expected in ["ni ha", "ni h", "ni", "n", ""] {
         let ok = catch_unwind(std::panic::AssertUnwindSafe(|| {
             engine.process_key(0xFF08, 0, true);
             engine.context().get_preedit()
         }));
         let preedit = ok.expect("Backspace must not panic");
-        remaining = &remaining[..remaining.len() - 1];
-        assert_eq!(preedit.text, remaining, "preedit after Backspace");
+        assert_eq!(preedit.text, expected, "preedit after Backspace");
     }
     let preedit = engine.context().get_preedit();
     assert!(preedit.text.is_empty(), "preedit should be empty: {preedit:?}");

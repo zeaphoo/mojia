@@ -82,7 +82,22 @@ fn walk(
             continue;
         }
 
-        if !file_type.is_file() || !is_dict_data_file(&relative) {
+        if !file_type.is_file() {
+            continue;
+        }
+
+        // Punctuation and symbol tables are read from the data directory
+        // itself (`symbols_v.yaml`, `punctuation.yaml`), not from `dicts/`.
+        if is_punct_data_file(&relative) {
+            let Some(parent) = dicts_dir.parent() else {
+                continue;
+            };
+            let destination = parent.join(relative.file_name().unwrap_or_default());
+            copy_file(&path, &destination, force, report)?;
+            continue;
+        }
+
+        if !is_dict_data_file(&relative) {
             continue;
         }
 
@@ -129,6 +144,15 @@ fn copy_file(source: &Path, destination: &Path, force: bool, report: &mut Import
         )
     })?;
     Ok(())
+}
+
+/// rime's punctuation/symbol data, which the punctuator reads directly.
+fn is_punct_data_file(relative: &Path) -> bool {
+    let name = relative
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    name.ends_with(".yaml") && (name.starts_with("symbols") || name.starts_with("punctuation"))
 }
 
 fn is_dict_data_file(relative: &Path) -> bool {
@@ -204,6 +228,8 @@ mod tests {
         write(&source.join("rime_ice.custom.yaml"), "patch: {}\n");
         write(&source.join("lua/filter.lua"), "return {}\n");
         write(&source.join("build/old.table.bin"), "x");
+        write(&source.join("symbols_v.yaml"), "symbols: {}\n");
+        write(&source.join("punctuation.yaml"), "half_shape: {}\n");
 
         let report = import_data(&source, &dest, false).unwrap();
         assert_eq!(report.dicts, 3);
@@ -213,6 +239,10 @@ mod tests {
         assert!(dest.join("dicts/cn_dicts/8105.dict.yaml").exists());
         assert!(dest.join("dicts/custom_phrase.txt").exists());
         assert!(dest.join("opencc/emoji.json").exists());
+        // Punctuation data lives at the top of the data directory, where the
+        // punctuator loads it from.
+        assert!(dest.join("symbols_v.yaml").exists());
+        assert!(dest.join("punctuation.yaml").exists());
         assert!(!dest.join("dicts/default.yaml").exists());
         assert!(!dest.join("dicts/rime_ice.schema.yaml").exists());
         assert!(!dest.join("dicts/rime_ice.custom.yaml").exists());

@@ -173,14 +173,14 @@ async fn async_main() -> Result<()> {
                 bail!("engine did not consume '{ch}'");
             }
         }
-        if monitor.wait_for("UpdatePreeditText", "'nihao'", Duration::from_secs(3)) {
+        if monitor.wait_for("UpdatePreeditText", "'ni hao'", Duration::from_secs(3)) {
             preedit_seen = true;
             break;
         }
     }
     if !preedit_seen {
         let seen = monitor.snapshot().join("\n");
-        bail!("no UpdatePreeditText('nihao') observed; monitor saw:\n{seen}");
+        bail!("no UpdatePreeditText('ni hao') observed; monitor saw:\n{seen}");
     }
     if !monitor.wait_for("UpdateLookupTable", "'你好'", Duration::from_secs(3)) {
         let seen = monitor.snapshot().join("\n");
@@ -315,7 +315,7 @@ async fn async_main() -> Result<()> {
 
     println!("selftest OK");
     println!("  routed:     nihao through ibus-daemon");
-    println!("  preedit:    nihao");
+    println!("  preedit:    ni hao (syllables separated)");
     println!("  candidates: include 你好");
     println!("  committed:  你好");
     println!("  shift:      InputMode 书 ↔ A, commit_code commits raw input");

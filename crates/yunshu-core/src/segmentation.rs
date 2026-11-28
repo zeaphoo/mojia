@@ -17,6 +17,10 @@ pub struct Segment {
     pub menu: Option<MenuRef>,
     pub selected_index: usize,
     pub prompt: String,
+    /// Display text while the segment is being composed: the input with a
+    /// delimiter between recognised syllables (`ni hao`), or the raw text when
+    /// the segment is not syllable based. Empty means "show the raw input".
+    pub preedit: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -38,6 +42,7 @@ impl Segment {
             menu: None,
             selected_index: 0,
             prompt: String::new(),
+            preedit: String::new(),
         }
     }
 

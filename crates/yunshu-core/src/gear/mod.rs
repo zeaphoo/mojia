@@ -20,7 +20,7 @@ pub use navigator::{Navigator, SyllableJumpPosition};
 pub use ascii_composer::{AsciiComposer, AsciiModeSwitchStyle, AsciiModeSwitchKeyBindings};
 pub use chord_composer::{ChordComposer, Chord, ChordingState};
 pub use key_binder::{KeyBinder, KeyBindings, KeyBinding, KeyBindingCondition, KeyBindingConditions, KeyBindingAction, KeyBindingDef};
-pub use punctuator::Punctuator;
+pub use punctuator::{PunctConfig, PunctTranslator, Punctuator};
 pub use recognizer::Recognizer;
 pub use express_editor::ExpressEditor;
 pub use fluid_editor::FluidEditor;
@@ -32,6 +32,7 @@ mod fallback_segmentor;
 mod matcher;
 mod affix_segmentor;
 mod punct_segmentor;
+mod punct_table;
 mod simple_segmentor;
 
 pub use abc_segmentor::AbcSegmentor;
@@ -41,6 +42,7 @@ pub use matcher::Matcher;
 pub use matcher::MatcherPattern;
 pub use affix_segmentor::AffixSegmentor;
 pub use punct_segmentor::PunctSegmentor;
+pub use punct_table::{PunctTable, Punctuation};
 pub use simple_segmentor::SimpleSegmentor;
 
 // ── Translators ───────────────────────────────────────────────────────

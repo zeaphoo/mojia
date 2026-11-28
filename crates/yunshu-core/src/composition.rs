@@ -42,11 +42,16 @@ impl Composition {
         let mut text = String::new();
         let mut sel_start = 0;
         let mut sel_end = 0;
+        // (input_start, input_end, text_start, text_end) per segment, so the
+        // caret can follow when the displayed text is longer than the input
+        // (`ni hao` for the input `nihao`).
+        let mut spans: Vec<(usize, usize, usize, usize)> = Vec::new();
 
         for seg in self.segments.segments() {
             if !text.is_empty() {
                 text.push(' ');
             }
+            let seg_text_start = text.len();
             let seg_start = text.len();
             // Segments and input can briefly disagree (a processor may have
             // edited one but not the other); never panic on that, just show
@@ -62,25 +67,56 @@ impl Composition {
                         text.push_str(raw);
                     }
                 }
-                SegmentStatus::Selected | SegmentStatus::Guess => {
-                    // Show candidate preedit or raw input
+                // A segment being composed. The segment's own preedit
+                // (`ni hao`) wins, then the selected candidate's, then the
+                // raw input. `Void` segments are still composing: the abc
+                // segment keeps that status until a candidate is chosen.
+                SegmentStatus::Selected | SegmentStatus::Guess | SegmentStatus::Void => {
+                    // A candidate that knows its own spelling wins (`hello`
+                    // from the English table, translated punctuation); the
+                    // syllable-by-syllable preedit the engine computed comes
+                    // next (`ni hao`, `ni h`), then the raw input.
+                    // The echo candidate carries the raw code as its
+                    // preedit, which would hide the syllable separators.
+                    let echo = seg
+                        .get_selected_candidate()
+                        .map(|cand| cand.r#type == "echo")
+                        .unwrap_or(false);
                     if let Some(cand) = seg.get_selected_candidate() {
-                        if !cand.preedit.is_empty() {
+                        if !echo && !cand.preedit.is_empty() {
                             text.push_str(&cand.preedit);
+                        } else if !seg.preedit.is_empty() {
+                            text.push_str(&seg.preedit);
                         } else {
                             text.push_str(raw);
                         }
+                    } else if !seg.preedit.is_empty() {
+                        text.push_str(&seg.preedit);
                     } else {
                         text.push_str(raw);
                     }
                     sel_start = seg_start;
                     sel_end = text.len();
                 }
-                SegmentStatus::Void => {
-                    text.push_str(raw);
-                }
+            }
+            spans.push((seg.start, seg.end, seg_text_start, text.len()));
+        }
+
+        // The engine keeps the caret at the end of the input, so a caret that
+        // sits after a segment maps to the end of that segment's display text.
+        let input_caret = caret_pos.min(full_input.len());
+        let mut caret_pos = input_caret;
+        for (input_start, input_end, text_start, text_end) in &spans {
+            if input_caret >= *input_end {
+                caret_pos = text_end + (input_caret - input_end);
+            } else if input_caret > *input_start {
+                caret_pos = text_start + (input_caret - input_start);
+            }
+            if input_caret <= *input_end {
+                break;
             }
         }
+        let caret_pos = caret_pos.min(text.len());
 
         Preedit {
             text,

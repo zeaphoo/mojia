@@ -36,8 +36,7 @@ pub fn gears_initialize() {
     // ── Translators ─────────────────────────────────────────────────
     reg.register_translator("echo_translator", |t| Box::new(crate::gear::EchoTranslator::new(t)));
     reg.register_translator("punct_translator", |t| {
-        // PunctTranslator is a specialized punctuator-based translator
-        Box::new(crate::gear::EchoTranslator::new(t))
+        Box::new(crate::gear::PunctTranslator::new(t))
     });
     reg.register_translator("table_translator", |t| Box::new(crate::gear::TableTranslator::new(t)));
     reg.register_translator("script_translator", |t| Box::new(crate::gear::ScriptTranslator::new(t)));

@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use yunshu_config::Config;
-use yunshu_core::{Engine, PinyinEngine};
+use yunshu_core::{Engine, KeyAction, PinyinEngine};
 use yunshu_engine::dict;
 use yunshu_engine::ibus::engine::schema_from_config;
 
@@ -137,6 +137,61 @@ fn english_and_phrase_dictionaries_match_rime_ice() {
     // Pinyin pages are not invaded by English completions.
     let got = candidates(&mut engine, "ni");
     assert_eq!(got.first().map(String::as_str), Some("你"), "{got:?}");
+}
+
+#[test]
+#[ignore = "needs a deployed dictionary and symbols_v.yaml; run with --ignored --nocapture"]
+fn symbol_triggers_offer_rime_ice_symbols() {
+    let config = Config::default();
+    let Some(mut engine) = deployed_engine(&config) else {
+        eprintln!("no deployed dictionary; run `yunshu-cli deploy` first");
+        return;
+    };
+    if !data_dir()
+        .map(|dir| dir.join("symbols_v.yaml").exists())
+        .unwrap_or(false)
+    {
+        eprintln!("no symbols_v.yaml in the data directory; skipping");
+        return;
+    }
+
+    // Reference output from librime 1.10 + rime-ice:
+    //   vfh -> © ® ℗ ℠ ™ ℡ ℻ ☇
+    //   vbd -> 、。 「」『』【】
+    //   v1  -> 一 1️⃣ 壹 ¹ ₁ Ⅰ ⅰ
+    for (input, expected) in [
+        ("vfh", vec!["©", "®", "℗", "℠", "™"]),
+        ("vbd", vec!["、", "。", "「", "」", "『"]),
+        ("v1", vec!["一", "壹", "¹", "₁", "Ⅰ"]),
+    ] {
+        let got = candidates(&mut engine, input);
+        let head: Vec<&str> = got.iter().take(expected.len()).map(String::as_str).collect();
+        assert_eq!(head, expected, "symbols for {input}: {got:?}");
+    }
+
+    // The real key path has to accept the digits and letters: the speller's
+    // alphabet has no digits, so the recognizer accepts them itself.
+    engine.reset();
+    for ch in "vfh".chars() {
+        let action = engine.process_key(ch as u32, 0, true);
+        assert!(
+            matches!(action, KeyAction::Update { .. } | KeyAction::Consumed),
+            "key {ch} was not consumed: {action:?}"
+        );
+    }
+    let texts = engine.candidate_strings();
+    assert_eq!(texts.first().map(String::as_str), Some("©"), "typed path: {texts:?}");
+
+    // `v` alone is not a trigger: it stays ordinary input.
+    engine.reset();
+    for ch in "v".chars() {
+        engine.process_key(ch as u32, 0, true);
+    }
+    let texts = engine.candidate_strings();
+    assert!(
+        !texts.iter().any(|text| text == "©"),
+        "`v` must not open the symbol table: {texts:?}"
+    );
 }
 
 #[test]

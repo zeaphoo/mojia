@@ -160,6 +160,31 @@ impl PunctConfig {
         }
     }
 
+    /// Load the shape mapping and the symbol triggers from a data-driven
+    /// [`PunctTable`](crate::gear::PunctTable) instead of the schema strings.
+    pub fn load_table(&mut self, table: &crate::gear::PunctTable, full_shape: bool) {
+        let mut mapping = ConfigMap::new();
+        for (key, punctuation) in table.shape(full_shape) {
+            mapping.set(key, punctuation.to_config_item());
+        }
+        if !mapping.empty() {
+            self.mapping_ = Some(mapping);
+        }
+        self.shape_ = if full_shape { "full_shape" } else { "half_shape" }.to_string();
+
+        let mut symbols = ConfigMap::new();
+        for (trigger, candidates) in &table.symbols {
+            let mut list = ConfigList::new();
+            for candidate in candidates {
+                list.append(ConfigItem::Scalar(ConfigValue::from_str(candidate)));
+            }
+            symbols.set(trigger, ConfigItem::List(list));
+        }
+        if !symbols.empty() {
+            self.symbols_ = Some(symbols);
+        }
+    }
+
     /// Inject a mapping directly (useful for testing).
     pub fn set_mapping(&mut self, map: ConfigMap) {
         self.mapping_ = Some(map);
@@ -317,7 +342,13 @@ fn create_punct_candidate(punct: &str, segment: &Segment) -> Arc<Candidate> {
     };
     let preedit: &str = if one_key { punct } else { "" };
 
-    Arc::new(Candidate::new_simple("punct", segment.start, segment.end, punct, comment, preedit))
+    let mut candidate =
+        Candidate::new_simple("punct", segment.start, segment.end, punct, comment, preedit);
+    // A symbol trigger (`vfh`) was asked for explicitly; it must not compete
+    // with whatever pinyin reading those letters also have.
+    candidate.quality = 99.0;
+
+    Arc::new(candidate)
 }
 
 // ── Punctuator (Processor) ────────────────────────────────────────────────
@@ -705,6 +736,13 @@ pub struct PunctTranslator {
 }
 
 impl PunctTranslator {
+    /// Build the translator with the loaded punctuation and symbol tables.
+    pub fn with_table(ticket: Ticket, table: &crate::gear::PunctTable) -> Self {
+        let mut translator = Self::new(ticket);
+        translator.config_.load_table(table, false);
+        translator
+    }
+
     pub fn new(ticket: Ticket) -> Self {
         let mut t = PunctTranslator {
             ticket,

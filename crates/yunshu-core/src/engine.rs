@@ -171,7 +171,7 @@ impl PinyinEngine {
             })
             .collect();
 
-        let segmentors: Vec<Box<dyn Segmentor>> = schema
+        let mut segmentors: Vec<Box<dyn Segmentor>> = schema
             .engine_segmentors
             .iter()
             .filter_map(|name| {
@@ -181,6 +181,19 @@ impl PinyinEngine {
             })
             .collect();
 
+        // The recognizer has to run *after* the segmentors to tag the segments
+        // they just produced (`vfh` → tag `punct`, URLs, numbers), so it joins
+        // the segmentor list as well as staying in the processor list.
+        if schema
+            .engine_processors
+            .iter()
+            .any(|name| parse_prescription(name).0 == "recognizer")
+        {
+            segmentors.push(Box::new(crate::gear::Recognizer::new(
+                Ticket::null_with_class("recognizer", ""),
+            )));
+        }
+
         let translators: Vec<Box<dyn Translator>> = schema
             .engine_translators
             .iter()
@@ -189,6 +202,12 @@ impl PinyinEngine {
                 let ticket = Ticket::null_with_class(&klass, &ns);
                 // Create dictionary-aware translators with the dictionary
                 match klass.as_str() {
+                    "punct_translator" => {
+                        let table = crate::resource::shared_punct_table();
+                        Some(Box::new(crate::gear::PunctTranslator::with_table(
+                            ticket, &table,
+                        )) as Box<dyn Translator>)
+                    }
                     "script_translator" | "r10n_translator" => {
                         let (dictionary, options) =
                             translator_instance(schema, dictionaries, &ns);
@@ -369,7 +388,11 @@ impl PinyinEngine {
             }
 
             // Attach menu to segment
+            let preedit = self
+                .preedit_for_segment(segment.start, segment.end)
+                .unwrap_or_default();
             if let Some(seg) = self.ctx.composition.segments_mut().get_mut(i) {
+                seg.preedit = preedit;
                 seg.menu = Some(Arc::new(parking_lot::RwLock::new(menu)));
             }
         }
@@ -398,10 +421,13 @@ impl PinyinEngine {
         };
         self.candidates = snapshot.candidates;
         self.candidate_texts = snapshot.texts;
-        if let Some(preedit) = snapshot.preedit {
-            self.preedit_display = preedit;
-            self.caret = self.preedit_display.len() as i32;
+
+        // Same text the panel is shown: syllables separated by the delimiter.
+        self.preedit_display = self.ctx.get_preedit().text;
+        if self.preedit_display.is_empty() {
+            self.preedit_display = self.input.clone();
         }
+        self.caret = self.preedit_display.len() as i32;
     }
 
     /// Re-read the current menu after a navigation key.
@@ -532,46 +558,140 @@ impl PinyinEngine {
         graph: &crate::syllable_graph::SyllableGraph,
         dictionary: &Dictionary,
     ) -> String {
-        let prism = dictionary.prism();
-        let mut syllables: Vec<String> = Vec::new();
-
-        let mut pos: usize = 0;
-        let max_pos = graph.vertices.keys().copied().max().unwrap_or(0);
-        while pos < max_pos {
-            if let Some(end_vertex_map) = graph.edges.get(&pos) {
-                let mut best_end_pos = None;
-                let mut best_syl_id = None;
-                let mut best_type = crate::syllable_graph::SpellingType::Invalid;
-                for (&end_pos, spelling_map) in end_vertex_map.iter() {
-                    for (&syl_id, props) in spelling_map.iter() {
-                        if props.spelling_type < best_type
-                            || (props.spelling_type == best_type
-                                && end_pos > best_end_pos.unwrap_or(0))
-                        {
-                            best_type = props.spelling_type;
-                            best_syl_id = Some(syl_id);
-                            best_end_pos = Some(end_pos);
-                        }
-                    }
-                }
-                if let (Some(syl_id), Some(end_pos)) = (best_syl_id, best_end_pos) {
-                    if let Some(syl_str) = prism.get_syllable(syl_id) {
-                        syllables.push(syl_str.to_string());
-                    }
-                    pos = end_pos;
-                } else {
-                    break;
-                }
-            } else {
-                break;
-            }
-        }
-
+        let (syllables, _) = Self::graph_syllables(graph, dictionary.prism());
         if syllables.is_empty() {
             self.input.clone()
         } else {
             syllables.join(" ")
         }
+    }
+
+    /// Walk the syllable graph from position 0 and collect the syllables it
+    /// recognised, plus how many bytes of the input they cover.
+    fn graph_syllables(
+        graph: &crate::syllable_graph::SyllableGraph,
+        prism: &crate::prism::Prism,
+    ) -> (Vec<String>, usize) {
+        let mut syllables: Vec<String> = Vec::new();
+        let mut pos: usize = 0;
+        let max_pos = graph.vertices.keys().copied().max().unwrap_or(0);
+
+        while pos < max_pos {
+            let Some(end_vertex_map) = graph.edges.get(&pos) else {
+                break;
+            };
+            let mut best_end_pos = None;
+            let mut best_syl_id = None;
+            let mut best_type = crate::syllable_graph::SpellingType::Invalid;
+            for (&end_pos, spelling_map) in end_vertex_map.iter() {
+                for (&syl_id, props) in spelling_map.iter() {
+                    if props.spelling_type < best_type
+                        || (props.spelling_type == best_type
+                            && end_pos > best_end_pos.unwrap_or(0))
+                    {
+                        best_type = props.spelling_type;
+                        best_syl_id = Some(syl_id);
+                        best_end_pos = Some(end_pos);
+                    }
+                }
+            }
+            match (best_syl_id, best_end_pos) {
+                (Some(syl_id), Some(end_pos)) => {
+                    if let Some(syl_str) = prism.get_syllable(syl_id) {
+                        syllables.push(syl_str.to_string());
+                    }
+                    pos = end_pos;
+                }
+                _ => break,
+            }
+        }
+
+        (syllables, pos)
+    }
+
+    /// What the panel shows while a segment is being composed.
+    ///
+    /// rime displays the typed syllables separated by the speller delimiter
+    /// (`ni hao`), with an unfinished syllable kept as typed (`ni h`). A
+    /// segment that is not syllable based (an English word from `melt_eng`,
+    /// punctuation, a code with a explicit delimiter) keeps the raw text.
+    fn preedit_for_segment(&self, start: usize, end: usize) -> Option<String> {
+        let dictionary = self.dictionaries.primary()?;
+        let raw = self.input.get(start..end)?;
+        if raw.is_empty() {
+            return None;
+        }
+        // The user's own delimiters are part of what they typed.
+        if raw
+            .chars()
+            .any(|c| self.schema.speller_delimiter.contains(c))
+        {
+            return None;
+        }
+
+        // Greedy longest-match over the prism. The full syllable graph is
+        // already built by the script translator; rebuilding it here for the
+        // display alone made every keystroke noticeably slower.
+        let prism = dictionary.prism();
+        let trie = prism.trie();
+        let bytes = raw.as_bytes();
+        let mut syllables: Vec<String> = Vec::new();
+        let mut pos = 0usize;
+        while pos < bytes.len() {
+            let mut state = 0usize;
+            let mut best: Option<(usize, i32)> = None;
+            for (offset, &byte) in bytes[pos..].iter().enumerate() {
+                let Some(next) = trie.transition(state, byte) else {
+                    break;
+                };
+                state = next;
+                if let Some(id) = trie.get_value(state) {
+                    best = Some((pos + offset + 1, id));
+                }
+            }
+            match best {
+                Some((end, id)) => {
+                    if let Some(syllable) = prism.get_syllable(id) {
+                        syllables.push(syllable.to_string());
+                    } else {
+                        break;
+                    }
+                    pos = end;
+                }
+                None => break,
+            }
+        }
+        if syllables.is_empty() {
+            return None;
+        }
+
+        // A left-over tail is only worth showing syllable by syllable when it
+        // could still become one (`ni h`). When it cannot (`hello` -> `he` +
+        // `llo`), the input is not pinyin: keep it as typed.
+        if pos < raw.len() {
+            let tail = raw.get(pos..).unwrap_or("");
+            let mut state = 0usize;
+            let mut usable_prefix = false;
+            for &byte in tail.as_bytes() {
+                let Some(next) = trie.transition(state, byte) else {
+                    break;
+                };
+                state = next;
+                usable_prefix = true;
+            }
+            if !usable_prefix {
+                return None;
+            }
+        }
+
+        let delimiter = self.schema.speller_delimiter.chars().next().unwrap_or(' ');
+        let mut preedit = syllables.join(&delimiter.to_string());
+        if pos < raw.len() {
+            // Unfinished syllable: `ni h`.
+            preedit.push(delimiter);
+            preedit.push_str(raw.get(pos..).unwrap_or(""));
+        }
+        Some(preedit)
     }
 
     /// Select a candidate by absolute index.
