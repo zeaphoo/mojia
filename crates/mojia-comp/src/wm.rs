@@ -145,6 +145,13 @@ impl Mojia {
             }
         }
 
+        // popup 已经关掉的话，别继续认为它有 grab
+        if let Some(popup) = self.active_popup.as_ref() {
+            if !popup.wl_surface().alive() {
+                self.active_popup = None;
+            }
+        }
+
         let before = self.space.elements().count();
         self.space.refresh();
         self.popups.cleanup();
@@ -576,6 +583,33 @@ impl Mojia {
         if let Some(control) = &self.control {
             control.publish(&snapshot);
         }
+    }
+
+    /// 关闭当前有 grab 的 popup（Esc 的行为）。
+    ///
+    /// `dismiss_popup` 会给客户端发 `popup_done`，客户端据此关掉菜单；
+    /// 之后必须把 keyboard/pointer grab 一起放掉，否则输入会被继续吞掉。
+    pub fn dismiss_active_popup(&mut self) {
+        let Some(popup) = self.active_popup.take() else {
+            return;
+        };
+
+        if let Ok(root) = smithay::desktop::find_popup_root_surface(&popup) {
+            if let Err(err) = smithay::desktop::PopupManager::dismiss_popup(&root, &popup) {
+                tracing::debug!(%err, "dismiss popup 失败");
+            }
+        }
+
+        let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            keyboard.unset_grab(self);
+        }
+        if let Some(pointer) = self.seat.get_pointer() {
+            pointer.unset_grab(self, serial, 0);
+        }
+
+        self.popups.cleanup();
+        self.mark_dirty();
     }
 
     /// 处理 Shell 发来的请求

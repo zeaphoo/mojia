@@ -33,6 +33,10 @@ fn main() {
             return;
         }
 
+        // Shell 是纯深色设计：让 GTK 内置主题也走暗色（popover/menu 才不会白底白字）
+        if let Some(settings) = gtk::Settings::default() {
+            settings.set_gtk_application_prefer_dark_theme(true);
+        }
         install_style(app);
 
         // 注意：必须在 GTK 初始化之后才能问 layer-shell 支持情况

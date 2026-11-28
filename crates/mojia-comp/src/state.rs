@@ -97,6 +97,8 @@ pub struct Mojia {
     pub layer_shell_state: WlrLayerShellState,
     /// Shell 控制面（unix socket）
     pub control: Option<ipc::ControlServer>,
+    /// 当前持有 grab 的 popup（用于 Esc 关闭菜单）
+    pub active_popup: Option<smithay::desktop::PopupKind>,
     pub dmabuf_global: Option<DmabufGlobal>,
     pub dmabuf_feedback: Option<DmabufFeedback>,
 
@@ -187,6 +189,7 @@ impl Mojia {
             dmabuf_state,
             layer_shell_state,
             control: None,
+            active_popup: None,
             dmabuf_global: None,
             dmabuf_feedback: None,
             cursor_status: CursorImageStatus::default_named(),

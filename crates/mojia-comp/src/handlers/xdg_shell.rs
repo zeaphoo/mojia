@@ -1,6 +1,9 @@
 use smithay::{
     delegate_xdg_shell,
-    desktop::{find_popup_root_surface, get_popup_toplevel_coords, PopupKind, PopupManager, Space, Window},
+    desktop::{
+        find_popup_root_surface, get_popup_toplevel_coords, PopupKeyboardGrab, PopupKind,
+        PopupManager, PopupPointerGrab, PopupUngrabStrategy, Space, Window, WindowSurfaceType,
+    },
     input::{
         pointer::{Focus, GrabStartData as PointerGrabStartData},
         Seat,
@@ -42,7 +45,8 @@ impl XdgShellHandler for Mojia {
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
-        self.unconstrain_popup(&surface);
+        debug!("窗口上的新 popup");
+        // 定位与初始 configure 在 handle_popup_commit 里做（那时才拿得到父表面）
         if let Err(err) = self.popups.track_popup(PopupKind::Xdg(surface)) {
             tracing::warn!(%err, "跟踪 popup 失败");
         }
@@ -194,9 +198,58 @@ impl XdgShellHandler for Mojia {
         self.unsnap_window(id);
     }
 
-    fn grab(&mut self, _surface: PopupSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
-        // TODO(M1): popup 的键盘 grab（菜单按 Esc 应该只关菜单）
-        debug!("popup grab 请求（M0 未实现）");
+    /// 菜单/Tooltip 要求"这次弹出是模态的"：外面点一下只关菜单，不穿透到下面。
+    ///
+    /// 根表面既可能是普通窗口，也可能是我们 Shell 的 layer surface（面板菜单），
+    /// 所以这里只用 `WlSurface` 做根，不关心它的 role。
+    fn grab(&mut self, surface: PopupSurface, seat: wl_seat::WlSeat, serial: Serial) {
+        debug!("收到 popup grab 请求");
+        let Some(seat) = Seat::from_resource(&seat) else {
+            debug!("grab: seat 无效");
+            return;
+        };
+        let popup = PopupKind::Xdg(surface);
+        let root = match find_popup_root_surface(&popup) {
+            Ok(root) => root,
+            Err(err) => {
+                debug!(%err, "grab: 找不到根表面");
+                return;
+            }
+        };
+
+        let popup_for_state = popup.clone();
+        let mut grab = match self.popups.grab_popup(root, popup, &seat, serial) {
+            Ok(grab) => grab,
+            Err(err) => {
+                debug!(%err, "拒绝 popup grab");
+                return;
+            }
+        };
+
+        if let Some(keyboard) = seat.get_keyboard() {
+            let previous = grab.previous_serial().unwrap_or(serial);
+            if keyboard.is_grabbed() && !(keyboard.has_grab(serial) || keyboard.has_grab(previous))
+            {
+                grab.ungrab(PopupUngrabStrategy::All);
+                return;
+            }
+            keyboard.set_focus(self, grab.current_grab(), serial);
+            keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
+        }
+
+        if let Some(pointer) = seat.get_pointer() {
+            let previous = grab
+                .previous_serial()
+                .unwrap_or_else(|| grab.serial());
+            if pointer.is_grabbed() && !(pointer.has_grab(serial) || pointer.has_grab(previous)) {
+                grab.ungrab(PopupUngrabStrategy::All);
+                return;
+            }
+            pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
+        }
+
+        self.active_popup = Some(popup_for_state);
+        debug!("popup grab 已建立");
     }
 }
 
@@ -221,7 +274,7 @@ fn check_grab(seat: &Seat<Mojia>, surface: &WlSurface, serial: Serial) -> Option
     Some(start_data)
 }
 
-/// 在 `WlSurface::commit` 时调用：补发首个 configure、处理 popup 初始 configure。
+/// 在 `WlSurface::commit` 时调用：补发 toplevel 的首个 configure。
 pub fn handle_commit(popups: &mut PopupManager, space: &Space<Window>, surface: &WlSurface) {
     if let Some(window) = space
         .elements()
@@ -243,45 +296,103 @@ pub fn handle_commit(popups: &mut PopupManager, space: &Space<Window>, surface: 
         }
     }
 
-    popups.commit(surface);
-    if let Some(popup) = popups.find_popup(surface) {
-        match popup {
-            PopupKind::Xdg(ref xdg) => {
-                if !xdg.is_initial_configure_sent() {
-                    let _ = xdg.send_configure();
-                }
-            }
-            PopupKind::InputMethod(ref _input_method) => {}
-        }
-    }
+    let _ = popups; // popup 的 commit 处理在 Mojia::handle_popup_commit
 }
 
 impl Mojia {
-    fn unconstrain_popup(&self, popup: &PopupSurface) {
-        let Ok(root) = find_popup_root_surface(&PopupKind::Xdg(popup.clone())) else {
+    /// popup 的 commit 处理。
+    ///
+    /// 必须在这里算约束区域并补发初始 configure，而不是在 `new_popup`：
+    /// 客户端刚创建 popup 时还没提交过，`popup.parent()` 还读不到（会拿到 DeadResource），
+    /// 协议也要求"初始 configure 在首次 commit 之后发"。
+    pub(crate) fn handle_popup_commit(&mut self, surface: &WlSurface) {
+        self.popups.commit(surface);
+
+        let Some(popup) = self.popups.find_popup(surface) else {
             return;
         };
-        let Some(window) = self.window_for_surface(&root) else {
+        let PopupKind::Xdg(xdg) = popup else {
             return;
+        };
+        if xdg.is_initial_configure_sent() {
+            return;
+        }
+
+        self.unconstrain_popup(&xdg);
+        if let Err(err) = xdg.send_configure() {
+            tracing::warn!(%err, "popup 初始 configure 失败");
+        }
+    }
+
+    /// popup 的可用区域，换算到 positioner 的坐标系里。
+    ///
+    /// positioner 的 anchor_rect 是**相对父表面**的，所以要从"输出矩形"里
+    /// 依次减掉 popup 到顶层父表面的偏移、以及父表面在输出内的位置。
+    ///
+    /// 父表面既可能是普通窗口，也可能是 layer surface（面板/Dock 的菜单），
+    /// 后者正是 M2 里面板 popover 打不开的原因——当时只处理了窗口。
+    pub(crate) fn popup_constraint_rect(
+        &self,
+        popup: &PopupKind,
+    ) -> Option<smithay::utils::Rectangle<i32, smithay::utils::Logical>> {
+        use smithay::utils::{Logical, Rectangle};
+
+        let root = match find_popup_root_surface(popup) {
+            Ok(root) => root,
+            Err(err) => {
+                tracing::debug!(%err, "找不到 popup 的根表面");
+                return None;
+            }
+        };
+        let Some(output) = self.space.outputs().next().cloned() else {
+            tracing::debug!("没有输出");
+            return None;
+        };
+        let Some(output_geo) = self.space.output_geometry(&output) else {
+            tracing::debug!("输出没有几何");
+            return None;
+        };
+        let output_local = Rectangle::<i32, Logical>::from_size(output_geo.size);
+
+        // 根表面在输出内的位置
+        let root_loc = if let Some(window) = self.window_for_surface(&root) {
+            self.space.element_location(&window)? - output_geo.loc
+        } else {
+            let map = smithay::desktop::layer_map_for_output(&output);
+            let Some(layer) = map.layer_for_surface(&root, WindowSurfaceType::TOPLEVEL) else {
+                tracing::debug!(layers = map.layers().count(), "根表面不是任何 layer surface");
+                return None;
+            };
+            let Some(geometry) = map.layer_geometry(layer) else {
+                tracing::debug!(namespace = layer.namespace(), "layer 还没有几何");
+                return None;
+            };
+            geometry.loc
         };
 
-        let Some(output) = self.space.outputs().next() else {
-            return;
-        };
-        let Some(output_geo) = self.space.output_geometry(output) else {
-            return;
-        };
-        let Some(window_geo) = self.space.element_geometry(&window) else {
-            return;
-        };
+        let mut target = output_local;
+        target.loc -= get_popup_toplevel_coords(popup);
+        target.loc -= root_loc;
+        Some(target)
+    }
 
-        // positioner 的坐标是相对父窗口几何的
-        let mut target = output_geo;
-        target.loc -= get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone()));
-        target.loc -= window_geo.loc;
+    /// 约束 popup 位置（放不下就翻转/滑动），结果写进 pending 的 geometry。
+    pub(crate) fn unconstrain_popup(&self, popup: &PopupSurface) {
+        let kind = PopupKind::Xdg(popup.clone());
+        let Some(target) = self.popup_constraint_rect(&kind) else {
+            tracing::debug!("无法计算 popup 的约束区域（父表面未知？）");
+            return;
+        };
 
         popup.with_pending_state(|state| {
             state.geometry = state.positioner.get_unconstrained_geometry(target);
+            tracing::debug!(
+                target = ?target,
+                geometry = ?state.geometry,
+                anchor_rect = ?state.positioner.anchor_rect,
+                positioner = ?state.positioner,
+                "popup 约束结果"
+            );
         });
     }
 }

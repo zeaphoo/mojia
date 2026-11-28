@@ -47,12 +47,15 @@ MRU 焦点栈与焦点回收全部完成，`mojia-core`/`mojia-wm` 拆分并配 
 未达成：面板 popover（layer surface 上的 xdg_popup 定位/键盘 grab）、面板 items（托盘/输入法/Vitals/农历）、
 Dock 的 pinned/拖拽/缩略图、桌面图标。注意范围已按 [08-shell-components.md](08-shell-components.md) 扩大。
 
-### M3 · Shell 完整化 + Overview（体验分水岭）
+### M3 · Shell 完整化 + Overview（体验分水岭）🔶 进行中
 - 合成器：工作区缩略图渲染、窗口缩放/位移、`overview_progress` 时间轴、拖拽落点。
 - Shell：搜索框（fuzzy + desktop entry + 已打开窗口）、应用网格、工作区指示、拖拽高亮。
 - 三指上滑 / `Super` 单击 / `Super+Tab` 手势。
 
 **验收**：60Hz 下 Overview 动画 p99 < 8ms；120Hz 下不丢帧；搜索 1000 个 .desktop 首字延迟 < 50ms。
+
+**已完成（M3 第一步）**：`xdg_popup` 打通——layer surface 上的 popup 能正确定位/翻转/滑动，
+popup grab 让"外面点一下只关菜单、不穿透"，Esc 由合成器兜底关闭。详见 [10-m3-popup.md](10-m3-popup.md)。
 
 ### M4 · 真实会话
 - DRM/KMS + libinput + libseat 后端，logind 集成，多 GPU。

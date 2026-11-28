@@ -49,6 +49,7 @@ impl CompositorHandler for Mojia {
         }
 
         xdg_shell::handle_commit(&mut self.popups, &self.space, surface);
+        self.handle_popup_commit(surface);
         resize_grab::handle_commit(&mut self.space, surface);
 
         // 面板/Dock 的 layer surface：补发初始 configure、重排工作区

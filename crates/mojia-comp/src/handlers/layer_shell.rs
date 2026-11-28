@@ -61,7 +61,8 @@ impl WlrLayerShellHandler for Mojia {
     }
 
     fn new_popup(&mut self, _parent: LayerSurface, popup: PopupSurface) {
-        // 面板菜单是 layer surface 的 popup，必须跟踪才能正确渲染/定位
+        // 面板/Dock 的菜单：根表面是 layer surface，同样要算约束区域
+        tracing::debug!("layer surface 上的 popup");
         if let Err(err) = self.popups.track_popup(PopupKind::Xdg(popup)) {
             warn!(%err, "跟踪 layer popup 失败");
         }

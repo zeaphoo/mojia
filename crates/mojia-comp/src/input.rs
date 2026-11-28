@@ -54,7 +54,20 @@ impl Mojia {
 
         let keyboard = self.seat.get_keyboard().unwrap();
         keyboard.input::<(), _>(self, keycode, key_state, serial, time, |state, modifiers, key| {
-            if key_state != KeyState::Pressed || !state.mod_key.is_active(modifiers) {
+            if key_state != KeyState::Pressed {
+                return FilterResult::Forward;
+            }
+
+            // 有 popup grab 时，Esc 由合成器负责关掉菜单
+            // （不依赖客户端自己处理，也不允许它漏到下面的窗口）
+            if key.modified_sym() == Keysym::from(keysyms::KEY_Escape) && state.active_popup.is_some()
+            {
+                tracing::debug!("Esc 关闭 popup");
+                state.dismiss_active_popup();
+                return FilterResult::Intercept(());
+            }
+
+            if !state.mod_key.is_active(modifiers) {
                 return FilterResult::Forward;
             }
             // 用"未加 Shift 的符号"匹配，这样 Mod+Shift+1 也能命中数字
@@ -140,6 +153,7 @@ impl Mojia {
             .map(|keyboard| keyboard.modifier_state())
             .unwrap_or_default();
 
+        tracing::debug!(grabbed = pointer.is_grabbed(), ?button_state, "指针按键");
         if button_state == ButtonState::Pressed && !pointer.is_grabbed() {
             let location: Point<f64, Logical> = pointer.current_location();
             let mod_active = self.mod_key.is_active(&modifiers);

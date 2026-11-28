@@ -43,7 +43,7 @@
 | 顶栏 Panel（工作区、日期时钟、窗口列表） | `top` + exclusive | ✅ M2 |
 | Dock（running + 点击激活 + 右键关闭） | `top` + auto exclusive | ✅ M2 |
 | 退出/重启菜单、快速设置的骨架 | popup | M2 |
-| 面板 popover（菜单/托盘/磁盘） | popup | **M3（当前未打通）** |
+| 面板 popover（菜单/托盘/磁盘） | popup | ✅ M3（xdg_popup 已打通） |
 | 通知守护 + OSD（音量/亮度） | `overlay` | M3 |
 | 桌面图标（壁纸层） | `background` | M3 |
 | 托盘 SNI 宿主 | panel item | M3 |
