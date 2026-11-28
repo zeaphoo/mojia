@@ -33,9 +33,9 @@
 
 - 合成器：dmabuf、吸附、动态工作区、MRU 焦点栈、`zwlr_layer_shell_v1`、**工作区（work area）**、
   **`xdg_popup`（含 layer 父表面、grab、Esc 关闭）**
-- Shell：顶栏（工作区指示 / 日期时钟 / 窗口列表 popover）+ 底部 Dock（运行中的应用，点击激活、右键关闭）
+- Shell：顶栏（工作区指示 / 日期时钟 / **Vitals：CPU·内存·温度** / 窗口列表 popover）+ 底部 Dock（运行中的应用，点击激活、右键关闭）
 - 两者通过 unix socket 控制面交换窗口列表与工作区状态
-- 空闲 CPU = 0，24 个单元测试，clippy 干净
+- 空闲 CPU = 0，30 个单元测试，clippy 干净
 
 ```bash
 sh scripts/setup-deps.sh    # 一次性：编译系统缺失的 gtk4-layer-shell 到 ~/.local/mojia
