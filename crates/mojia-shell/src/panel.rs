@@ -10,6 +10,7 @@ use gtk::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::client::{Client, Request, Snapshot};
+use crate::tray::Tray;
 use crate::vitals::Vitals;
 
 pub const PANEL_HEIGHT: i32 = 34;
@@ -23,6 +24,8 @@ pub struct Panel {
     window_list: gtk::Box,
     /// 必须由 Panel 保活：GTK 只持有 label，Rc 掉了定时器里的 Weak 就失效
     _vitals: Rc<Vitals>,
+    /// 同上：托盘的信号订阅持有 Weak
+    _tray: Rc<Tray>,
     client: Client,
     latest: Rc<RefCell<Snapshot>>,
 }
@@ -73,7 +76,9 @@ impl Panel {
         windows_button.set_valign(gtk::Align::Center);
 
         // 面板 item：右侧从左到右依次排开
+        let tray = Tray::new();
         let vitals = Vitals::new();
+        items.append(tray.widget());
         items.append(vitals.widget());
         items.append(&windows_button);
 
@@ -91,6 +96,7 @@ impl Panel {
             windows_popover,
             window_list,
             _vitals: vitals,
+            _tray: tray,
             client,
             latest: Rc::new(RefCell::new(Snapshot::default())),
         });

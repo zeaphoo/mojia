@@ -1,4 +1,4 @@
-# 10 · M3（一）：popup 打通 + 第一个 panel item
+# 10 · M3（一）：popup 打通 + panel items（Vitals / 托盘）
 
 > 状态：**已完成并验证**。面板（layer surface）上的菜单能弹出、能定位、能关掉，
 > 外面的点击不会穿透到下面的窗口。
@@ -100,6 +100,37 @@ GTK 只持有 label，不持有我们的 `Rc`。结果定时器第一次 `weak.u
 
 修法：把 `Rc<Vitals>` 存进 `Panel` 保活（`_vitals` 字段）。**规则：凡是我们自己
 用 `Rc`/定时器维护的状态，生命周期必须挂到某个长期存活的物体上，不能只靠 widget 树。**
+
+## 第三个交付：托盘宿主（StatusNotifierItem）
+
+![tray](images/m3-tray.png)
+
+顶栏右侧、Vitals 左边现在有托盘图标。实现的是 StatusNotifierItem 协议的 **Host** 一侧：
+
+```
+应用 ──(org.kde.StatusNotifierItem)──► Watcher ◄──(订阅注册/注销事件)── 我们（Host）
+```
+
+- 启动时向 `org.kde.StatusNotifierWatcher` 读 `RegisteredStatusNotifierItems`，
+  再订阅 `StatusNotifierItemRegistered/Unregistered`
+- 两种命名风格都支持：KDE 的 `org.kde.StatusNotifierItem-<pid>-<n>`（对象路径固定
+  `/StatusNotifierItem`）和 Ayatana 的 `:1.102@/org/ayatana/NotificationItem/Xxx`
+- 图标优先用应用自己给的 `IconPixmap`（`a(iiay)`，ARGB32 网络字节序 → RGBA → `gdk::MemoryTexture`），
+  再退回 `IconName`，并且会检查图标文件**是否真的存在**
+- 左键 `Activate`、右键依次尝试 `ContextMenu` / `SecondaryActivate`
+
+**实测很有说服力**：在 GNOME 里嵌套运行时，连的是宿主自己的 watcher，所以
+**宿主会话里的托盘图标（微信、Nutstore）直接出现在 mojia 的顶栏上**。
+
+两个坑：
+
+1. GNOME 的 watcher 对 `RegisterStatusNotifierHost` 返回 `NotSupported`——没关系，
+   读列表和订阅事件照样工作，只是"宿主已注册"这个标记拿不到。
+2. `IconTheme::has_icon()` 为真不代表图标能显示：Nutstore 的图标名索引还在、文件已经被删，
+   直接用就是一张"破图"。要 `lookup_icon()` 拿到 `gio::File` 再 `path().exists()`。
+
+另外 `gio::SignalSubscription` 是 drop 即退订的（`#[must_use]`），必须存进 `Tray` 保活——
+和 Vitals 那个坑是同一类问题。
 
 ## 下一步（M3 剩余部分）
 
