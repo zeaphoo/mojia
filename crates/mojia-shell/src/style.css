@@ -62,6 +62,13 @@
   min-width: 26px;
 }
 
+.panel-item {
+  font-size: 12px;
+  font-feature-settings: "tnum";
+  color: rgba(230, 232, 239, 0.85);
+  padding: 0 2px;
+}
+
 /* 窗口列表 popover */
 .window-row {
   padding: 4px 6px;

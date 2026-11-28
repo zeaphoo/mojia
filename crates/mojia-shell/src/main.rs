@@ -6,6 +6,7 @@
 mod client;
 mod dock;
 mod panel;
+mod vitals;
 
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 

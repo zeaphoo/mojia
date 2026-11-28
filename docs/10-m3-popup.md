@@ -1,4 +1,4 @@
-# 10 · M3（一）：popup 打通
+# 10 · M3（一）：popup 打通 + 第一个 panel item
 
 > 状态：**已完成并验证**。面板（layer surface）上的菜单能弹出、能定位、能关掉，
 > 外面的点击不会穿透到下面的窗口。
@@ -78,6 +78,28 @@ Hit::Window { window, render_location } => window
 所以两个位置都要留着，只是不能混。
 
 修复后实测：点计算器的 `7`、`8`、`=`，显示区出现 `78`；面板 popover 不受影响。
+
+## 第二个交付：panel item 基建 + Vitals
+
+![vitals](images/m3-vitals.png)
+
+面板右侧现在是一个 **item 容器**，第一个 item 是 Vitals（对应 GNOME 的 Vitals 扩展）：
+
+| 指标 | 来源 |
+|---|---|
+| CPU % | `/proc/stat` 两次采样的差值（iowait 算 idle，guest 不重复计数）|
+| 内存 % | `/proc/meminfo` 的 `MemTotal − MemAvailable`（和 `free` 一致，缓存不算"已用"）|
+| 温度 | `/sys/class/hwmon/*/temp*_input` 取最大值，只接受 1–110 °C 的合理值 |
+
+采样 2 秒一次，解析全部写成纯函数并带 6 个单元测试（`proc` 文本格式最容易悄悄读错字段）。
+
+**这里踩了一个很典型的 GTK 坑**：`Vitals` 的定时器持有 `Rc<Vitals>` 的 `Weak`，
+而 `Panel::new` 里的 `let vitals = Vitals::new()` 在函数返回时就把 `Rc` 丢了——
+GTK 只持有 label，不持有我们的 `Rc`。结果定时器第一次 `weak.upgrade()` 就返回 `None`，
+计时器静默退出，面板上永远停在第一次采样（CPU 一直是空）。
+
+修法：把 `Rc<Vitals>` 存进 `Panel` 保活（`_vitals` 字段）。**规则：凡是我们自己
+用 `Rc`/定时器维护的状态，生命周期必须挂到某个长期存活的物体上，不能只靠 widget 树。**
 
 ## 下一步（M3 剩余部分）
 
