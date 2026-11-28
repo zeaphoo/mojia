@@ -52,7 +52,7 @@
 
 ## 因此
 
-- Linux：`yunshu-engine` 作为 IBus 组件，一个进程多个 Engine 对象。
+- Linux：`mozi-engine` 作为 IBus 组件，一个进程多个 Engine 对象。
 - 不自绘候选窗；候选窗样式跟随桌面。
 - 将来若必须自绘：优先做 **fcitx5 addon**（KDE/Sway），GNOME 继续用 IBus
   面板；两条前端共享同一份 core。

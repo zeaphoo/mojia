@@ -1,17 +1,17 @@
 [workspace]
 members = [
-  "crates/yunshu-core",
-  "crates/yunshu-engine",
-  "crates/yunshu-cli",
-  "crates/yunshu-config",
-  "crates/yunshu-settings",
+  "crates/mozi-core",
+  "crates/mozi-engine",
+  "crates/mozi-cli",
+  "crates/mozi-config",
+  "crates/mozi-settings",
 ]
 resolver = "2"
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-authors = ["yunshu developers"]
+authors = ["mozi developers"]
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]

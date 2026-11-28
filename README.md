@@ -1,4 +1,4 @@
-# 云书输入法 / Yunshu IME
+# 墨子输入法 / Mozi IME
 
 跨平台中文输入法，Linux 首发。Linux 前端是 **IBus 引擎**（GNOME 首选），
 候选窗交给系统面板，不做自绘。
@@ -7,10 +7,10 @@
 GTK/Qt/Electron 应用
         │  IBus
         ▼
-   ibus-daemon ── spawn ──► yunshu-engine (D-Bus 组件)
+   ibus-daemon ── spawn ──► mozi-engine (D-Bus 组件)
                                  │
                                  ▼
-                            yunshu-core（引擎逻辑）
+                            mozi-core（引擎逻辑）
 ```
 
 没有常驻 daemon，没有私有 socket，没有自定义 IPC 协议：**D-Bus 就是 IPC，
@@ -28,7 +28,7 @@ ibus-daemon 就是进程管理器**。
 这与 ibus-rime 的形状一致：`process_key` → `update_ui()`，UI 是状态投影而不是
 事件流。按键路径上不做磁盘 I/O，也不等待后台线程。
 
-用户词库（`~/.local/share/yunshu/userdb`）在进程内只有一份，由所有 input
+用户词库（`~/.local/share/mozi/userdb`）在进程内只有一份，由所有 input
 context 共享；学习只发生在**真正的候选**被选中时（裸编码上屏不学习），落盘由
 后台线程每秒检查脏标记后完成。
 
@@ -45,10 +45,10 @@ context 共享；学习只发生在**真正的候选**被选中时（裸编码�
 ## 仓库结构
 
 ```
-crates/yunshu-core     输入法核心（librime 架构的 Rust 实现，迁移自 tapkey-core）
-crates/yunshu-engine   IBus 组件：Factory + Engine 对象，只做协议适配
-crates/yunshu-cli      离线维护命令（词典编译、数据检查）
-data/yunshu.xml        IBus component 定义
+crates/mozi-core     输入法核心（librime 架构的 Rust 实现，迁移自 tapkey-core）
+crates/mozi-engine   IBus 组件：Factory + Engine 对象，只做协议适配
+crates/mozi-cli      离线维护命令（词典编译、数据检查）
+data/mozi.xml        IBus component 定义
 data/mini.dict.yaml    最小词库，保证 clone 下来即可跑
 docs/                  设计记录
 ```
@@ -57,7 +57,7 @@ docs/                  设计记录
 
 ```bash
 cargo build --release
-cargo test -p yunshu-engine          # 协议/编码 + 端到端拼音冒烟测试
+cargo test -p mozi-engine          # 协议/编码 + 端到端拼音冒烟测试
 ```
 
 依赖：Rust 1.75+，Linux 下运行需要 `ibus`（`ibus-daemon`）。
@@ -67,28 +67,28 @@ cargo test -p yunshu-engine          # 协议/编码 + 端到端拼音冒烟测�
 sudo apt install libgtk-4-dev
 ```
 
-核心不依赖 GTK/Qt，也不依赖 X11/Wayland 头文件；只有 `yunshu-settings` 链接 GTK4。
+核心不依赖 GTK/Qt，也不依赖 X11/Wayland 头文件；只有 `mozi-settings` 链接 GTK4。
 
 ## 运行（本地开发，无需 root）
 
 ```bash
-# 1. 编译词典到 ~/.local/share/yunshu
-cargo run -p yunshu-cli -- deploy --mini
+# 1. 编译词典到 ~/.local/share/mozi
+cargo run -p mozi-cli -- deploy --mini
 #    或者使用自己的 rime 词典：
-#    cargo run -p yunshu-cli -- deploy --dict path/to/rime_ice.dict.yaml
+#    cargo run -p mozi-cli -- deploy --dict path/to/rime_ice.dict.yaml
 
 # 2. 启动引擎并注册到当前 ibus-daemon
 #    这是开发用的自注册；正式安装见下一节
-cargo run -p yunshu-engine -- --register
+cargo run -p mozi-engine -- --register
 
 # 3. 切换引擎
-ibus engine yunshu
+ibus engine mozi
 
 # 4. 端到端自检（模拟普通应用经由 ibus-daemon 输入 nihao）
-yunshu-cli selftest
+mozi-cli selftest
 ```
 
-`yunshu-engine --print-bus-address` 会打印它找到的 IBus 私有总线地址
+`mozi-engine --print-bus-address` 会打印它找到的 IBus 私有总线地址
 （IBus 默认不用 session bus，而是 `~/.cache/ibus/dbus-*`）。
 
 ## 安装（系统级）
@@ -98,28 +98,42 @@ yunshu-cli selftest
 ./scripts/install.sh path/to/rime_ice.dict.yaml
 ```
 
-脚本会：装二进制到 `/usr/local/bin`、写 `/usr/share/ibus/component/yunshu.xml`、
+脚本会：装二进制到 `/usr/local/bin`、写 `/usr/share/ibus/component/mozi.xml`、
 以当前用户身份部署词典、重启 ibus。之后在
-GNOME 设置 → 键盘 → 输入源 → 添加「中文 (云书拼音)」。
+GNOME 设置 → 键盘 → 输入源 → 添加「中文 (墨子输入法)」。
 
 等价的手工步骤：
 
 ```bash
 cargo build --release
-sudo install -Dm755 target/release/yunshu-engine /usr/local/bin/yunshu-engine
-sudo install -Dm755 target/release/yunshu-cli    /usr/local/bin/yunshu-cli
-sudo install -Dm644 data/yunshu.xml              /usr/share/ibus/component/yunshu.xml
-yunshu-cli deploy --mini
+sudo install -Dm755 target/release/mozi-engine /usr/local/bin/mozi-engine
+sudo install -Dm755 target/release/mozi-cli    /usr/local/bin/mozi-cli
+sudo install -Dm644 data/mozi.xml              /usr/share/ibus/component/mozi.xml
+mozi-cli deploy --mini
 ibus restart
 ```
 
 > `ibus-daemon` 启动组件时**不查 PATH**，所以 component XML 里的 `<exec>`
-> 必须是绝对路径；换 `PREFIX` 时请同步改 `data/yunshu.xml` 或让脚本替你做。
+> 必须是绝对路径；换 `PREFIX` 时请同步改 `data/mozi.xml` 或让脚本替你做。
 >
 > Ubuntu 上的 ibus 只扫描 `/usr/share/ibus/component`（不扫描
 > `~/.local/share/ibus/component`），所以系统注册需要 root。
-> `yunshu-engine --register` 是无 root 的开发用替代，**只在本次
+> `mozi-engine --register` 是无 root 的开发用替代，**只在本次
 > ibus-daemon 生命周期内有效**。
+
+### 从旧名 yunshu 升级
+
+本项目曾用名 `yunshu`（云书输入法）。第一次运行 `mozi-engine`、`mozi-cli` 或
+`mozi-settings` 时，如果 `~/.config/yunshu` / `~/.local/share/yunshu` 还在而
+`mozi` 目录不存在，会直接 `rename` 过去（跨文件系统时退化为复制），配置、
+词典、用户词库和 `grammar.bin` 都不会丢；已存在的 `mozi` 目录不会被覆盖。
+
+IBus 的 engine id 从 `yunshu` 变成了 `mozi`，没法做别名，所以升级后需要：
+
+1. 删除 `/usr/share/ibus/component/yunshu.xml` 和 `/usr/local/bin/yunshu-*`
+   （`scripts/install.sh` 会自动清理）；
+2. 在 GNOME 输入源里移除旧的「云书拼音」，重新添加「墨子输入法」；
+3. `ibus restart`，然后 `mozi-cli selftest` 验证。
 
 ## 中英切换
 
@@ -132,13 +146,13 @@ ibus restart
 | `Caps_Lock` | 切到英文并交给系统（`clear` + `good_old_caps_lock`） |
 | `Eisu_toggle` | `clear` |
 
-切换后引擎会更新 IBus 的 `InputMode` 属性（symbol：中文模式为 `书`，
+切换后引擎会更新 IBus 的 `InputMode` 属性（symbol：中文模式为 `墨`，
 英文模式为 `A`），GNOME Shell 顶栏的输入源指示器随之变化。英文模式下按键
 直接返回给应用，不经过组词；如果在组合过程中用 `inline_ascii` 风格切换，
 则保留原始 ASCII 预览，组合结束后自动退回中文模式。
 
 切换按键绑定目前硬编码在
-`crates/yunshu-core/src/gear/ascii_composer.rs`（rime-ice 默认值），
+`crates/mozi-core/src/gear/ascii_composer.rs`（rime-ice 默认值），
 后续接入配置系统后可读取 `default.yaml` 的 `ascii_composer/switch_key`。
 
 ## 输入选项菜单
@@ -147,15 +161,15 @@ ibus restart
 
 | 属性 key | label | 作用 |
 |---|---|---|
-| `InputMode` | `拼音` / `Abc` | 中英模式，顶栏 symbol 为 `书` / `A` |
+| `InputMode` | `拼音` / `Abc` | 中英模式，顶栏 symbol 为 `墨` / `A` |
 | `mode.full` | `Ａａ` / `Aa` | 全角字母与数字（提交 `a` → `ａ`） |
 | `mode.full_punct` | `，。` / `,.` | 中文模式下 `, . ? !` → `，。？！`，引号自动交替 |
-| `setup` | `首选项` | 启动 `yunshu-settings` 对话框 |
+| `setup` | `首选项` | 启动 `mozi-settings` 对话框 |
 
 标点映射取 rime `symbols.yaml` 中 `half_shape`/`full_shape` 的第一个候选；
 `mode.full` 打开时使用 `full_shape` 表并额外把 ASCII 转全角。
 
-配置保存在 `~/.config/yunshu/config.yaml`，是云书自己的格式（不读取
+配置保存在 `~/.config/mozi/config.yaml`，是墨子自己的格式（不读取
 rime-ice 的 `default.yaml` / `*.schema.yaml`）：
 
 ```yaml
@@ -238,7 +252,7 @@ punctuator:
   half_shape: {}
   full_shape: {}
 
-# 候选转换（rime 的 simplifier 组件，yunshu 按实例各配一份）
+# 候选转换（rime 的 simplifier 组件，mozi 按实例各配一份）
 # `s2t` 需要系统 libopencc（Debian/Ubuntu: libopencc1.1 + libopencc-data）。
 simplifier:
   opencc_config: s2t        # s2t / t2s / …，或 opencc/ 下的 .json
@@ -259,7 +273,7 @@ emoji:
 旧默认写出的空 `pin_candidate.pins` 不再遮蔽新的默认置顶词。更早的
 `full_width` / `full_punct` 顶层开关同样在加载时迁移。
 配置有严格字段校验，拼错字段会在日志中报错。
-路径可以用 `$YUNSHU_CONFIG_DIR`（目录）或 `$YUNSHU_CONFIG`（文件）覆盖。
+路径可以用 `$MOZI_CONFIG_DIR`（目录）或 `$MOZI_CONFIG`（文件）覆盖。
 
 引擎在 `FocusIn` 时重新读取该文件，所以改完设置后切换一下输入框即可生效。
 修改也可通过菜单项直接完成（会立即写回配置文件）。
@@ -268,12 +282,12 @@ emoji:
 
 | 路径 | 内容 |
 |---|---|
-| `$YUNSHU_DATA_DIR` | 覆盖数据目录（测试用） |
-| `$XDG_DATA_HOME/yunshu` | 默认数据目录（通常 `~/.local/share/yunshu`） |
+| `$MOZI_DATA_DIR` | 覆盖数据目录（测试用） |
+| `$XDG_DATA_HOME/mozi` | 默认数据目录（通常 `~/.local/share/mozi`） |
 | `<name>.prism.bin` / `<name>.table.bin` | 每部词典一对：`rime_ice`、`melt_eng`、`custom_phrase`（旧部署的 `pinyin.*` 仍会被识别） |
 | `dicts/*.dict.yaml` | 源词典（从 rime-ice 复制进来，不从其配置目录读取） |
 | `symbols_v.yaml` / `punctuation.yaml` | 符号与标点表（rime 同名数据文件，放在数据目录根部） |
-| `grammar.bin` | bigram 语言模型（`yunshu-cli grammar build` 生成，约 11 MB） |
+| `grammar.bin` | bigram 语言模型（`mozi-cli grammar build` 生成，约 11 MB） |
 | `user_grammar.tsv` | 个人词对（上屏时自动累积，可随时删除） |
 | `essay.txt` | 训练语料：rime 的词频表（`词<TAB>频次`） |
 | `build/` / `userdb/` / `opencc/` | 预留：编译产物、用户词典、转换表 |
@@ -281,12 +295,12 @@ emoji:
 导入 rime-ice 的数据（只复制词典、custom_phrase、opencc，不复制它的配置）：
 
 ```bash
-yunshu-cli data import --from ~/.config/ibus/rime
-yunshu-cli deploy
+mozi-cli data import --from ~/.config/ibus/rime
+mozi-cli deploy
 ```
 
 `data import` 会把 `cn_dicts/`、`en_dicts/`、`*.dict.yaml`、`custom_phrase.txt`、
-`opencc/*.txt|json` 复制到 `~/.local/share/yunshu`，`symbols_v.yaml` /
+`opencc/*.txt|json` 复制到 `~/.local/share/mozi`，`symbols_v.yaml` /
 `punctuation.yaml` / `essay.txt` 复制到数据目录根部，之后引擎只读这个目录。
 重复执行默认跳过已存在文件，`--force` 覆盖。
 
@@ -315,7 +329,7 @@ rime 把每个 translator 实例绑到**一部词典**上，因为它们的码�
 - `custom_phrase.txt` 是 rime 的 `tabledb` 文本格式（`词<TAB>码[<TAB>权重]`），
   不需要 `.dict.yaml` 头，由 `compile_table_text` 单独编译。
 - 关于 `initial_quality`：rime-ice 的 1.1 / 99 是在 librime 的表权重刻度上写的，
-  yunshu 统一用 `ln(weight)`，所以 `melt_eng` 取 3.0，让英文整词排在普通词组
+  mozi 统一用 `ln(weight)`，所以 `melt_eng` 取 3.0，让英文整词排在普通词组
   之前、补全候选排在常见汉字之后；`custom_phrase` 仍是 99。
 - 补全（`melt` → `melts`/`melted`）由词典自己的 prism 展开最后一个音节，
   候选带 `remaining_code_length`，比整词多扣一档分数。
@@ -365,7 +379,7 @@ score = Σ ln(weight)　−　word_penalty × 词数
 - 这个代价不是凑出来的数字：`ln(weight)` 不是概率，切得越碎和越大，所以每个词
   要付一份代价；它同时顶替了「减去 `ln(总权重)`」这一步归一化，所以量级在几十
   而不是个位数。实测把它调到 14，`nihaozaishanghai` 会变成「你哈哦在上还」。
-- 句子组合的回归基线在 `crates/yunshu-engine/tests/sentences.rs`：43 句里 39 句
+- 句子组合的回归基线在 `crates/mozi-engine/tests/sentences.rs`：43 句里 39 句
   是 rime-ice 也给对的答案，另外几行标了 `known error`（它和我们都错），
   每次改打分都逐条看是不是变好。
 
@@ -375,7 +389,7 @@ score = Σ ln(weight)　−　word_penalty × 词数
 `grammar.bin`：
 
 ```bash
-yunshu-cli grammar build          # 默认读 <data>/essay.txt，找不到则用 /usr/share/rime-data/essay.txt
+mozi-cli grammar build          # 默认读 <data>/essay.txt，找不到则用 /usr/share/rime-data/essay.txt
 ```
 
 - 语料是 rime 的 `essay.txt`（31 万条 `词<TAB>频次`）。不需要散文语料：每个多字词在
@@ -441,9 +455,9 @@ rime-ice（或任意 rime `.dict.yaml`）：
 
 ```bash
 # 推荐：聚合词典（含 8105 字表、base/ext/tencent 等）
-yunshu-cli deploy --dict ~/rime-ice/rime_ice.dict.yaml
+mozi-cli deploy --dict ~/rime-ice/rime_ice.dict.yaml
 # 或单个分表：
-yunshu-cli deploy --dict ~/rime-ice/cn_dicts/base.dict.yaml
+mozi-cli deploy --dict ~/rime-ice/cn_dicts/base.dict.yaml
 ```
 
 聚合词典的 `import_tables` 会递归展开；`text + weight` 形式的无 code 词库
@@ -454,15 +468,15 @@ mmap 后引擎常驻内存约 16 MB。
 
 ## 架构要点
 
-- **一个进程、多个 Engine 对象**：`ibus-daemon` 启动一次 `yunshu-engine`，
+- **一个进程、多个 Engine 对象**：`ibus-daemon` 启动一次 `mozi-engine`，
   每个输入上下文对应一个 `org.freedesktop.IBus.Engine` 对象。
 - **词典共享**：所有 Engine 共享同一个 `Arc<DictionarySet>`（`rime_ice` /
   `melt_eng` / `custom_phrase`），不会按上下文克隆几十 MB 的 prism/table。
 - **Table 使用 mmap**：二进制词典是偏移式扁平布局，运行时直接 `mmap`
   查询，不再解析成几十万个小 `Vec`。542k 词条时加载从 0.77s / 144MB RSS
   降到 ~0s / 13MB（见 `docs/migration-from-tapkey.md`）。
-- **按键/UI 解耦**：`yunshu-core` 只认自己的 `KeyEvent`/`KeyAction`；
-  keyval、修饰键、IBus 信号全部在 `yunshu-engine/src/ibus` 里转换。
+- **按键/UI 解耦**：`mozi-core` 只认自己的 `KeyEvent`/`KeyAction`；
+  keyval、修饰键、IBus 信号全部在 `mozi-engine/src/ibus` 里转换。
 - **候选分页**：一次按键物化 `page_size × 4` 条候选（`menu.max_candidates`
   可覆盖）。引擎把**整份候选表**发给面板：GNOME Shell 的候选窗自己按
   `page_size` 切页（`nPages = ceil(candidates / page_size)`），并且只有
@@ -485,9 +499,9 @@ mmap 后引擎常驻内存约 16 MB。
   其他输入上下文的 engine 对象在上下文销毁时通过
   `org.freedesktop.IBus.Service.Destroy` 回收。
 - 用户词典、云同步尚未接入；emoji / 简繁转换需要在配置里打开对应开关。
-- `yunshu-core` 仍有大量移植期的 dead code 警告。
+- `mozi-core` 仍有大量移植期的 dead code 警告。
 
 ## 协议/许可
 
-MIT OR Apache-2.0。`yunshu-core` 是 librime（BSD-3-Clause）架构的再实现，
+MIT OR Apache-2.0。`mozi-core` 是 librime（BSD-3-Clause）架构的再实现，
 保留上游归属说明。

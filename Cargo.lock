@@ -829,6 +829,73 @@ dependencies = [
 ]
 
 [[package]]
+name = "mozi-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "mozi-config",
+ "mozi-core",
+ "mozi-engine",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zbus",
+ "zvariant",
+]
+
+[[package]]
+name = "mozi-config"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_yaml",
+ "tracing",
+]
+
+[[package]]
+name = "mozi-core"
+version = "0.1.0"
+dependencies = [
+ "bitflags",
+ "chrono",
+ "crc32fast",
+ "libc",
+ "log",
+ "memmap2",
+ "parking_lot",
+ "regex",
+ "serde",
+ "serde_yaml",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
+name = "mozi-engine"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "mozi-config",
+ "mozi-core",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zbus",
+ "zvariant",
+]
+
+[[package]]
+name = "mozi-settings"
+version = "0.1.0"
+dependencies = [
+ "gtk4",
+ "mozi-config",
+ "x11-dl",
+]
+
+[[package]]
 name = "nu-ansi-term"
 version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1651,73 +1718,6 @@ dependencies = [
  "libc",
  "once_cell",
  "pkg-config",
-]
-
-[[package]]
-name = "yunshu-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "yunshu-config",
- "yunshu-core",
- "yunshu-engine",
- "zbus",
- "zvariant",
-]
-
-[[package]]
-name = "yunshu-config"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_yaml",
- "tracing",
-]
-
-[[package]]
-name = "yunshu-core"
-version = "0.1.0"
-dependencies = [
- "bitflags",
- "chrono",
- "crc32fast",
- "libc",
- "log",
- "memmap2",
- "parking_lot",
- "regex",
- "serde",
- "serde_yaml",
- "thiserror",
- "uuid",
-]
-
-[[package]]
-name = "yunshu-engine"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "yunshu-config",
- "yunshu-core",
- "zbus",
- "zvariant",
-]
-
-[[package]]
-name = "yunshu-settings"
-version = "0.1.0"
-dependencies = [
- "gtk4",
- "x11-dl",
- "yunshu-config",
 ]
 
 [[package]]

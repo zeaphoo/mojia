@@ -1,4 +1,4 @@
-# Yunshu bundled mini dictionary.
+# Mozi bundled mini dictionary.
 #
 # Only meant to make a fresh checkout usable before a real rime-ice dictionary
 # is deployed. Format is a rime .dict.yaml subset: `text <tab> code <tab> weight`.
@@ -25,7 +25,7 @@ columns:
 人民	ren min	820
 输入法	shu ru fa	810
 鼠标	shu biao	800
-云书	yun shu	790
+墨子	mo zi	790
 今天	jin tian	770
 明天	ming tian	760
 再见	zai jian	750
