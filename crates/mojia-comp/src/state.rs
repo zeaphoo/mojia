@@ -133,7 +133,12 @@ pub const SNAP_PREVIEW_COLOR: [f32; 4] = [0.96, 0.97, 1.0, 0.20];
 /// 命中测试的结果
 #[derive(Debug, Clone)]
 pub enum Hit {
-    Window(Window),
+    /// `render_location` 是窗口的**渲染位置**（含 CSD 阴影留白偏移），
+    /// 给客户端算局部坐标时必须用它，不能用 `element_location`（几何位置）。
+    Window {
+        window: Window,
+        render_location: Point<i32, Logical>,
+    },
     Layer {
         surface: WlSurface,
         location: Point<f64, Logical>,
@@ -276,12 +281,12 @@ impl Mojia {
     pub fn surface_under(&self, pos: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
         match self.hit_test(pos) {
             Some(Hit::Layer { surface, location, .. }) => Some((surface, location)),
-            Some(Hit::Window(window)) => {
-                let location = self.space.element_location(&window)?;
-                window
-                    .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
-                    .map(|(surface, p)| (surface, (p + location).to_f64()))
-            }
+            Some(Hit::Window {
+                window,
+                render_location,
+            }) => window
+                .surface_under(pos - render_location.to_f64(), WindowSurfaceType::ALL)
+                .map(|(surface, p)| (surface, (p + render_location).to_f64())),
             None => None,
         }
     }
@@ -327,8 +332,11 @@ impl Mojia {
             return Some(hit);
         }
 
-        if let Some((window, _render_location)) = self.space.element_under(pos) {
-            return Some(Hit::Window(window.clone()));
+        if let Some((window, render_location)) = self.space.element_under(pos) {
+            return Some(Hit::Window {
+                window: window.clone(),
+                render_location,
+            });
         }
 
         layer_hit(&[WlrLayer::Bottom, WlrLayer::Background])

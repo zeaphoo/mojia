@@ -47,29 +47,37 @@ M2 结束时面板 popover 打不开，M3 把它彻底打通。
 | 关掉后继续点面板/窗口 | ✅ 没有 grab 泄漏 |
 | `Esc` 关闭 popover | ✅ 合成器侧兜底 |
 
-## 关于"窗口内点击"的验证说明
+## 修掉一个真 bug：点击位置和响应位置不一致
 
-用 XTEST 往嵌套窗口里灌点击、想精确点到计算器的某个按键，结果不可靠：
-点击能到达客户端（输入框会拿到焦点、也偶发命中了按键），但坐标落点总差一格左右，
-而且每次按下之后都会出现一个以该次按下 serial 建立的 pointer grab 把 release 吃掉。
+M3 里重写命中测试时，`surface_under()` 里把**两种位置**混用了：
 
-做过 A/B 对比：**用 M2 的二进制（`0f2e426`）跑同样的脚本，行为完全一致**，
-所以这不是 M3 引入的回归，而是"合成输入 + 嵌套会话"这套验收方式的局限。
-（怀疑点：嵌套窗口的 CSD 阴影留白让 逻辑坐标 → 根窗口坐标 的换算有偏差；
-另外 GTK 的输入框在按下后会启动选区拖拽，从而产生那个 grab。）
+| 名字 | 含义 |
+|---|---|
+| `Space::element_location()` | 窗口的**几何位置**（不含 CSD 阴影留白） |
+| `Space::element_under()` 返回的位置 | 窗口的**渲染位置**（= 几何位置 + 阴影留白偏移） |
 
-结论：**窗口内点击请用真实鼠标手工确认**；面板/Dock 上的点击（工作区点、Dock 图标、
-窗口列表 popover）已经用合成输入验证通过，不受影响。
+给客户端算 `wl_pointer` 局部坐标必须用**渲染位置**（因为客户端 surface 的原点是 buffer 原点，
+连阴影一起画）。混用之后，发给客户端的坐标整体偏了一个"阴影留白"——在 gnome-calculator 上
+大约是 **61×55 逻辑像素**，表现就是"点哪儿都不对，总有半格到一格的偏差"。
 
-复验命令：
+修法（与 smallvil 的写法对齐）：
 
-```bash
-MOJIA_MOD_KEY=ctrl ./target/debug/mojia-comp --shell --command gnome-calculator
-# 1. 手工点击计算器的「基本 ⌄」→ 应弹出菜单
-#    日志（MOJIA_DEBUG=mojia_comp::handlers=debug）应出现：
-#      xdg_shell: 窗口上的新 popup / popup grab 已建立
-# 2. 手工点 7+8= → 显示区应出现结果
+```rust
+// 之前（错）：用几何位置
+let location = self.space.element_location(&window)?;
+window.surface_under(pos - location.to_f64(), ALL)
+      .map(|(s, p)| (s, (p + location).to_f64()))
+
+// 现在（对）：用渲染位置
+Hit::Window { window, render_location } => window
+      .surface_under(pos - render_location.to_f64(), ALL)
+      .map(|(s, p)| (s, (p + render_location).to_f64()))
 ```
+
+注意：**窗口几何**（移动、吸附、吸附预览、restore 几何）仍然必须用 `element_location`，
+所以两个位置都要留着，只是不能混。
+
+修复后实测：点计算器的 `7`、`8`、`=`，显示区出现 `78`；面板 popover 不受影响。
 
 ## 下一步（M3 剩余部分）
 
