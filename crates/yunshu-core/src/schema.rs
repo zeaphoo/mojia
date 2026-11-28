@@ -2,6 +2,28 @@ use std::collections::HashMap;
 
 use crate::gear::TranslatorOptions;
 
+/// A named translator instance: which dictionary it queries and how it scores.
+///
+/// rime-ice runs several translators over different dictionaries, each with its
+/// own `initial_quality` (pinyin 1.2, English 1.1, custom phrases 99). They
+/// cannot share one dictionary because their codes do not come from the same
+/// alphabet, so the binding lives here instead of in a global option block.
+#[derive(Debug, Clone)]
+pub struct TranslatorInstance {
+    /// Compiled dictionary name; `None` means the primary dictionary.
+    pub dictionary: Option<String>,
+    pub options: TranslatorOptions,
+}
+
+impl TranslatorInstance {
+    pub fn new(dictionary: impl Into<String>, options: TranslatorOptions) -> Self {
+        TranslatorInstance {
+            dictionary: Some(dictionary.into()),
+            options,
+        }
+    }
+}
+
 /// Schema wraps a configuration with cached frequently-used settings.
 ///
 /// In librime, Schema is loaded from a .schema.yaml file and provides
@@ -37,6 +59,10 @@ pub struct Schema {
     pub speller_algebra: Vec<String>,
     /// Options passed to the main translator.
     pub translator_options: TranslatorOptions,
+    /// Per-instance translator bindings, keyed by the name after `@`
+    /// (`table_translator@melt_eng` → `melt_eng`). Translators without an
+    /// entry use `translator_options` and the primary dictionary.
+    pub translator_instances: HashMap<String, TranslatorInstance>,
     /// input code → candidate texts pinned to the top.
     pub pin_candidates: std::collections::BTreeMap<String, Vec<String>>,
     /// English candidates moved to this zero-based position.
@@ -70,6 +96,7 @@ impl Schema {
             speller_delimiter: " '".to_string(),
             speller_algebra: Vec::new(),
             translator_options: TranslatorOptions::default(),
+            translator_instances: HashMap::new(),
             pin_candidates: std::collections::BTreeMap::new(),
             reduce_english_index: 2,
             reduce_english_words: Vec::new(),

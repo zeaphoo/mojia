@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 pub mod paths;
 
 /// Current configuration schema version.
-pub const CONFIG_VERSION: u32 = 1;
+pub const CONFIG_VERSION: u32 = 2;
 
 // ── Root ─────────────────────────────────────────────────────────────
 
@@ -39,6 +39,9 @@ pub struct Config {
     pub speller: SpellerConfig,
     /// Main pinyin translator settings.
     pub script_translator: ScriptTranslatorConfig,
+    /// Extra translator instances, keyed by the name after `@`
+    /// (`table_translator@melt_eng` → `melt_eng`).
+    pub translators: BTreeMap<String, TranslatorInstanceConfig>,
     /// Punctuation mapping overrides. Empty maps mean "use built-ins".
     pub punctuator: PunctuatorConfig,
     /// Traditionalization filter (`s2t`).
@@ -67,6 +70,7 @@ impl Default for Config {
             switches: SwitchesConfig::default(),
             speller: SpellerConfig::default(),
             script_translator: ScriptTranslatorConfig::default(),
+            translators: default_translator_instances(),
             punctuator: PunctuatorConfig::default(),
             simplifier: ConversionConfig::simplifier_default(),
             emoji: ConversionConfig::emoji_default(),
@@ -120,6 +124,8 @@ impl Default for EngineConfig {
             translators: vec![
                 "punct_translator",
                 "script_translator",
+                "table_translator@melt_eng",
+                "table_translator@custom_phrase",
                 "date_translator",
                 "lunar_translator",
             ]
@@ -210,8 +216,13 @@ impl Default for SpellerConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ScriptTranslatorConfig {
-    /// Dictionary ids (file stems in `dicts/`) to load, in precedence order.
-    pub dictionaries: Vec<String>,
+    /// Compiled dictionary this translator queries, i.e. the file stem of a
+    /// `<name>.prism.bin` / `<name>.table.bin` pair in the data directory.
+    ///
+    /// rime-ice's `8105` / `base` / `ext` are *not* separate dictionaries: its
+    /// `rime_ice.dict.yaml` imports them into one dictionary (one prism, one
+    /// ranking space), exactly like rime. Write `rime_ice` here.
+    pub dictionary: String,
     /// Complete partial spellings, e.g. `nih` → `你好`.
     pub enable_completion: bool,
     /// Build whole-sentence candidates for long input.
@@ -229,7 +240,7 @@ pub struct ScriptTranslatorConfig {
 impl Default for ScriptTranslatorConfig {
     fn default() -> Self {
         Self {
-            dictionaries: vec!["8105".to_string(), "base".to_string(), "ext".to_string()],
+            dictionary: "rime_ice".to_string(),
             enable_completion: true,
             enable_sentence: true,
             enable_user_dict: true,
@@ -238,6 +249,70 @@ impl Default for ScriptTranslatorConfig {
             max_sentences: 1,
         }
     }
+}
+
+/// One `table_translator` / `script_translator` instance from
+/// `engine.translators`, bound to its own dictionary and quality.
+///
+/// rime-ice configures three of these: pinyin (`1.2`), English (`1.1`) and
+/// custom phrases (`99`). Sharing one dictionary would force one quality and
+/// one syllabary on all of them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TranslatorInstanceConfig {
+    /// Compiled dictionary name (file stem in the data directory).
+    pub dictionary: String,
+    /// Complete partial spellings (`melt` → `melts`).
+    pub enable_completion: bool,
+    /// Build whole-sentence candidates from this dictionary.
+    pub enable_sentence: bool,
+    /// Learn from committed candidates.
+    pub enable_user_dict: bool,
+    /// Base score added to every candidate of this translator.
+    pub initial_quality: f64,
+}
+
+impl Default for TranslatorInstanceConfig {
+    fn default() -> Self {
+        // librime's `table_translator` defaults.
+        Self {
+            dictionary: String::new(),
+            enable_completion: true,
+            enable_sentence: true,
+            enable_user_dict: true,
+            initial_quality: 0.0,
+        }
+    }
+}
+
+/// The two extra dictionaries rime-ice ships, with its qualities.
+fn default_translator_instances() -> BTreeMap<String, TranslatorInstanceConfig> {
+    BTreeMap::from([
+        (
+            "melt_eng".to_string(),
+            TranslatorInstanceConfig {
+                dictionary: "melt_eng".to_string(),
+                // rime-ice's 1.1 assumes librime's table-weight scale. Ours is
+                // logarithmic (ln(weight)), where 3.0 puts an exact English
+                // word above ordinary phrases and keeps completions behind the
+                // common Chinese candidates.
+                initial_quality: 3.0,
+                enable_sentence: false,
+                enable_user_dict: false,
+                ..TranslatorInstanceConfig::default()
+            },
+        ),
+        (
+            "custom_phrase".to_string(),
+            TranslatorInstanceConfig {
+                dictionary: "custom_phrase".to_string(),
+                initial_quality: 99.0,
+                enable_completion: false,
+                enable_sentence: false,
+                enable_user_dict: false,
+            },
+        ),
+    ])
 }
 
 // ── Punctuator ───────────────────────────────────────────────────────
@@ -418,9 +493,23 @@ pub struct PinCandidateConfig {
 
 impl Default for PinCandidateConfig {
     fn default() -> Self {
-        Self {
-            pins: BTreeMap::new(),
-        }
+        // rime-ice pins these three codes so that the custom phrase table does
+        // not put 呒/呣 above 吗/嘛 (both are filed under `m` there).
+        let pins = BTreeMap::from([
+            (
+                "d".to_string(),
+                vec!["的".to_string()],
+            ),
+            (
+                "m".to_string(),
+                vec!["吗".to_string(), "嘛".to_string()],
+            ),
+            (
+                "hm".to_string(),
+                vec!["后面".to_string()],
+            ),
+        ]);
+        Self { pins }
     }
 }
 
@@ -609,10 +698,27 @@ impl Config {
             }
         }
 
-        if self.script_translator.dictionaries.is_empty() {
+        if self.script_translator.dictionary.trim().is_empty() {
             return Err(ConfigError::Invalid(
-                "script_translator.dictionaries must not be empty".into(),
+                "script_translator.dictionary must not be empty".into(),
             ));
+        }
+        for (name, instance) in &self.translators {
+            if name.trim().is_empty() {
+                return Err(ConfigError::Invalid(
+                    "translators must have a non-empty instance name".into(),
+                ));
+            }
+            if instance.dictionary.trim().is_empty() {
+                return Err(ConfigError::Invalid(format!(
+                    "translators.{name}.dictionary must not be empty"
+                )));
+            }
+            if !instance.initial_quality.is_finite() {
+                return Err(ConfigError::Invalid(format!(
+                    "translators.{name}.initial_quality must be finite"
+                )));
+            }
         }
         if !self.script_translator.initial_quality.is_finite() {
             return Err(ConfigError::Invalid(
@@ -692,6 +798,84 @@ fn migrate_legacy_config(value: &mut serde_yaml::Value) {
         return;
     };
 
+    migrate_legacy_switches(map);
+    migrate_v1_config(map);
+}
+
+/// Bring a version 1 file up to `CONFIG_VERSION`.
+///
+/// Version 2 split the single pinyin dictionary into named dictionaries and
+/// added the translator instances that read them; a v1 file lists neither the
+/// instances nor a dictionary name, so it would keep loading only pinyin.
+fn migrate_v1_config(map: &mut serde_yaml::Mapping) {
+    let version = map
+        .get(serde_yaml::Value::String("version".into()))
+        .and_then(serde_yaml::Value::as_u64)
+        .unwrap_or(1) as u32;
+    if version >= CONFIG_VERSION {
+        return;
+    }
+
+    migrate_dictionary_list(map);
+    migrate_translator_list(map);
+    // A v1 file always wrote `pins: {}` (the empty default), which would
+    // shadow the pins that now ship by default.
+    if let Some(serde_yaml::Value::Mapping(section)) =
+        map.get_mut(serde_yaml::Value::String("pin_candidate".into()))
+    {
+        let key = serde_yaml::Value::String("pins".into());
+        if let Some(serde_yaml::Value::Mapping(pins)) = section.get(&key) {
+            if pins.is_empty() {
+                section.remove(&key);
+            }
+        }
+    }
+
+    map.insert(
+        serde_yaml::Value::String("version".into()),
+        serde_yaml::Value::Number(CONFIG_VERSION.into()),
+    );
+}
+
+/// Add the dictionary-bound translators a v1 `engine.translators` lacks.
+fn migrate_translator_list(map: &mut serde_yaml::Mapping) {
+    let Some(serde_yaml::Value::Sequence(translators)) =
+        map.get_mut(serde_yaml::Value::String("engine".into()))
+            .and_then(|engine| engine.as_mapping_mut())
+            .and_then(|engine| engine.get_mut(serde_yaml::Value::String("translators".into())))
+    else {
+        return;
+    };
+
+    for (after, name) in [
+        ("script_translator", "table_translator@melt_eng"),
+        ("table_translator@melt_eng", "table_translator@custom_phrase"),
+    ] {
+        let exists = translators
+            .iter()
+            .any(|value| value.as_str() == Some(name));
+        if exists {
+            continue;
+        }
+        let position = translators
+            .iter()
+            .position(|value| value.as_str() == Some(after))
+            .map(|index| index + 1)
+            .or_else(|| {
+                translators
+                    .iter()
+                    .position(|value| value.as_str() == Some("script_translator"))
+                    .map(|index| index + 1)
+            });
+        let value = serde_yaml::Value::String(name.to_string());
+        match position {
+            Some(index) if index <= translators.len() => translators.insert(index, value),
+            _ => translators.push(value),
+        }
+    }
+}
+
+fn migrate_legacy_switches(map: &mut serde_yaml::Mapping) {
     let full_width = map
         .remove(serde_yaml::Value::String("full_width".into()))
         .and_then(|value| value.as_bool());
@@ -716,6 +900,32 @@ fn migrate_legacy_config(value: &mut serde_yaml::Value) {
         switches.insert("ascii_punct".into(), (!full_punct).into());
     }
     map.insert("switches".into(), switches.into());
+}
+
+/// `script_translator.dictionaries: [8105, base, ext]` was a list, but the
+/// engine has always loaded exactly one compiled dictionary: rime merges
+/// imported tables at compile time. Keep old configs loadable.
+fn migrate_dictionary_list(map: &mut serde_yaml::Mapping) {
+    let Some(serde_yaml::Value::Mapping(section)) =
+        map.get_mut(serde_yaml::Value::String("script_translator".into()))
+    else {
+        return;
+    };
+    let key = serde_yaml::Value::String("dictionaries".into());
+    let Some(serde_yaml::Value::Sequence(list)) = section.remove(&key) else {
+        return;
+    };
+    // A list of several entries described the parts of one dictionary (they
+    // were merged at compile time by `import_tables`), so the merged name is
+    // the only faithful translation. A single entry was a literal name.
+    let chosen = match (list.len(), list.first().and_then(serde_yaml::Value::as_str)) {
+        (1, Some(name)) => name.to_string(),
+        _ => "rime_ice".to_string(),
+    };
+    section.insert(
+        serde_yaml::Value::String("dictionary".into()),
+        serde_yaml::Value::String(chosen),
+    );
 }
 
 fn validate_name_list(label: &str, names: &[String]) -> Result<(), ConfigError> {
@@ -859,6 +1069,111 @@ engine:
 
         config.menu.max_candidates = 2000;
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn translator_instances_get_their_own_dictionaries() {
+        let config = Config::default();
+        assert_eq!(config.script_translator.dictionary, "rime_ice");
+
+        let melt_eng = &config.translators["melt_eng"];
+        assert_eq!(melt_eng.dictionary, "melt_eng");
+        assert!(melt_eng.enable_completion, "melt → melts");
+        assert!(!melt_eng.enable_sentence);
+        assert!(!melt_eng.enable_user_dict);
+
+        let phrases = &config.translators["custom_phrase"];
+        assert_eq!(phrases.dictionary, "custom_phrase");
+        assert!(!phrases.enable_completion, "phrases match exactly");
+        assert!(phrases.initial_quality > melt_eng.initial_quality);
+
+        let translators = &config.engine.translators;
+        assert!(translators.contains(&"table_translator@melt_eng".to_string()));
+        assert!(translators.contains(&"table_translator@custom_phrase".to_string()));
+    }
+
+    #[test]
+    fn legacy_dictionary_list_is_migrated() {
+        let text = r#"
+version: 1
+script_translator:
+  dictionaries: [8105, base, ext]
+  initial_quality: 1.2
+"#;
+        let config = Config::from_yaml_str(text).unwrap();
+        // `8105` is parsed as a number, and the old list named the *parts* of
+        // rime-ice's merged dictionary, so the merged name is what to keep.
+        assert_eq!(config.script_translator.dictionary, "rime_ice");
+
+        let text = r#"
+version: 1
+script_translator:
+  dictionaries: [8105, rime_ice]
+"#;
+        let config = Config::from_yaml_str(text).unwrap();
+        assert_eq!(config.script_translator.dictionary, "rime_ice");
+    }
+
+    #[test]
+    fn invalid_translator_instance_is_rejected() {
+        let mut config = Config::default();
+        config.translators.get_mut("melt_eng").unwrap().dictionary = "  ".into();
+        assert!(config.validate().is_err());
+
+        let mut config = Config::default();
+        config.translators.get_mut("melt_eng").unwrap().initial_quality = f64::NAN;
+        assert!(config.validate().is_err());
+
+        let mut config = Config::default();
+        config.script_translator.dictionary = String::new();
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn version_1_config_gains_the_dictionary_translators() {
+        // A file written by the previous release: no `translators:` map, the
+        // old translator list, an empty pin list and a `dictionaries:` list.
+        let text = r#"
+version: 1
+engine:
+  processors: [speller]
+  segmentors: [abc_segmentor]
+  translators: [punct_translator, script_translator, date_translator, lunar_translator]
+  filters: [uniquifier]
+script_translator:
+  dictionaries: ['8105', base, ext]
+pin_candidate:
+  pins: {}
+"#;
+        let config = Config::from_yaml_str(text).unwrap();
+        assert_eq!(config.version, CONFIG_VERSION);
+        assert_eq!(config.script_translator.dictionary, "rime_ice");
+
+        let translators = &config.engine.translators;
+        let melt = translators
+            .iter()
+            .position(|name| name == "table_translator@melt_eng")
+            .expect("melt_eng is added");
+        let phrases = translators
+            .iter()
+            .position(|name| name == "table_translator@custom_phrase")
+            .expect("custom_phrase is added");
+        let script = translators
+            .iter()
+            .position(|name| name == "script_translator")
+            .unwrap();
+        let date = translators
+            .iter()
+            .position(|name| name == "date_translator")
+            .unwrap();
+        assert!(script < melt && melt < phrases && phrases < date);
+
+        // The empty pin list from the old default must not hide the new ones.
+        assert_eq!(config.pin_candidate.pins["m"], vec!["吗", "嘛"]);
+
+        // Saving writes version 2.
+        let saved = Config::default().to_yaml_string().unwrap();
+        assert!(saved.contains(&format!("version: {CONFIG_VERSION}")), "{saved}");
     }
 
     #[test]

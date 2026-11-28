@@ -53,13 +53,14 @@ async fn main() -> Result<()> {
     }
 
     let data_dir = args.data_dir.unwrap_or_else(dict::data_dir);
-    let dictionary = dict::load(&data_dir);
-
     let config_snapshot = yunshu_config::Config::load();
+    let dictionaries = dict::load_set(&data_dir, &config_snapshot);
+
     // The learned dictionary is process-wide: one in-memory copy, one writer.
     let user_dict = if config_snapshot.user_dict.enabled {
         let userdb_dir = yunshu_config::paths::userdb_dir();
-        dict::load_user_dict(dictionary.as_deref(), &userdb_dir)
+        let primary = dictionaries.as_ref().and_then(|set| set.primary());
+        dict::load_user_dict(primary.as_deref(), &userdb_dir)
     } else {
         None
     };
@@ -69,7 +70,7 @@ async fn main() -> Result<()> {
     let user_dict_for_shutdown = user_dict.clone();
 
     let config = Arc::new(Mutex::new(config_snapshot));
-    let factory = YunshuFactory::new(dictionary, user_dict, config);
+    let factory = YunshuFactory::new(dictionaries, user_dict, config);
     let address = bus::find_address()?;
     tracing::debug!(%address, "connecting to IBus bus");
 

@@ -164,7 +164,7 @@ version: 1
 engine:
   processors: [ascii_composer, recognizer, key_binder, speller, punctuator, selector, navigator, express_editor]
   segmentors: [ascii_segmentor, matcher, abc_segmentor, punct_segmentor, fallback_segmentor]
-  translators: [punct_translator, script_translator]
+  translators: [punct_translator, script_translator, table_translator@melt_eng, table_translator@custom_phrase, date_translator, lunar_translator]
   filters: [corrector, pin_cand_filter, reduce_english_filter, emoji, simplifier, uniquifier]
 
 switches:
@@ -182,11 +182,27 @@ speller:
     - abbrev/^([zcs]h).+$/$1/
 
 script_translator:
-  dictionaries: [8105, base, ext]
+  dictionary: rime_ice      # 主词典（rime-ice 的 import_tables 在编译期合并）
   enable_completion: true
   enable_sentence: true
   enable_user_dict: true
   initial_quality: 1.2
+
+# 额外词典：每个实例绑定一份编译好的词典和它自己的权重。
+# `table_translator@melt_eng` → 这里的 melt_eng 段。
+translators:
+  melt_eng:                 # 英文词库（码 = 单词本身）
+    dictionary: melt_eng
+    initial_quality: 3.0    # 对数权重刻度下校准过的值，见下文
+    enable_completion: true # melt → melts/melted/melting
+    enable_sentence: false
+    enable_user_dict: false
+  custom_phrase:            # custom_phrase.txt（码可任意起）
+    dictionary: custom_phrase
+    initial_quality: 99.0
+    enable_completion: false
+    enable_sentence: false
+    enable_user_dict: false
 
 menu:
   page_size: 7
@@ -197,9 +213,13 @@ user_dict:
   enabled: true
   path: userdb
 
-# 置顶候选：编码 → 词语列表
+# 置顶候选：编码 → 词语列表（这三个是 rime-ice 的默认值，
+# 用来把 custom_phrase 里的 呒/呣 压到 吗/嘛 之后）
 pin_candidate:
-  pins: {}
+  pins:
+    d: [的]
+    m: [吗, 嘛]
+    hm: [后面]
 
 # 降低英文候选位置
 reduce_english:
@@ -221,8 +241,12 @@ emoji:
   inherit_comment: false
 ```
 
-旧版只有 `full_width` / `full_punct` 的配置文件会在加载时自动迁移。
-配置带版本号和严格字段校验，拼错字段会在日志中报错。
+配置带版本号（当前 `version: 2`）：版本 1 的文件在读取时自动迁移——旧的
+`dictionaries: [8105, base, ext]` 变成 `dictionary: rime_ice`、
+`engine.translators` 补上 `table_translator@melt_eng` / `custom_phrase`、
+旧默认写出的空 `pin_candidate.pins` 不再遮蔽新的默认置顶词。更早的
+`full_width` / `full_punct` 顶层开关同样在加载时迁移。
+配置有严格字段校验，拼错字段会在日志中报错。
 路径可以用 `$YUNSHU_CONFIG_DIR`（目录）或 `$YUNSHU_CONFIG`（文件）覆盖。
 
 引擎在 `FocusIn` 时重新读取该文件，所以改完设置后切换一下输入框即可生效。
@@ -234,7 +258,7 @@ emoji:
 |---|---|
 | `$YUNSHU_DATA_DIR` | 覆盖数据目录（测试用） |
 | `$XDG_DATA_HOME/yunshu` | 默认数据目录（通常 `~/.local/share/yunshu`） |
-| `pinyin.prism.bin` / `pinyin.table.bin` | `yunshu-cli deploy` 生成的二进制词典 |
+| `<name>.prism.bin` / `<name>.table.bin` | 每部词典一对：`rime_ice`、`melt_eng`、`custom_phrase`（旧部署的 `pinyin.*` 仍会被识别） |
 | `dicts/*.dict.yaml` | 源词典（从 rime-ice 复制进来，不从其配置目录读取） |
 | `build/` / `userdb/` / `opencc/` | 预留：编译产物、用户词典、转换表 |
 
@@ -250,6 +274,34 @@ yunshu-cli deploy
 重复执行默认跳过已存在文件，`--force` 覆盖。
 
 引擎**不在启动路径上编译词典**：`deploy` 离线完成，避免首键卡顿。
+
+### 多词典
+
+rime 把每个 translator 实例绑到**一部词典**上，因为它们的码不是同一套字符：
+
+| 实例 | 词典 | 码 | `initial_quality` |
+|---|---|---|---|
+| `script_translator` | `rime_ice` | 拼音音节 | 1.2 |
+| `table_translator@melt_eng` | `melt_eng` | 英文单词本身 | 3.0 |
+| `table_translator@custom_phrase` | `custom_phrase` | 任意串（`m`、`u`、`ig`…） | 99.0 |
+
+它们不能共用一张表：`Dictionary::lookup_words` 会先把码按音节查 prism，
+`hello`、`m`、`ig` 在拼音 prism 里根本不存在。所以每部词典编译成自己的
+`<name>.prism.bin` / `<name>.table.bin`，各自有 prism 和排序空间，
+候选在 `Menu` 层按 quality 归并。
+
+- `deploy` 会按配置里的 `script_translator.dictionary` 和
+  `translators.*.dictionary` 找源文件（`dicts/` 下按名字递归查找
+  `<name>.dict.yaml` / `<name>.txt`），逐部编译。缺哪部就跳过并提示。
+- 主词典（拼音）由 `script_translator.dictionary` 决定，同时供兜底查询和
+  用户词典使用；旧部署的 `pinyin.*` 仍能被识别，升级不会丢候选。
+- `custom_phrase.txt` 是 rime 的 `tabledb` 文本格式（`词<TAB>码[<TAB>权重]`），
+  不需要 `.dict.yaml` 头，由 `compile_table_text` 单独编译。
+- 关于 `initial_quality`：rime-ice 的 1.1 / 99 是在 librime 的表权重刻度上写的，
+  yunshu 统一用 `ln(weight)`，所以 `melt_eng` 取 3.0，让英文整词排在普通词组
+  之前、补全候选排在常见汉字之后；`custom_phrase` 仍是 99。
+- 补全（`melt` → `melts`/`melted`）由词典自己的 prism 展开最后一个音节，
+  候选带 `remaining_code_length`，比整词多扣一档分数。
 
 ### 候选转换（emoji / 简繁）
 
@@ -291,8 +343,8 @@ mmap 后引擎常驻内存约 16 MB。
 
 - **一个进程、多个 Engine 对象**：`ibus-daemon` 启动一次 `yunshu-engine`，
   每个输入上下文对应一个 `org.freedesktop.IBus.Engine` 对象。
-- **词典共享**：所有 Engine 共享同一个 `Arc<Dictionary>`，不会按上下文克隆
-  几十 MB 的 prism/table。
+- **词典共享**：所有 Engine 共享同一个 `Arc<DictionarySet>`（`rime_ice` /
+  `melt_eng` / `custom_phrase`），不会按上下文克隆几十 MB 的 prism/table。
 - **Table 使用 mmap**：二进制词典是偏移式扁平布局，运行时直接 `mmap`
   查询，不再解析成几十万个小 `Vec`。542k 词条时加载从 0.77s / 144MB RSS
   降到 ~0s / 13MB（见 `docs/migration-from-tapkey.md`）。
@@ -308,6 +360,11 @@ mmap 后引擎常驻内存约 16 MB。
 ## 已知限制
 
 - 候选窗口样式完全由系统面板决定（GNOME Shell / ibus-ui-gtk3），不可定制。
+- 跨词典的绝对排序与 rime-ice 不是逐条一致：`melt`/`mel` 这类输入下英文整词
+  会排在 `木耳领` 之前（rime 相反）。这来自两边权重刻度不同
+  （`ln(weight)` vs librime 的表权重），拼音页与英文页各自与 rime 对齐。
+- `melt_eng` 编译约 25 秒（23000 个“音节”的 double-array 构建），
+  全量 `deploy`（rime_ice + melt_eng + custom_phrase）约 1 分钟。
 - 全局引擎对应的那个 engine 对象会随 daemon 存活（正常现象），
   其他输入上下文的 engine 对象在上下文销毁时通过
   `org.freedesktop.IBus.Service.Destroy` 回收。

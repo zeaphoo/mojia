@@ -226,9 +226,14 @@ impl DoubleArrayTrie {
         queue.push_back((state, prefix.to_string()));
 
         while let Some((current_state, s)) = queue.pop_front() {
-            if self.base[current_state] < 0 {
+            // A key may be both a prefix of other keys and a key itself
+            // (`melt` and `melts`), so terminals are reported from the value
+            // table, not inferred from "no children".
+            if self.get_value(current_state).is_some() {
                 result.push(s.clone());
-                continue; // terminal state, no children
+            }
+            if self.base[current_state] < 0 {
+                continue; // leaf: no children to expand
             }
             let base_val = self.base[current_state] as usize;
             for c in 0u8..=255u8 {
@@ -627,6 +632,22 @@ mod tests {
         assert_eq!(trie.exact_match_search("zhong"), Some(3));
         assert_eq!(trie.exact_match_search("guo"), Some(4));
         assert_eq!(trie.exact_match_search("notfound"), None);
+    }
+
+    #[test]
+    fn keys_with_prefix_includes_inner_terminals() {
+        // `melt` is both a key and a prefix of `melts`/`melted`; a completion
+        // lookup has to see all three.
+        let keys = vec![
+            ("melt".to_string(), 0),
+            ("melts".to_string(), 1),
+            ("melted".to_string(), 2),
+            ("melon".to_string(), 3),
+        ];
+        let trie = DoubleArrayTrie::build(&keys);
+        let mut found = trie.keys_with_prefix("melt");
+        found.sort();
+        assert_eq!(found, vec!["melt", "melted", "melts"]);
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use yunshu_config::Config;
 
 use yunshu_core::dict::user_dictionary::UserDictionary;
-use yunshu_core::Dictionary;
+use yunshu_core::DictionarySet;
 use zbus::zvariant::ObjectPath;
 use zbus::{fdo, Connection};
 
@@ -18,7 +18,7 @@ use super::ENGINE_INTERFACES;
 const ENGINE_PATH_PREFIX: &str = "/org/freedesktop/IBus/Engine";
 
 pub struct YunshuFactory {
-    dictionary: Option<Arc<Dictionary>>,
+    dictionaries: Option<Arc<DictionarySet>>,
     /// Learned dictionary shared by every input context of the process.
     user_dict: Option<Arc<std::sync::RwLock<UserDictionary>>>,
     config: Arc<Mutex<Config>>,
@@ -27,12 +27,12 @@ pub struct YunshuFactory {
 
 impl YunshuFactory {
     pub fn new(
-        dictionary: Option<Arc<Dictionary>>,
+        dictionaries: Option<Arc<DictionarySet>>,
         user_dict: Option<Arc<std::sync::RwLock<UserDictionary>>>,
         config: Arc<Mutex<Config>>,
     ) -> Self {
         Self {
-            dictionary,
+            dictionaries,
             user_dict,
             config,
             next_id: AtomicU64::new(1),
@@ -55,7 +55,7 @@ impl YunshuFactory {
             .map_err(|e| fdo::Error::Failed(format!("bad object path: {e}")))?;
 
         let engine = YunshuEngine::new(
-            self.dictionary.clone(),
+            self.dictionaries.clone(),
             self.user_dict.clone(),
             Arc::clone(&self.config),
         );

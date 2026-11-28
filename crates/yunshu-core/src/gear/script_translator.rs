@@ -115,6 +115,9 @@ impl ScriptTranslator {
 
 impl Translator for ScriptTranslator {
     fn set_user_dict(&mut self, dict: Arc<RwLock<UserDictionary>>) {
+        if !self.options.enable_user_dict {
+            return;
+        }
         self.user_dict = Some(dict);
     }
 

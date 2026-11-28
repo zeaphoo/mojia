@@ -34,9 +34,9 @@ const INPUTS: &[&str] = &[
 
 fn deployed_engine(config: &Config) -> Option<PinyinEngine> {
     let dir = data_dir()?;
-    let dictionary = dict::load(&dir)?;
-    Some(PinyinEngine::with_schema_shared(
-        Some(dictionary),
+    let dictionaries = dict::load_set(&dir, config)?;
+    Some(PinyinEngine::with_dictionaries_shared(
+        dictionaries,
         schema_from_config(config),
     ))
 }
@@ -97,6 +97,46 @@ fn emoji_candidates_match_rime_ice() {
         got.iter().all(|text| !text.contains('👋')),
         "emoji leaked with the switch off: {got:?}"
     );
+}
+
+#[test]
+#[ignore = "needs a deployed dictionary; run with --ignored --nocapture"]
+fn english_and_phrase_dictionaries_match_rime_ice() {
+    let config = Config::default();
+    let Some(mut engine) = deployed_engine(&config) else {
+        eprintln!("no deployed dictionary; run `yunshu-cli deploy` first");
+        return;
+    };
+    engine.context_mut().set_option("emoji", true);
+
+    // Reference output from librime 1.10 + rime-ice:
+    //   hello -> hello 合理了哦 合理了 …
+    //   melt  -> 木耳领 mel melt melee melon melts …
+    //   m     -> 吗 嘛 呒 呣 没 面 明
+    //   u     -> 有 🈶 又 由 up 🆙 us
+    for (input, expected_first) in [("hello", "hello"), ("m", "吗"), ("u", "有")] {
+        let got = candidates(&mut engine, input);
+        assert_eq!(
+            got.first().map(String::as_str),
+            Some(expected_first),
+            "candidates for {input}: {got:?}"
+        );
+    }
+
+    // Completions come from the English dictionary: `melt` keeps exact first
+    // and offers the words that extend it.
+    let got = candidates(&mut engine, "melt");
+    assert_eq!(got.first().map(String::as_str), Some("melt"), "{got:?}");
+    for word in ["melts", "melted", "melting"] {
+        assert!(
+            got.iter().any(|text| text == word),
+            "{word} missing: {got:?}"
+        );
+    }
+
+    // Pinyin pages are not invaded by English completions.
+    let got = candidates(&mut engine, "ni");
+    assert_eq!(got.first().map(String::as_str), Some("你"), "{got:?}");
 }
 
 #[test]

@@ -218,6 +218,53 @@ impl EntryCollector {
         });
     }
 
+    /// Collect a plain `tabledb` text file (rime's `custom_phrase.txt`).
+    ///
+    /// Format: `text<TAB>code[<TAB>weight]`, one entry per line, `#` lines are
+    /// comments (including rime's `#@/db_name` directives). Codes are free-form
+    /// and may span several space-separated tokens, which is why this file
+    /// cannot be merged into the pinyin dictionary's prism.
+    pub fn collect_table_text(&mut self, path: &Path) -> Result<(), CollectionError> {
+        let content = fs::read_to_string(path)
+            .map_err(|e| CollectionError::Io(format!("reading {:?}: {}", path, e)))?;
+
+        for (index, line) in content.lines().enumerate() {
+            let line = line.trim_end_matches(['\r', '\n']);
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+
+            let mut fields = trimmed.split('\t');
+            let Some(text) = fields.next().map(str::trim).filter(|t| !t.is_empty()) else {
+                self.skipped += 1;
+                continue;
+            };
+            let Some(code) = fields.next().map(str::trim).filter(|c| !c.is_empty()) else {
+                return Err(CollectionError::Parse(format!(
+                    "{:?}:{}: missing code column",
+                    path, index + 1
+                )));
+            };
+            let weight = fields
+                .next()
+                .and_then(|w| w.trim().parse::<f64>().ok())
+                .unwrap_or(0.0);
+
+            let mut raw_code = RawCode::new();
+            for syllable in code.split_whitespace() {
+                raw_code.push(syllable);
+            }
+            if raw_code.is_empty() {
+                self.skipped += 1;
+                continue;
+            }
+            self.add_entry(text.to_string(), raw_code, weight);
+        }
+
+        Ok(())
+    }
+
     /// Resolve code-less entries after all dictionaries have been collected.
     ///
     /// rime-ice's `tencent.dict.yaml` has only `text` and `weight`; its codes

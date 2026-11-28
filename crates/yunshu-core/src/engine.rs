@@ -15,7 +15,7 @@ use crate::context::Context;
 use crate::dict::user_dictionary::UserDictionary;
 use crate::dict::user_db::UserDb;
 use crate::dict_entry::DictEntry;
-use crate::dict_loader::Dictionary;
+use crate::dict_loader::{Dictionary, DictionarySet};
 use crate::key_event::{KeyEvent, Modifier};
 use crate::menu::Menu;
 use crate::processor::{Filter, ProcessResult, Processor, Segmentor, Translator};
@@ -44,8 +44,10 @@ pub struct PinyinEngine {
     preedit_display: String,
     caret: i32,
 
-    // ── Dictionary ──
-    dictionary: Option<Arc<Dictionary>>,
+    // ── Dictionaries ──
+    /// Named, compiled dictionaries. The primary one backs the fallback query
+    /// and the user dictionary; each translator instance may bind another.
+    dictionaries: Arc<DictionarySet>,
     /// Shared learned user dictionary.
     user_dict: Option<Arc<RwLock<UserDictionary>>>,
 
@@ -69,12 +71,12 @@ impl PinyinEngine {
     /// prism/table can be tens of megabytes, so cloning per context is wasteful.
     pub fn new_with_shared_dictionary(dictionary: Arc<Dictionary>) -> Self {
         let schema = Schema::default_pinyin();
-        Self::build(Some(dictionary), schema)
+        Self::build(Arc::new(DictionarySet::single(dictionary)), schema)
     }
 
     /// Create engine with explicit schema.
     pub fn with_schema(dictionary: Option<Dictionary>, schema: Schema) -> Self {
-        Self::build(dictionary.map(Arc::new), schema)
+        Self::with_schema_shared(dictionary.map(Arc::new), schema)
     }
 
     /// Create an engine with an explicit schema and a shared dictionary.
@@ -82,14 +84,32 @@ impl PinyinEngine {
         dictionary: Option<Arc<Dictionary>>,
         schema: Schema,
     ) -> Self {
-        Self::build(dictionary, schema)
+        let dictionaries = match dictionary {
+            Some(dictionary) => DictionarySet::single(dictionary),
+            None => DictionarySet::new(),
+        };
+        Self::build(Arc::new(dictionaries), schema)
     }
 
-    fn build(dictionary: Option<Arc<Dictionary>>, schema: Schema) -> Self {
+    /// Create an engine over several named dictionaries (rime's
+    /// `script_translator` + `table_translator@<name>` setup).
+    pub fn with_dictionaries(dictionaries: DictionarySet, schema: Schema) -> Self {
+        Self::build(Arc::new(dictionaries), schema)
+    }
+
+    /// Like [`PinyinEngine::with_dictionaries`], sharing a loaded set.
+    pub fn with_dictionaries_shared(
+        dictionaries: Arc<DictionarySet>,
+        schema: Schema,
+    ) -> Self {
+        Self::build(dictionaries, schema)
+    }
+
+    fn build(dictionaries: Arc<DictionarySet>, schema: Schema) -> Self {
         crate::setup::initialize();
 
         let (processors, segmentors, translators, filters) =
-            Self::instantiate_components(&schema, &dictionary);
+            Self::instantiate_components(&schema, &dictionaries);
 
         let pipeline_active = !processors.is_empty()
             || !segmentors.is_empty()
@@ -105,7 +125,7 @@ impl PinyinEngine {
             candidate_texts: Vec::new(),
             preedit_display: String::new(),
             caret: 0,
-            dictionary,
+            dictionaries,
             user_dict: None,
             input: String::new(),
             candidates: Vec::new(),
@@ -115,7 +135,7 @@ impl PinyinEngine {
 
     fn instantiate_components(
         schema: &Schema,
-        dictionary: &Option<Arc<Dictionary>>,
+        dictionaries: &DictionarySet,
     ) -> (
         Vec<Box<dyn Processor>>,
         Vec<Box<dyn Segmentor>>,
@@ -170,12 +190,12 @@ impl PinyinEngine {
                 // Create dictionary-aware translators with the dictionary
                 match klass.as_str() {
                     "script_translator" | "r10n_translator" => {
+                        let (dictionary, options) =
+                            translator_instance(schema, dictionaries, &ns);
                         if let Some(dict) = dictionary {
                             Some(Box::new(
                                 crate::gear::ScriptTranslator::new_with_dict_and_options(
-                                    ticket,
-                                    Arc::clone(dict),
-                                    schema.translator_options.clone(),
+                                    ticket, dict, options,
                                 ),
                             ) as Box<dyn Translator>)
                         } else {
@@ -197,13 +217,13 @@ impl PinyinEngine {
                         ),
                     ) as Box<dyn Translator>),
                     "table_translator" => {
-                        if let Some(dict) = dictionary {
-                            Some(Box::new(crate::gear::TableTranslator::new_with_dict(
-                                ticket, Arc::clone(dict),
-                            )) as Box<dyn Translator>)
-                        } else {
-                            reg.create_translator(&klass, ticket)
-                        }
+                        let (dictionary, options) =
+                            translator_instance(schema, dictionaries, &ns);
+                        Some(Box::new(
+                            crate::gear::TableTranslator::new_with_options(
+                                ticket, dictionary, options,
+                            ),
+                        ) as Box<dyn Translator>)
                     }
                     _ => reg.create_translator(&klass, ticket),
                 }
@@ -361,7 +381,7 @@ impl PinyinEngine {
         //    fall back to direct dictionary lookup until ScriptTranslator is wired.
         let has_real_candidates = self.candidate_texts.iter().any(|t| t != &self.input);
         if !has_real_candidates {
-            if let Some(dict) = self.dictionary.clone() {
+            if let Some(dict) = self.dictionaries.primary() {
                 self.fallback_query(&dict);
             }
         }
@@ -443,7 +463,7 @@ impl PinyinEngine {
 
     /// Fallback direct lookup (used when pipeline components aren't registered).
     fn compose_fallback(&mut self) {
-        if let Some(dict) = self.dictionary.clone() {
+        if let Some(dict) = self.dictionaries.primary() {
             self.fallback_query(&dict);
         } else {
             self.candidates.clear();
@@ -593,7 +613,8 @@ impl PinyinEngine {
     /// Prefer [`load_user_dictionary`] when several engine contexts should
     /// share one user dictionary (as the IBus frontend does).
     pub fn load_user_dictionary(&mut self, path: &Path) -> bool {
-        match load_user_dictionary(self.dictionary.as_deref(), path) {
+        let primary = self.dictionaries.primary();
+        match load_user_dictionary(primary.as_deref(), path) {
             Some(dict) => {
                 self.set_user_dictionary(dict);
                 true
@@ -623,7 +644,7 @@ impl PinyinEngine {
         if normalize(text) == normalize(&self.input) {
             return;
         }
-        let code = if let Some(dictionary) = self.dictionary.clone() {
+        let code = if let Some(dictionary) = self.dictionaries.primary() {
             let graph = Syllabifier::new().build_syllable_graph(&self.input, dictionary.prism());
             self.build_preedit_from_graph(&graph, &dictionary)
         } else {
@@ -675,13 +696,20 @@ impl PinyinEngine {
     /// Access the schema.
     pub fn schema(&self) -> &Schema { &self.schema }
 
-    /// Access the dictionary.
-    pub fn dictionary(&self) -> Option<&Dictionary> { self.dictionary.as_deref() }
+    /// Access the primary dictionary.
+    pub fn dictionary(&self) -> Option<Arc<Dictionary>> {
+        self.dictionaries.primary()
+    }
+
+    /// Access the loaded dictionaries.
+    pub fn dictionaries(&self) -> &DictionarySet {
+        &self.dictionaries
+    }
 
     /// Set the schema and rebuild pipeline.
     pub fn set_schema(&mut self, schema: Schema) {
         let (processors, segmentors, translators, filters) =
-            Self::instantiate_components(&schema, &self.dictionary);
+            Self::instantiate_components(&schema, &self.dictionaries);
         self.processors = processors;
         self.segmentors = segmentors;
         self.translators = translators;
@@ -690,6 +718,29 @@ impl PinyinEngine {
             || !self.segmentors.is_empty()
             || !self.translators.is_empty();
         self.schema = schema;
+    }
+}
+
+/// Resolve one translator instance to its dictionary and options.
+///
+/// `instance` is the name after `@` (`melt_eng` in
+/// `table_translator@melt_eng`); an empty name means the main translator, which
+/// uses the schema-wide options and the primary dictionary.
+fn translator_instance(
+    schema: &Schema,
+    dictionaries: &DictionarySet,
+    instance: &str,
+) -> (Option<Arc<Dictionary>>, crate::gear::TranslatorOptions) {
+    match schema.translator_instances.get(instance) {
+        Some(binding) => {
+            let dictionary = binding
+                .dictionary
+                .as_deref()
+                .and_then(|name| dictionaries.get(name))
+                .or_else(|| dictionaries.primary());
+            (dictionary, binding.options.clone())
+        }
+        None => (dictionaries.primary(), schema.translator_options.clone()),
     }
 }
 
@@ -1307,6 +1358,71 @@ use std::sync::{Arc, RwLock};
         assert!(!engine.processors.is_empty(), "should have processors");
         assert!(!engine.segmentors.is_empty(), "should have segmentors");
         assert!(!engine.translators.is_empty(), "should have translators");
+    }
+
+    /// A dictionary whose codes are whole English words, like `melt_eng`.
+    fn make_word_dictionary(words: &[&str]) -> Dictionary {
+        let syllabary: std::collections::BTreeSet<String> =
+            words.iter().map(|word| word.to_string()).collect();
+        let prism = Prism::build(&syllabary, None);
+        let syl_vec: Vec<String> = syllabary.into_iter().collect();
+
+        let mut vocab: BTreeMap<Code, Vec<Arc<ShortDictEntry>>> = BTreeMap::new();
+        for word in words {
+            let id = prism.get_syllable_id(word).unwrap();
+            let code = Code::from_slice(&[id]);
+            vocab
+                .entry(code.clone())
+                .or_default()
+                .push(Arc::new(ShortDictEntry::new(word, code, 100.0)));
+        }
+
+        let table = Table::build(&syl_vec, &vocab);
+        Dictionary::new(prism, table)
+    }
+
+    /// Two dictionaries, one translator instance each: the pinyin segment
+    /// keeps its Chinese candidates and English words come from their own
+    /// table, merged by candidate quality.
+    #[test]
+    fn translators_read_their_own_dictionary() {
+        let mut dictionaries = DictionarySet::new();
+        dictionaries.insert("pinyin", Arc::new(make_test_dictionary()));
+        dictionaries.insert(
+            "english",
+            Arc::new(make_word_dictionary(&["hello", "help", "hellos"])),
+        );
+
+        let mut schema = Schema::default_pinyin();
+        schema.engine_translators = vec![
+            "script_translator".to_string(),
+            "table_translator@english".to_string(),
+        ];
+        schema.engine_filters = vec!["uniquifier".to_string()];
+        schema.translator_instances.insert(
+            "english".to_string(),
+            crate::schema::TranslatorInstance {
+                dictionary: Some("english".to_string()),
+                options: crate::gear::TranslatorOptions {
+                    enable_completion: true,
+                    initial_quality: 3.0,
+                    ..crate::gear::TranslatorOptions::default()
+                },
+            },
+        );
+
+        let mut engine = PinyinEngine::with_dictionaries(dictionaries, schema);
+
+        // Pinyin input still comes from the pinyin dictionary.
+        let snapshot = engine.compose_input("nihao");
+        let texts: Vec<&str> = snapshot.candidates.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(texts.first(), Some(&"你好"), "candidates: {texts:?}");
+
+        // English input comes from the English dictionary, exact match first.
+        let snapshot = engine.compose_input("hello");
+        let texts: Vec<&str> = snapshot.candidates.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(texts.first(), Some(&"hello"), "candidates: {texts:?}");
+        assert!(texts.iter().any(|text| *text == "hellos"), "completion: {texts:?}");
     }
 
     /// `count` distinct single characters, all read as `ni`.

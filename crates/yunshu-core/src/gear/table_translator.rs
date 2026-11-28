@@ -21,6 +21,9 @@ use crate::translation::Translation;
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
+/// Score penalty for a completion (`melt` → `melts`) in the log-weight scale.
+const COMPLETION_PENALTY: f64 = 2.5;
+
 /// Symbol marking a constructed (encoder-generated) entry.
 const UNITY_SYMBOL: &str = " \u{262f} ";
 
@@ -123,8 +126,24 @@ impl TableTranslation {
             "table"
         };
 
-        let quality = (entry.weight as f64).exp()
-            + if incomplete { -1.0 } else { 0.0 }
+        // Same scale as the script translator (`ln(weight)`), so candidates
+        // from different dictionaries can be merged: the per-instance
+        // `initial_quality` is what puts English below pinyin and custom
+        // phrases above both.
+        //
+        // librime penalises a completion by 1.0, but its table weights are on a
+        // different scale; here a 1.0 penalty would let `ma` → `made`, `many`…
+        // outrank rare characters such as 杩/孖, which rime does not do. The
+        // penalty is therefore larger, and `melt_eng`'s `initial_quality`
+        // (3.0) is calibrated so exact English words surface first while
+        // completions stay behind the common Chinese candidates.
+        let quality = entry.weight.max(1.0).ln()
+            + self.options.initial_quality
+            + if incomplete {
+                -COMPLETION_PENALTY
+            } else {
+                0.0
+            }
             + if is_user_phrase { 0.5 } else { 0.0 };
 
         Some(Arc::new(Candidate {
@@ -170,7 +189,7 @@ impl Translation for TableTranslation {
             Some(c) => c,
             None => return -1,
         };
-        b.quality.partial_cmp(&a.quality).map_or(0, |o| match o {
+        a.quality.partial_cmp(&b.quality).map_or(0, |o| match o {
             Ordering::Less => 1,
             Ordering::Greater => -1,
             Ordering::Equal => 0,
@@ -197,10 +216,6 @@ pub struct TableTranslator {
     options: TranslatorOptions,
     dictionary: Option<Arc<Dictionary>>,
     user_dict: Option<UserDictionary>,
-    enable_sentence: bool,
-    enable_completion: bool,
-    max_homographs: usize,
-    initial_quality: f64,
 }
 
 impl TableTranslator {
@@ -210,10 +225,6 @@ impl TableTranslator {
             options: TranslatorOptions::default(),
             dictionary: None,
             user_dict: None,
-            enable_sentence: true,
-            enable_completion: true,
-            max_homographs: 1,
-            initial_quality: 0.0,
         }
     }
 
@@ -223,14 +234,31 @@ impl TableTranslator {
             options: TranslatorOptions::default(),
             dictionary: Some(dictionary),
             user_dict: None,
-            enable_sentence: true,
-            enable_completion: true,
-            max_homographs: 1,
-            initial_quality: 0.0,
+        }
+    }
+
+    /// Bind a dictionary and the options of this translator instance.
+    ///
+    /// rime-ice's `table_translator` instances differ only in these two things:
+    /// `melt_eng` reads the English word list with `initial_quality: 1.1`,
+    /// `custom_phrase` reads the phrase table with `99` and no completion.
+    pub fn new_with_options(
+        ticket: Ticket,
+        dictionary: Option<Arc<Dictionary>>,
+        options: TranslatorOptions,
+    ) -> Self {
+        TableTranslator {
+            ticket,
+            options,
+            dictionary,
+            user_dict: None,
         }
     }
 
     pub fn set_user_dict(&mut self, user_dict: UserDictionary) {
+        if !self.options.enable_user_dict {
+            return;
+        }
         self.user_dict = Some(user_dict);
     }
 
@@ -244,7 +272,11 @@ impl TableTranslator {
 
         // Query system dictionary
         let mut sys_iter = UserDictEntryIterator::new();
-        let entries = dict.lookup_words(code);
+        let entries = if self.options.enable_completion {
+            dict.lookup_words_with_completion(code)
+        } else {
+            dict.lookup_words(code)
+        };
         for e in entries {
             sys_iter.add(e);
         }
@@ -387,6 +419,43 @@ mod tests {
         let segment = make_segment(0, 0);
         let result = translator.query("", &segment);
         assert!(result.is_none());
+    }
+
+    #[test]
+    fn instance_options_rank_and_limit_candidates() {
+        // One dictionary with two codes; a phrase table (99) must outrank the
+        // same entries bound with a small quality, and no-completion keeps
+        // `a` from matching `ab`.
+        let dict = Arc::new(make_test_dict());
+
+        let mut phrase_options = TranslatorOptions::default();
+        phrase_options.initial_quality = 99.0;
+        phrase_options.enable_completion = false;
+        let phrase = TableTranslator::new_with_options(
+            Ticket::null(),
+            Some(Arc::clone(&dict)),
+            phrase_options,
+        );
+        let segment = make_segment(0, 1);
+        let candidate = phrase.query("a", &segment).unwrap().peek().unwrap();
+        assert_eq!(candidate.text, "日");
+        assert!((candidate.quality - (500.0f64).ln() - 99.0).abs() < 1e-6);
+
+        // Completion is opt-in: with it on, the code `a` also matches `ab`.
+        let mut with_completion = TranslatorOptions::default();
+        with_completion.enable_completion = true;
+        let translator = TableTranslator::new_with_options(
+            Ticket::null(),
+            Some(Arc::clone(&dict)),
+            with_completion,
+        );
+        let mut translation = translator.query("a", &segment).unwrap();
+        let mut texts = Vec::new();
+        while let Some(candidate) = translation.take() {
+            texts.push(candidate.text.clone());
+        }
+        assert!(texts.contains(&"日".to_string()));
+        assert!(texts.contains(&"明".to_string()), "completion is enabled: {texts:?}");
     }
 
     #[test]

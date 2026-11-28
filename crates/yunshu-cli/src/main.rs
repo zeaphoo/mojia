@@ -7,12 +7,13 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use yunshu_core::{compile_dict, save_compiled_dict};
+use yunshu_config::Config;
 use yunshu_core::Dictionary;
+use yunshu_core::{compile_dict, compile_table_text, parse_dict_settings, save_compiled_dict};
 
 mod data;
 mod selftest;
-use yunshu_engine::dict::{data_dir, prism_path, table_path};
+use yunshu_engine::dict::{data_dir, deployed_names, prism_path, table_path};
 
 /// Minimal dictionary shipped for smoke tests / first run.
 const MINI_DICT: &str = include_str!("../../../data/mini.dict.yaml");
@@ -86,55 +87,204 @@ fn main() -> Result<()> {
     }
 }
 
+/// One dictionary to compile: the name the engine will load it under and the
+/// source file it comes from.
+struct DictionarySource {
+    name: String,
+    path: PathBuf,
+}
+
 fn deploy(dir: &Path, dict: Option<PathBuf>, force_mini: bool) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
 
-    let source = match dict {
-        Some(path) => path,
-        None if force_mini => write_mini_dict(dir)?,
-        None => match first_dict(dir)? {
-            Some(path) => path,
-            None => write_mini_dict(dir)?,
+    let config = Config::load();
+    let dicts_dir = dir.join("dicts");
+    let mut sources = Vec::new();
+
+    let primary = match dict {
+        Some(path) => Some(path),
+        None if force_mini => Some(write_mini_dict(dir)?),
+        None => match find_source(&dicts_dir, &config.script_translator.dictionary) {
+            Some(path) => Some(path),
+            None => first_dict(dir)?,
         },
     };
-
-    if !source.exists() {
-        bail!("dictionary source not found: {}", source.display());
+    if let Some(path) = primary {
+        let source = dictionary_source(&path, &config.script_translator.dictionary)?;
+        sources.push(source);
+    } else {
+        sources.push(dictionary_source(&write_mini_dict(dir)?, "mini")?);
     }
 
-    let root = source.parent().unwrap_or_else(|| Path::new("."));
-    println!("compiling {} ...", source.display());
+    // Every translator instance that binds a dictionary gets its own pair:
+    // rime-ice's English word list and custom phrase table live in separate
+    // prisms because their codes are not pinyin syllables.
+    for (instance, binding) in &config.translators {
+        let name = binding.dictionary.trim();
+        if name.is_empty() || sources.iter().any(|source| source.name == name) {
+            continue;
+        }
+        match find_source(&dicts_dir, name) {
+            Some(path) => sources.push(dictionary_source(&path, name)?),
+            None => println!(
+                "skipping translator {instance}: dictionary {name:?} not found under {}",
+                dicts_dir.display()
+            ),
+        }
+    }
+
+    println!("deploying {} dictionaries:", sources.len());
     let started = std::time::Instant::now();
-    let compiled = compile_dict(&source, root)
-        .with_context(|| format!("compiling {}", source.display()))?;
-
-    let (prism, table) = (prism_path(dir), table_path(dir));
-    save_compiled_dict(&compiled, &prism, &table).context("writing compiled dictionary")?;
-
+    let mut entries = 0;
+    for source in &sources {
+        entries += compile_source(dir, source)?;
+    }
     println!(
-        "compiled {} entries ({} skipped) from {} syllables in {:.2}s",
-        compiled.num_entries,
-        compiled.skipped,
-        compiled.syllabary.len(),
+        "compiled {entries} entries from {} dictionaries in {:.2}s",
+        sources.len(),
         started.elapsed().as_secs_f32(),
     );
-    println!("  prism: {}", prism.display());
-    println!("  table: {}", table.display());
+    Ok(())
+}
+
+/// Compile one source file into `<name>.prism.bin` / `<name>.table.bin`.
+fn compile_source(dir: &Path, source: &DictionarySource) -> Result<usize> {
+    if !source.path.exists() {
+        bail!("dictionary source not found: {}", source.path.display());
+    }
+
+    let started = std::time::Instant::now();
+    let is_table_text = source
+        .path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        == Some("txt");
+    let compiled = if is_table_text {
+        compile_table_text(&source.path)
+    } else {
+        let root = source.path.parent().unwrap_or_else(|| Path::new("."));
+        compile_dict(&source.path, root)
+    }
+    .with_context(|| format!("compiling {}", source.path.display()))?;
+
+    let (prism, table) = (prism_path(dir, &source.name), table_path(dir, &source.name));
+    save_compiled_dict(&compiled, &prism, &table).context("writing compiled dictionary")?;
 
     // Verify the artifact the engine will actually load.
-    let dict = Dictionary::load(&prism, &table).context("reloading compiled dictionary")?;
-    debug_assert_eq!(dict.num_tables(), 1);
-    println!("verified: {} syllables in prism", dict.prism().num_syllables());
-    Ok(())
+    let dictionary =
+        Dictionary::load(&prism, &table).with_context(|| format!("reloading {}", source.name))?;
+    debug_assert_eq!(dictionary.num_tables(), 1);
+
+    println!(
+        "  {:<14} {:>7} entries  {:>4} syllables  {:.2}s  ({})",
+        source.name,
+        compiled.num_entries,
+        compiled.syllabary.len(),
+        started.elapsed().as_secs_f32(),
+        source.path.display(),
+    );
+    Ok(compiled.num_entries)
+}
+
+/// Name and source path for one dictionary file.
+///
+/// `.dict.yaml` files carry their own `name:`; plain `tabledb` text files
+/// (`custom_phrase.txt`) are named after the file stem.
+fn dictionary_source(path: &Path, fallback_name: &str) -> Result<DictionarySource> {
+    if path.extension().and_then(|extension| extension.to_str()) == Some("txt") {
+        let name = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or(fallback_name)
+            .to_string();
+        return Ok(DictionarySource {
+            name,
+            path: path.to_path_buf(),
+        });
+    }
+
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let name = parse_dict_settings(&lines)
+        .ok()
+        .map(|(settings, _)| settings.name)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| fallback_name.to_string());
+    if !fallback_name.is_empty() && name != fallback_name {
+        // The engine looks dictionaries up by name, so a mismatch means the
+        // configured name will not find this artifact.
+        println!(
+            "  note: {} declares name {name:?}, but {fallback_name:?} was requested; \
+             compiling it as {name:?}",
+            path.display()
+        );
+    }
+
+    Ok(DictionarySource {
+        name,
+        path: path.to_path_buf(),
+    })
+}
+
+/// Resolve a dictionary name to a source file under `<data>/dicts`.
+///
+/// rime's import names look like `cn_dicts/base`; a bare `melt_eng` also has to
+/// find `dicts/melt_eng.dict.yaml` and `dicts/custom_phrase.txt`.
+fn find_source(dicts_dir: &Path, name: &str) -> Option<PathBuf> {
+    let direct = [
+        dicts_dir.join(format!("{name}.dict.yaml")),
+        dicts_dir.join(name),
+        dicts_dir.join(format!("{name}.txt")),
+    ];
+    for candidate in direct {
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+
+    let mut stack = vec![dicts_dir.to_path_buf()];
+    while let Some(directory) = stack.pop() {
+        let entries = std::fs::read_dir(&directory).ok()?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let file_name = path
+                .file_name()
+                .and_then(|file| file.to_str())
+                .unwrap_or("");
+            if file_name == format!("{name}.dict.yaml")
+                || file_name == format!("{name}.txt")
+                || file_name == name
+            {
+                return Some(path);
+            }
+        }
+    }
+    None
 }
 
 fn info(dir: &Path) -> Result<()> {
     println!("data dir: {}", dir.display());
-    for (label, path) in [("prism", prism_path(dir)), ("table", table_path(dir))] {
-        match std::fs::metadata(&path) {
-            Ok(meta) => println!("  {label}: {} ({} bytes)", path.display(), meta.len()),
-            Err(_) => println!("  {label}: missing ({})", path.display()),
-        }
+    let names = deployed_names(dir);
+    if names.is_empty() {
+        println!("  no compiled dictionary (run `yunshu-cli deploy --mini`)");
+    }
+    for name in names {
+        let prism = prism_path(dir, &name);
+        let table = table_path(dir, &name);
+        println!(
+            "  {name}: prism {} bytes, table {} bytes",
+            std::fs::metadata(&prism)
+                .map(|meta| meta.len())
+                .unwrap_or(0),
+            std::fs::metadata(&table)
+                .map(|meta| meta.len())
+                .unwrap_or(0),
+        );
     }
     match first_dict(dir)? {
         Some(path) => println!("  source dict: {}", path.display()),

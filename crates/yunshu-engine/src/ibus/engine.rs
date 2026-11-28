@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use yunshu_config::Config;
 use yunshu_core::algo::punctuation::{punctuation, to_full_width, QuoteState};
 use yunshu_core::dict::user_dictionary::UserDictionary;
-use yunshu_core::{Dictionary, Engine as _, KeyAction, PinyinEngine};
+use yunshu_core::{DictionarySet, Engine as _, KeyAction, PinyinEngine};
 use zbus::object_server::SignalEmitter;
 use zvariant::Value;
 
@@ -273,20 +273,43 @@ pub fn schema_from_config(config: &Config) -> yunshu_core::Schema {
         delimiters: config.speller.delimiter.clone(),
         ..TranslatorOptions::default()
     };
+    // `table_translator@melt_eng` / `table_translator@custom_phrase`: each one
+    // queries its own dictionary with its own quality, and the menu merges the
+    // results by candidate quality.
+    for (name, instance) in &config.translators {
+        schema.translator_instances.insert(
+            name.clone(),
+            yunshu_core::TranslatorInstance {
+                dictionary: Some(instance.dictionary.clone()),
+                options: TranslatorOptions {
+                    enable_completion: instance.enable_completion,
+                    enable_sentence: instance.enable_sentence,
+                    enable_user_dict: instance.enable_user_dict,
+                    initial_quality: instance.initial_quality,
+                    algebra: config.speller.algebra.clone(),
+                    delimiters: config.speller.delimiter.clone(),
+                    ..TranslatorOptions::default()
+                },
+            },
+        );
+    }
     schema
 }
 
 impl YunshuEngine {
     pub fn new(
-        dictionary: Option<Arc<Dictionary>>,
+        dictionaries: Option<Arc<DictionarySet>>,
         user_dict: Option<Arc<std::sync::RwLock<UserDictionary>>>,
         config: Arc<Mutex<Config>>,
     ) -> Self {
         let config_snapshot = config.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let mut engine = PinyinEngine::with_schema_shared(
-            dictionary,
-            schema_from_config(&config_snapshot),
-        );
+        let mut engine = match dictionaries {
+            Some(dictionaries) => PinyinEngine::with_dictionaries_shared(
+                dictionaries,
+                schema_from_config(&config_snapshot),
+            ),
+            None => PinyinEngine::with_schema_shared(None, schema_from_config(&config_snapshot)),
+        };
         apply_context_options(&mut engine, &config_snapshot);
         if let Some(user_dict) = &user_dict {
             engine.set_user_dictionary(Arc::clone(user_dict));
@@ -1035,7 +1058,7 @@ mod tests {
     const MINI_DICT: &str = include_str!("../../../../data/mini.dict.yaml");
     static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
-    fn mini_dictionary() -> Arc<Dictionary> {
+    fn mini_dictionary() -> Arc<yunshu_core::Dictionary> {
         let unique = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
             "yunshu-engine-test-{}-{unique}",
@@ -1048,12 +1071,16 @@ mod tests {
         let prism = dir.join("pinyin.prism.bin");
         let table = dir.join("pinyin.table.bin");
         save_compiled_dict(&compiled, &prism, &table).unwrap();
-        Arc::new(Dictionary::load(&prism, &table).unwrap())
+        Arc::new(yunshu_core::Dictionary::load(&prism, &table).unwrap())
+    }
+
+    fn mini_dictionary_set() -> Arc<DictionarySet> {
+        Arc::new(DictionarySet::single(mini_dictionary()))
     }
 
     fn test_engine(user_dict: Option<Arc<std::sync::RwLock<UserDictionary>>>) -> YunshuEngine {
         let config = Arc::new(Mutex::new(Config::default()));
-        YunshuEngine::new(Some(mini_dictionary()), user_dict, config)
+        YunshuEngine::new(Some(mini_dictionary_set()), user_dict, config)
     }
 
     fn in_memory_user_dict() -> Arc<std::sync::RwLock<UserDictionary>> {

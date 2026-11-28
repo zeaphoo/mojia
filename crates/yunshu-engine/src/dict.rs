@@ -1,42 +1,70 @@
 //! Dictionary discovery and loading.
 //!
 //! The engine never compiles dictionaries itself: `yunshu-cli deploy` does that
-//! offline and writes `pinyin.prism.bin` / `pinyin.table.bin` into the data
-//! directory. Keeping compilation out of the engine startup path avoids the
-//! "first key is slow" problem that a deploy-on-launch design has.
+//! offline and writes one `<name>.prism.bin` / `<name>.table.bin` pair per
+//! dictionary into the data directory. Keeping compilation out of the engine
+//! startup path avoids the "first key is slow" problem that a
+//! deploy-on-launch design has.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use yunshu_core::Dictionary;
+use yunshu_config::Config;
+use yunshu_core::{Dictionary, DictionarySet};
+
+/// Artifacts written before dictionaries had names.
+pub const LEGACY_NAME: &str = "pinyin";
 
 /// `$YUNSHU_DATA_DIR`, `$XDG_DATA_HOME/yunshu`, or `~/.local/share/yunshu`.
 pub fn data_dir() -> PathBuf {
     yunshu_config::paths::data_dir()
 }
 
-pub fn prism_path(dir: &Path) -> PathBuf {
-    dir.join("pinyin.prism.bin")
+pub fn prism_path(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{name}.prism.bin"))
 }
 
-pub fn table_path(dir: &Path) -> PathBuf {
-    dir.join("pinyin.table.bin")
+pub fn table_path(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{name}.table.bin"))
 }
 
-/// Load the deployed dictionary. Returns `None` when it has not been deployed.
-pub fn load(dir: &Path) -> Option<Arc<Dictionary>> {
-    let (prism, table) = (prism_path(dir), table_path(dir));
+/// Dictionary names the configuration asks for, the pinyin one first.
+pub fn requested_names(config: &Config) -> Vec<String> {
+    let mut names = vec![config.script_translator.dictionary.clone()];
+    for instance in config.translators.values() {
+        let name = instance.dictionary.trim();
+        if !name.is_empty() && !names.iter().any(|existing| existing == name) {
+            names.push(name.to_string());
+        }
+    }
+    names
+}
+
+/// Names of the dictionaries that are actually deployed in `dir`.
+pub fn deployed_names(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+        .filter_map(|name| name.strip_suffix(".prism.bin").map(str::to_string))
+        .filter(|name| table_path(dir, name).exists())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Load one deployed dictionary by name.
+pub fn load_named(dir: &Path, name: &str) -> Option<Arc<Dictionary>> {
+    let (prism, table) = (prism_path(dir, name), table_path(dir, name));
     if !prism.exists() || !table.exists() {
-        tracing::warn!(
-            data_dir = %dir.display(),
-            "no deployed dictionary; run `yunshu-cli deploy` for real candidates"
-        );
         return None;
     }
     match Dictionary::load(&prism, &table) {
         Ok(dict) => {
             tracing::info!(
-                data_dir = %dir.display(),
+                dictionary = name,
                 syllables = dict.prism().num_syllables(),
                 tables = dict.num_tables(),
                 "dictionary loaded"
@@ -44,10 +72,79 @@ pub fn load(dir: &Path) -> Option<Arc<Dictionary>> {
             Some(Arc::new(dict))
         }
         Err(err) => {
-            tracing::error!(error = %err, "failed to load dictionary");
+            tracing::error!(dictionary = name, error = %err, "failed to load dictionary");
             None
         }
     }
+}
+
+/// Load every dictionary the configuration names.
+///
+/// The pinyin dictionary (`script_translator.dictionary`) becomes the primary
+/// one: it backs the fallback query and the user dictionary. Deployment made
+/// before dictionaries were named is still picked up (`pinyin.*`, or a single
+/// pair in the directory) so an upgrade does not silently lose candidates.
+pub fn load_set(dir: &Path, config: &Config) -> Option<Arc<DictionarySet>> {
+    let mut set = DictionarySet::new();
+
+    let primary_name = config.script_translator.dictionary.clone();
+    for name in requested_names(config) {
+        match load_named(dir, &name) {
+            Some(dictionary) => set.insert(name, dictionary),
+            // Optional dictionaries (English, phrases) are simply absent when
+            // the user did not import them; only the pinyin one is reported.
+            None if name == primary_name => tracing::warn!(
+                dictionary = %name,
+                data_dir = %dir.display(),
+                "primary dictionary is not deployed"
+            ),
+            None => tracing::debug!(dictionary = %name, "optional dictionary is not deployed"),
+        }
+    }
+
+    if set.is_empty() {
+        if let Some(dictionary) = load_named(dir, LEGACY_NAME) {
+            set.insert(LEGACY_NAME, dictionary);
+        }
+    }
+    if set.is_empty() {
+        if let Some(name) = deployed_names(dir).into_iter().next() {
+            if let Some(dictionary) = load_named(dir, &name) {
+                set.insert(name, dictionary);
+            }
+        }
+    }
+    if set.is_empty() {
+        tracing::warn!(
+            data_dir = %dir.display(),
+            "no deployed dictionary; run `yunshu-cli deploy` for real candidates"
+        );
+        return None;
+    }
+
+    let wanted_primary = config.script_translator.dictionary.clone();
+    if !set.set_primary(&wanted_primary) && !set.set_primary(LEGACY_NAME) {
+        // `deploy --mini` or a single-dictionary deployment: whatever loaded
+        // is the pinyin one, and the first insert already became the primary.
+        if set.len() == 1 {
+            tracing::info!(
+                dictionary = %wanted_primary,
+                "using the only deployed dictionary as the primary"
+            );
+        } else {
+            tracing::warn!(
+                dictionary = %wanted_primary,
+                "primary dictionary missing, falling back to another deployed one"
+            );
+        }
+    }
+
+    tracing::info!(
+        data_dir = %dir.display(),
+        dictionaries = ?set.names().collect::<Vec<_>>(),
+        "dictionaries loaded"
+    );
+    Some(Arc::new(set))
 }
 
 // ── Learned user dictionary ────────────────────────────────────────────

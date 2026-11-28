@@ -255,19 +255,55 @@ impl Dictionary {
     /// 2. Looks up each syllable via the prism
     /// 3. Queries the table for the resulting code
     pub fn lookup_words(&self, pinyin: &str) -> Vec<Arc<DictEntry>> {
-        // Handle space-separated pinyin
         let parts: Vec<&str> = pinyin.split_whitespace().collect();
-        let mut code = Code::new();
+        self.lookup_parts(&parts, 0)
+    }
 
+    /// Word lookup that also completes the last syllable.
+    ///
+    /// A table dictionary whose codes are whole words (`melt_eng`) is expected
+    /// to answer `melt` with `melts`, `melted`, `melting` as well, which is why
+    /// rime's `table_translator` has `enable_completion` on by default. The
+    /// expansions come from the dictionary's own prism; entries found that way
+    /// carry a non-zero `remaining_code_length` so the translator can mark them
+    /// as completions.
+    pub fn lookup_words_with_completion(&self, pinyin: &str) -> Vec<Arc<DictEntry>> {
+        let parts: Vec<&str> = pinyin.split_whitespace().collect();
+        let mut results = self.lookup_parts(&parts, 0);
+        if parts.is_empty() {
+            return results;
+        }
+
+        let (prefix, head) = parts.split_last().unwrap();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for syllable in self.prism.trie().keys_with_prefix(prefix) {
+            if syllable == *prefix {
+                continue;
+            }
+            let mut expanded: Vec<&str> = head.to_vec();
+            expanded.push(&syllable);
+            let filled = syllable.chars().count() as i32 - prefix.chars().count() as i32;
+            for entry in self.lookup_parts(&expanded, filled) {
+                if seen.insert(entry.text.clone()) {
+                    results.push(entry);
+                }
+            }
+        }
+        results
+    }
+
+    /// Look up one explicit code, splitting it into syllable names.
+    fn lookup_parts(&self, parts: &[&str], remaining_code_length: i32) -> Vec<Arc<DictEntry>> {
+        if parts.is_empty() {
+            return Vec::new();
+        }
+
+        let mut code = Code::new();
         for part in parts {
             match self.prism.get_syllable_id(part) {
                 Some(id) => code.push(id),
                 None => return Vec::new(),
             }
-        }
-
-        if code.is_empty() {
-            return Vec::new();
         }
 
         let mut results = Vec::new();
@@ -286,12 +322,13 @@ impl Dictionary {
                         let text = table.get_entry_text(entry.text_id)
                             .unwrap_or("")
                             .to_string();
-                        let dict_entry = Arc::new(DictEntry::new(
+                        let mut dict_entry = DictEntry::new(
                             &text,
                             code.clone(),
                             entry.weight as f64,
-                        ));
-                        results.push(dict_entry);
+                        );
+                        dict_entry.remaining_code_length = remaining_code_length;
+                        results.push(Arc::new(dict_entry));
                     }
                     None => break,
                 }
@@ -302,6 +339,87 @@ impl Dictionary {
         }
 
         results
+    }
+}
+
+/// A set of named, already-compiled dictionaries.
+///
+/// rime binds every translator instance to its own dictionary: the pinyin
+/// `script_translator` reads `rime_ice`, `table_translator@melt_eng` reads the
+/// English word list, `table_translator@custom_phrase` reads the phrase table.
+/// They cannot share a prism - their codes are not drawn from the same
+/// alphabet - so they are loaded separately and merged at the menu level, where
+/// each candidate carries the quality of the translator that produced it.
+#[derive(Debug, Clone, Default)]
+pub struct DictionarySet {
+    entries: Vec<(String, Arc<Dictionary>)>,
+    primary: Option<usize>,
+}
+
+impl DictionarySet {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A set holding one unnamed dictionary (tests, single-dictionary setups).
+    pub fn single(dictionary: Arc<Dictionary>) -> Self {
+        let mut set = Self::new();
+        set.insert("", dictionary);
+        set
+    }
+
+    /// Insert (or replace) a dictionary. The first one inserted is the
+    /// primary, i.e. the one translators without a binding fall back to.
+    pub fn insert(&mut self, name: impl Into<String>, dictionary: Arc<Dictionary>) {
+        let name = name.into();
+        if let Some((_, existing)) = self
+            .entries
+            .iter_mut()
+            .find(|(existing, _)| *existing == name)
+        {
+            *existing = dictionary;
+            return;
+        }
+        if self.primary.is_none() {
+            self.primary = Some(self.entries.len());
+        }
+        self.entries.push((name, dictionary));
+    }
+
+    /// Choose which dictionary is the primary one.
+    pub fn set_primary(&mut self, name: &str) -> bool {
+        match self.entries.iter().position(|(existing, _)| existing == name) {
+            Some(index) => {
+                self.primary = Some(index);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn get(&self, name: &str) -> Option<Arc<Dictionary>> {
+        self.entries
+            .iter()
+            .find(|(existing, _)| existing == name)
+            .map(|(_, dictionary)| Arc::clone(dictionary))
+    }
+
+    pub fn primary(&self) -> Option<Arc<Dictionary>> {
+        self.primary
+            .and_then(|index| self.entries.get(index))
+            .map(|(_, dictionary)| Arc::clone(dictionary))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().map(|(name, _)| name.as_str())
     }
 }
 
@@ -387,5 +505,88 @@ mod tests {
         let results = dict.lookup_words("ni");
         assert!(!results.is_empty());
         assert_eq!(results[0].text, "你");
+    }
+
+    /// A dictionary whose "syllables" are whole English words, like rime-ice's
+    /// `melt_eng`.
+    fn make_word_dictionary(words: &[(&str, f64)]) -> Dictionary {
+        let syllabary: BTreeSet<String> = words.iter().map(|(word, _)| word.to_string()).collect();
+        let prism = Prism::build(&syllabary, None);
+        let syl_vec: Vec<String> = syllabary.into_iter().collect();
+
+        let mut vocab: std::collections::BTreeMap<Code, crate::dict_entry::ShortDictEntryList> =
+            std::collections::BTreeMap::new();
+        for (word, weight) in words {
+            let id = prism.get_syllable_id(word).unwrap();
+            let code = Code::from_slice(&[id]);
+            vocab
+                .entry(code.clone())
+                .or_default()
+                .push(Arc::new(crate::dict_entry::ShortDictEntry::new(
+                    word, code, *weight,
+                )));
+        }
+
+        let table = Table::build(&syl_vec, &vocab);
+        Dictionary::new(prism, table)
+    }
+
+    #[test]
+    fn completion_expands_the_last_syllable() {
+        let dict = make_word_dictionary(&[
+            ("melt", 100.0),
+            ("melts", 90.0),
+            ("melted", 80.0),
+            ("melon", 70.0),
+        ]);
+
+        // Exact lookups only, no completion.
+        let exact = dict.lookup_words("melt");
+        assert_eq!(exact.len(), 1);
+        assert_eq!(exact[0].text, "melt");
+        assert_eq!(exact[0].remaining_code_length, 0);
+
+        // With completion the other words starting with "melt" follow, marked
+        // as completions so the translator can rank them lower.
+        let completed = dict.lookup_words_with_completion("melt");
+        let texts: Vec<&str> = completed.iter().map(|entry| entry.text.as_str()).collect();
+        assert!(texts.contains(&"melt"));
+        assert!(texts.contains(&"melts"));
+        assert!(texts.contains(&"melted"));
+        assert!(!texts.contains(&"melon"));
+
+        let expanded = completed
+            .iter()
+            .find(|entry| entry.text == "melts")
+            .unwrap();
+        assert_eq!(expanded.remaining_code_length, 1);
+    }
+
+    #[test]
+    fn dictionary_set_answers_by_name() {
+        let pinyin = make_word_dictionary(&[("ni", 100.0)]);
+        let english = make_word_dictionary(&[("hello", 100.0)]);
+
+        let mut set = DictionarySet::new();
+        assert!(set.is_empty());
+        assert!(set.primary().is_none());
+
+        set.insert("rime_ice", Arc::new(pinyin));
+        set.insert("melt_eng", Arc::new(english));
+        assert_eq!(set.len(), 2);
+        assert_eq!(set.names().collect::<Vec<_>>(), vec!["rime_ice", "melt_eng"]);
+
+        // The first insert is the primary, and it can be moved explicitly.
+        assert!(set.get("melt_eng").is_some());
+        assert!(set.get("missing").is_none());
+        assert!(set.primary().is_some());
+        assert!(set.set_primary("missing") == false);
+        assert!(set.set_primary("melt_eng"));
+        assert!(set
+            .primary()
+            .unwrap()
+            .lookup_words("hello")
+            .iter()
+            .any(|entry| entry.text == "hello"));
     }
 }

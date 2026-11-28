@@ -36,6 +36,22 @@ pub fn compile_dict(dict_path: &Path, dict_root: &Path) -> Result<CompiledDict, 
     // Phase 1: Collect entries from dict files
     let mut collector = EntryCollector::new();
     collector.collect_file(dict_path, dict_root)?;
+    compile_collector(collector)
+}
+
+/// Compile a plain `tabledb` text file (rime's `custom_phrase.txt`).
+///
+/// Such a table has no .dict.yaml header: it is a list of
+/// `text<TAB>code[<TAB>weight]` lines and gets its own prism, because its codes
+/// are arbitrary strings rather than pinyin syllables.
+pub fn compile_table_text(table_path: &Path) -> Result<CompiledDict, CompileError> {
+    let mut collector = EntryCollector::new();
+    collector.collect_table_text(table_path)?;
+    compile_collector(collector)
+}
+
+/// Turn collected entries into a prism + table pair.
+fn compile_collector(mut collector: EntryCollector) -> Result<CompiledDict, CompileError> {
     collector.finalize();
 
     if collector.entries.is_empty() {

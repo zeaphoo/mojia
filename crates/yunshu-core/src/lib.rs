@@ -109,7 +109,7 @@ pub use translation::{
 };
 pub use context::Context;
 pub use ticket::Ticket;
-pub use schema::Schema;
+pub use schema::{Schema, TranslatorInstance};
 pub use switches::Switches;
 pub use processor::{Processor, ProcessResult, Segmentor, Translator, Filter};
 pub use filter::FilterEnv;
@@ -143,8 +143,11 @@ pub use table::{Table, Entry, LongEntry, HeadIndexNode, TrunkIndexNode, PhraseIn
 pub use syllabifier::{Syllabifier, SpellingTable};
 pub use dict_settings::{DictSettings, parse_dict_settings, DictSettingsError};
 pub use entry_collector::{EntryCollector, CharPinyinTable, CharPinyinEntry, CollectionError};
-pub use dict_compiler::{CompiledDict, compile_dict, build_char_pinyin_table, save_compiled_dict, load_compiled_dict, CompileError};
-pub use dict_loader::Dictionary;
+pub use dict_compiler::{
+    build_char_pinyin_table, compile_dict, compile_table_text, load_compiled_dict,
+    save_compiled_dict, CompileError, CompiledDict,
+};
+pub use dict_loader::{Dictionary, DictionarySet};
 pub use key_table::{get_modifier_by_name, get_modifier_name, get_key_name, get_keycode_by_name};
 
 // Old engine exports (will be replaced)
