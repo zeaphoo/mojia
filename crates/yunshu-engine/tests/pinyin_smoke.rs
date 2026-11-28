@@ -209,3 +209,71 @@ fn key_sequences_never_panic() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Selecting a candidate that covers only part of the input must keep the
+/// composition alive: `woshige` → select `我是` (woshi) → the panel still shows
+/// candidates for the remaining `ge`.
+#[test]
+fn partial_selection_keeps_remaining_input_composing() {
+    use yunshu_core::Engine as _;
+
+    let dir = temp_dir("partial-selection");
+    let dict_path = dir.join("partial.dict.yaml");
+    std::fs::write(
+        &dict_path,
+        "---\nname: partial\nversion: \"0.1\"\n...\n\
+         我是\two shi\t1000\n\
+         个\tge\t900\n\
+         是\tshi\t800\n\
+         我\two\t700\n",
+    )
+    .unwrap();
+    let compiled = compile_dict(&dict_path, &dir).unwrap();
+    let prism = dir.join("pinyin.prism.bin");
+    let table = dir.join("pinyin.table.bin");
+    save_compiled_dict(&compiled, &prism, &table).unwrap();
+    let dict = Dictionary::load(&prism, &table).unwrap();
+    let mut engine = PinyinEngine::with_schema_shared(
+        Some(std::sync::Arc::new(dict)),
+        Schema::default_pinyin(),
+    );
+
+    for ch in "woshige".chars() {
+        engine.process_key(ch as u32, 0, true);
+    }
+
+    let candidates = engine.candidate_strings();
+    let index = candidates
+        .iter()
+        .position(|text| text == "我是")
+        .unwrap_or_else(|| panic!("我是 missing from {candidates:?}"));
+
+    assert!(index < 9, "the test selects with a number key: {candidates:?}");
+    let key = b'1' as u32 + index as u32;
+    match engine.process_key(key, 0, true) {
+        KeyAction::Update { preedit, candidates, .. } => {
+            assert_eq!(
+                preedit, "我是 ge",
+                "preedit should keep the confirmed prefix and the remainder"
+            );
+            assert_eq!(
+                candidates,
+                vec!["个".to_string()],
+                "the panel should offer candidates for the remaining `ge`"
+            );
+        }
+        other => panic!("partial selection should keep composing, got {other:?}"),
+    }
+
+    let index = engine
+        .candidate_strings()
+        .iter()
+        .position(|text| text == "个")
+        .unwrap();
+    match engine.choose_candidate(index) {
+        KeyAction::Commit(text) => assert_eq!(text, "我是个"),
+        other => panic!("selecting the last segment should commit, got {other:?}"),
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -31,13 +31,19 @@ impl Translator for EchoTranslator {
         }
 
         let mut result = FifoTranslation::new();
+        // Echo only the segment being composed. Using the whole input here
+        // made the remainder after a partial selection (`ge` in `woshige`)
+        // echo the full string and, because the echo candidate is
+        // multi-character, hid the real single-character candidates from the
+        // single-character filter.
+        let text = input.get(segment.start..segment.end).unwrap_or(input);
         let candidate = Arc::new(Candidate::new_simple(
             "echo",
             segment.start,
             segment.end,
-            input,
+            text,
             "",
-            input,
+            text,
         ));
         result.append(candidate);
         Some(Box::new(result))

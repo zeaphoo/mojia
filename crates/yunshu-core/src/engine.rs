@@ -389,8 +389,31 @@ impl PinyinEngine {
 
     /// Full librime pipeline: segmentors → translators → filters → Menu.
     fn compose_pipeline(&mut self) {
-        // 1. Reset segmentation
-        self.ctx.composition.segments_mut().reset(&self.ctx.input);
+        // 1. Reset segmentation, keeping the confirmed prefix.
+        //
+        // A candidate may cover only the first syllables of the input
+        // (`woshi` in `woshige`). Selecting it confirms that prefix and the
+        // rest still has to be composed; recomputing from scratch would drop
+        // the user's choice (and, before this, committed the whole input).
+        self.reset_segmentation_keeping_confirmed();
+
+        // Start segmentation at the end of the confirmed prefix. The empty
+        // placeholder makes `get_current_start_position()` point there, which
+        // is what the segmentors read.
+        let start = self
+            .ctx
+            .composition
+            .segments()
+            .segments()
+            .last()
+            .map(|segment| segment.end)
+            .unwrap_or(0);
+        if start < self.ctx.input.len() {
+            self.ctx
+                .composition
+                .segments_mut()
+                .push_back(Segment::new(start, start));
+        }
 
         // 2. Run segmentors. Each one contributes its own segments; a
         // segmentor returning "no progress" must not stop the later ones
@@ -457,6 +480,33 @@ impl PinyinEngine {
         }
     }
 
+    /// Rebuild the segmentation from the current input, keeping the prefix the
+    /// user has already confirmed (partial candidate selection).
+    ///
+    /// The confirmed segments keep their menus and selected candidates, so the
+    /// preedit can still render `我是` while the rest of the input is being
+    /// segmented and translated again.
+    fn reset_segmentation_keeping_confirmed(&mut self) {
+        let input = self.ctx.input.clone();
+        let mut confirmed = Vec::new();
+        for segment in self.ctx.composition.segments().segments() {
+            if segment.status != SegmentStatus::Confirmed
+                || segment.start > segment.end
+                || segment.end > input.len()
+                || !input.is_char_boundary(segment.start)
+                || !input.is_char_boundary(segment.end)
+            {
+                break;
+            }
+            confirmed.push(segment.clone());
+        }
+
+        self.ctx.composition.segments_mut().reset(&input);
+        for segment in confirmed {
+            self.ctx.composition.segments_mut().push_back(segment);
+        }
+    }
+
     fn extract_candidates_from_pipeline(&mut self) {
         self.candidates.clear();
         self.candidate_texts.clear();
@@ -497,7 +547,12 @@ impl PinyinEngine {
     /// same one), so `prepare` only does work the first time a page is reached.
     fn collect_menu_candidates(&self) -> Option<CandidateSnapshot> {
         let segments = self.ctx.composition.segments().segments().to_vec();
-        let segment = segments.iter().find(|segment| segment.menu.is_some())?;
+        // Confirmed segments keep their menu for rendering the preedit, but
+        // they are no longer being edited: candidates always come from the
+        // first segment that is still composing.
+        let segment = segments
+            .iter()
+            .find(|segment| segment.status != SegmentStatus::Confirmed && segment.menu.is_some())?;
         let menu_ref = segment.menu.as_ref()?;
 
         let mut menu = menu_ref.write();
@@ -752,6 +807,13 @@ impl PinyinEngine {
     /// Select a candidate at the given index.
     fn select_candidate(&mut self, index: usize) -> KeyAction {
         if index < self.candidates.len() {
+            // Route selection through the composition when a menu is present:
+            // a candidate may only cover the first syllables of the input, in
+            // which case selecting it must keep the rest of the input alive.
+            if self.ctx.select(index) {
+                return self.accept_selected_candidate();
+            }
+
             let text = self.candidates[index].text.clone();
             self.learn_commit(&text);
             self.reset();
@@ -763,6 +825,72 @@ impl PinyinEngine {
         } else {
             KeyAction::Forward
         }
+    }
+
+    /// Finish the selection currently stored in the context.
+    ///
+    /// A full-span candidate commits the whole composition. A candidate that
+    /// consumes only a prefix (`我是` for `woshi` in `woshige`) confirms that
+    /// prefix and immediately composes the remainder (`ge`), so the panel
+    /// stays open with the candidates for the rest of the input.
+    fn accept_selected_candidate(&mut self) -> KeyAction {
+        let input_len = self.ctx.input.len();
+
+        let found = self
+            .ctx
+            .composition
+            .segments()
+            .segments()
+            .iter()
+            .enumerate()
+            .find_map(|(idx, segment)| {
+                if segment.status != SegmentStatus::Selected {
+                    return None;
+                }
+                let candidate = segment.get_selected_candidate()?;
+                Some((idx, segment.start, segment.end, candidate))
+            });
+
+        let Some((idx, segment_start, segment_end, candidate)) = found else {
+            return KeyAction::Forward;
+        };
+
+        // `Candidate::end` is the absolute input offset the candidate covers.
+        // Translators that do not report a span fall back to the whole
+        // segment, which keeps their commit behaviour unchanged.
+        let mut candidate_end = candidate.end;
+        if candidate_end <= segment_start || candidate_end > input_len {
+            candidate_end = segment_end.min(input_len);
+        }
+
+        if candidate_end < input_len {
+            if let Some(segment) = self.ctx.composition.segments_mut().get_mut(idx) {
+                segment.end = candidate_end;
+                segment.length = candidate_end.saturating_sub(segment.start);
+                segment.status = SegmentStatus::Confirmed;
+                segment.tags.insert("partial".to_string());
+            }
+
+            self.input = self.ctx.input.clone();
+            self.compose();
+            return KeyAction::Update {
+                preedit: self.preedit_display.clone(),
+                caret: self.caret,
+                candidates: self.candidate_texts.clone(),
+            };
+        }
+
+        // The selection consumes the whole input: commit the confirmed
+        // prefix together with this candidate.
+        let text = self.ctx.composition.get_commit_text();
+        let text = if text.is_empty() {
+            candidate.text.clone()
+        } else {
+            text
+        };
+        self.learn_commit(&text);
+        self.reset();
+        KeyAction::Commit(text)
     }
 
     fn is_ascii_letter(keyval: u32) -> bool {
@@ -1143,13 +1271,11 @@ impl PinyinEngine {
                 return KeyAction::Commit(commit);
             }
 
-            // Number keys / selector mark a candidate as Selected. Commit it
-            // immediately instead of recomposing and losing the selection.
-            if let Some(candidate) = self.ctx.get_selected_candidate() {
-                let text = candidate.text.clone();
-                self.learn_commit(&text);
-                self.reset();
-                return KeyAction::Commit(text);
+            // Number keys / selector mark a candidate as Selected. Finish the
+            // selection through the composition: a candidate that only covers
+            // a prefix of the input must not swallow the rest of it.
+            if self.ctx.get_selected_candidate().is_some() {
+                return self.accept_selected_candidate();
             }
 
             match result {

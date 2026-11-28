@@ -121,6 +121,15 @@ impl Segmentation {
         if segment.end > self.input.len() {
             return false;
         }
+        // During segmentation the last segment is a placeholder at the current
+        // start position (see `PinyinEngine::compose_pipeline`). Replace it
+        // with the first real segment instead of keeping an empty one around.
+        if let Some(last) = self.segments.last_mut() {
+            if last.start == last.end && last.end == segment.start {
+                *last = segment;
+                return true;
+            }
+        }
         // Don't add overlapping segments
         if let Some(last) = self.segments.last() {
             if segment.start < last.end {

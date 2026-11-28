@@ -207,6 +207,11 @@ pub struct MergedTranslation {
     translations: Vec<Box<dyn Translation>>,
     elected: usize,
     previous_candidates: CandidateList,
+    /// rime's EchoTranslation retires itself as soon as another translation
+    /// has something to offer. Remember that decision: `elect()` runs
+    /// repeatedly while a filter drains the candidates, and the echo must not
+    /// reappear once the real translation is exhausted.
+    echo_suppressed: std::sync::atomic::AtomicBool,
 }
 
 impl MergedTranslation {
@@ -215,6 +220,7 @@ impl MergedTranslation {
             translations: Vec::new(),
             elected: 0,
             previous_candidates: previous_candidates.clone(),
+            echo_suppressed: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -227,9 +233,30 @@ impl MergedTranslation {
     }
 
     fn elect(&self) -> Option<(usize, Arc<Candidate>)> {
+        let has_real_candidate = self.translations.iter().any(|translation| {
+            translation.peek().map_or(false, |candidate| {
+                candidate.r#type != "echo" && candidate.r#type != "raw"
+            })
+        });
+        if has_real_candidate || !self.previous_candidates.is_empty() {
+            self.echo_suppressed
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+
         let mut best: Option<(usize, Arc<Candidate>)> = None;
         for (i, t) in self.translations.iter().enumerate() {
             if let Some(cand) = t.peek() {
+                // rime's EchoTranslation drops itself as soon as any other
+                // translation has a candidate. Keeping it made the raw input
+                // outrank real candidates and confused the single-character
+                // filter.
+                if (cand.r#type == "echo" || cand.r#type == "raw")
+                    && self
+                        .echo_suppressed
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    continue;
+                }
                 match &best {
                     Some((best_index, _)) => {
                         if t.compare(

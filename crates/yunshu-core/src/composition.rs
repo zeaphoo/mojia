@@ -147,9 +147,6 @@ impl Composition {
                 || seg.status == SegmentStatus::Selected
             {
                 if let Some(cand) = seg.get_selected_candidate() {
-                    if !result.is_empty() {
-                        result.push(' ');
-                    }
                     result.push_str(&cand.text);
                 }
             }
