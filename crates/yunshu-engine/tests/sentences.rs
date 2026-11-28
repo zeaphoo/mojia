@@ -2,44 +2,72 @@
 //!
 //! These are the sentences rime-ice (librime 1.10, no language model) gets
 //! right, plus the ones it gets wrong. They pin down the composer while the
-//! scoring is being tuned (C0) and when a language model is added (C1): a row
-//! marked `IMPROVE` is a wrong answer we expect C1 to fix, everything else
-//! must not regress.
+//! scoring is tuned (C0) and while a language model is added (C1): rows
+//! marked `known_error` are answers the bigram model does not fix yet,
+//! everything else must not regress.
+//!
+//! The expectations are for the default configuration, i.e. with
+//! `grammar.bin` loaded when it exists (see `yunshu-cli grammar build`).
 
 use yunshu_config::Config;
 use yunshu_core::PinyinEngine;
 use yunshu_engine::dict;
 use yunshu_engine::ibus::engine::schema_from_config;
 
-/// (input, expected first candidate, whether the expectation is a known error)
-const BASELINE: &[(&str, &str, bool)] = &[
-    ("nihaozaishanghai", "你好在上海", false),
-    ("jintiantianqihenhao", "今天天气很好", false),
-    ("woshiyigexuesheng", "我是一个学生", false),
-    ("zhonghuarenmingongheguo", "中华人民共和国", false),
-    ("womenyiqiqukankexue", "我们一起去看科学", false),
-    ("jintianshiwo", "今天是我", false),
-    ("shanghaishizhongguodeyibufen", "上海市中国的一部分", false),
-    ("wobuzhidao", "我不知道", false),
-    ("nimenhaoma", "你们好吗", false),
-    ("zhegeshoujizhenhao", "这个手机真好", false),
-    ("mingniangzaijian", "明娘再见", false),
-    ("xiexienidebangzhu", "谢谢你的帮助", false),
-    ("qingwenxishoujianzaina", "请问洗手间在那", false),
-    ("jintianwanshangyoukongma", "今天晚上有空吗", false),
-    ("tashizhongguoren", "他是中国人", false),
+/// (input, expected first candidate, expectation without a language model,
+/// whether the expectation is a known error)
+///
+/// The third field only differs for the rows the bigram model changes; without
+/// `grammar.bin` those fall back to the dictionary's answer, which rime-ice
+/// also produces.
+const BASELINE: &[(&str, &str, Option<&str>, bool)] = &[
+    ("nihaozaishanghai", "你好在上海", None, false),
+    ("jintiantianqihenhao", "今天天气很好", None, false),
+    ("woshiyigexuesheng", "我是一个学生", None, false),
+    ("zhonghuarenmingongheguo", "中华人民共和国", None, false),
+    ("womenyiqiqukankexue", "我们一起去看科学", None, false),
+    ("jintianshiwo", "今天是我", None, false),
+    (
+        "shanghaishizhongguodeyibufen",
+        "上海市中国的一部分",
+        None,
+        false,
+    ),
+    ("wobuzhidao", "我不知道", None, false),
+    ("nimenhaoma", "你们好吗", None, false),
+    ("zhegeshoujizhenhao", "这个手机真好", None, false),
+    // A made-up name; the bigram model prefers 名, the dictionary 明. Both are
+    // nonsense, so this row only records that the model is active.
+    ("mingniangzaijian", "名娘再见", Some("明娘再见"), false),
+    ("xiexienidebangzhu", "谢谢你的帮助", None, false),
+    // rime-ice answers 在那; the bigram model knows 在哪 from `essay.txt`.
+    (
+        "qingwenxishoujianzaina",
+        "请问洗手间在哪",
+        Some("请问洗手间在那"),
+        false,
+    ),
+    ("jintianwanshangyoukongma", "今天晚上有空吗", None, false),
+    ("tashizhongguoren", "他是中国人", None, false),
     // Known errors: a language model should turn these into 明天的微信,
     // 我们明天再一起去吃饭吧 and 他说明天回北京.
-    ("mingtiandeweix", "明天的我", true),
+    ("mingtiandeweix", "明天的我", None, true),
     (
         "womenmingtianzaiyiqiquchifanba",
         "我们明天在一起去吃饭吧",
+        None,
         true,
     ),
-    ("tashuomingtianhuilaibeijing", "他说明天回来北京", true),
+    (
+        "tashuomingtianhuilaibeijing",
+        "他说明天回来北京",
+        None,
+        true,
+    ),
     (
         "jintianwanshangwomenyongqiuzoule",
         "今天晚上我们用球走了",
+        None,
         true,
     ),
 ];
@@ -58,17 +86,27 @@ fn sentence_baseline() {
     }
     let mut engine = PinyinEngine::with_dictionaries_shared(dictionaries, schema);
 
+    let language_model = yunshu_core::resource::shared_bigram_grammar().is_some();
+    if !language_model {
+        eprintln!("no grammar.bin; expecting the dictionary-only answers");
+    }
+
     let mut failures = Vec::new();
-    for (input, expected, known_error) in BASELINE {
+    for (input, expected, expected_without_lm, known_error) in BASELINE {
+        let want: &str = if language_model {
+            *expected
+        } else {
+            expected_without_lm.unwrap_or(*expected)
+        };
         let snapshot = engine.compose_input(input);
         let head = snapshot
             .candidates
             .first()
             .map(|(text, _)| text.as_str())
             .unwrap_or("<none>");
-        if head != *expected {
+        if head != want {
             let note = if *known_error { " (known error)" } else { "" };
-            failures.push(format!("{input}: got {head}, baseline {expected}{note}"));
+            failures.push(format!("{input}: got {head}, baseline {want}{note}"));
         }
     }
 

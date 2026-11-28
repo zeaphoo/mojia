@@ -284,6 +284,9 @@ pub struct TranslatorOptions {
     pub max_homophones_per_candidate: usize,
     /// Spelling transforms from `speller/algebra`.
     pub algebra: Vec<String>,
+    /// Language model used to score sentences; `None` keeps the dictionary's
+    /// `ln(weight)` scoring.
+    pub grammar: Option<std::sync::Arc<dyn crate::gear::Grammar>>,
 }
 
 impl Default for TranslatorOptions {
@@ -308,6 +311,7 @@ impl Default for TranslatorOptions {
             enable_word_completion: false,
             max_homophones_per_candidate: 10,
             algebra: Vec::new(),
+            grammar: None,
         }
     }
 }

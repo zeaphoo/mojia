@@ -71,15 +71,14 @@ impl Line {
         self.entry.as_ref().map(|e| e.text.as_str()).unwrap_or("")
     }
 
-    /// Get context (last 2 words) for grammar evaluation.
-    fn context(&self) -> String {
-        let entries = self.components();
-        let len = entries.len();
-        if len == 0 {
-            return String::new();
-        }
-        let start = if len >= 2 { len - 2 } else { 0 };
-        entries[start..].iter().map(|e| e.text.as_str()).collect()
+    /// The word immediately before this line's last word.
+    ///
+    /// A bigram model only needs this one word; passing the concatenation of
+    /// the last two words made it impossible to ask "what follows X".
+    fn previous_word(&self) -> String {
+        let mut words = self.components();
+        words.pop();
+        words.pop().map(|entry| entry.text.clone()).unwrap_or_default()
     }
 
     /// Count words in the line.
@@ -114,7 +113,7 @@ pub type LineCompare = fn(&Line, &Line) -> bool;
 /// Poet: builds sentences from a word graph.
 pub struct Poet {
     compare: LineCompare,
-    grammar: Option<Box<dyn Grammar>>,
+    grammar: Option<std::sync::Arc<dyn Grammar>>,
     /// Subtracted once per word when building sentences.
     word_penalty: f64,
 }
@@ -147,7 +146,7 @@ impl Poet {
         }
     }
 
-    pub fn with_grammar(compare: LineCompare, grammar: Box<dyn Grammar>) -> Self {
+    pub fn with_grammar(compare: LineCompare, grammar: std::sync::Arc<dyn Grammar>) -> Self {
         Poet {
             compare,
             grammar: Some(grammar),
@@ -196,7 +195,7 @@ impl Poet {
                     let context = if source.entry.is_none() {
                         preceding_text.to_string()
                     } else {
-                        source.context()
+                        source.previous_word()
                     };
 
                     let is_rear = end == total_length;
@@ -264,7 +263,7 @@ impl Poet {
                         let context = if source.entry.is_none() {
                             preceding_text.to_string()
                         } else {
-                            source.context()
+                            source.previous_word()
                         };
 
                         let is_rear = end == total_length;

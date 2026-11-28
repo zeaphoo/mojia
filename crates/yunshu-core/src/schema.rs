@@ -59,6 +59,8 @@ pub struct Schema {
     pub speller_algebra: Vec<String>,
     /// Options passed to the main translator.
     pub translator_options: TranslatorOptions,
+    /// Attach the bigram language model to sentence composition.
+    pub grammar: bool,
     /// Per-instance translator bindings, keyed by the name after `@`
     /// (`table_translator@melt_eng` → `melt_eng`). Translators without an
     /// entry use `translator_options` and the primary dictionary.
@@ -96,6 +98,7 @@ impl Schema {
             speller_delimiter: " '".to_string(),
             speller_algebra: Vec::new(),
             translator_options: TranslatorOptions::default(),
+            grammar: false,
             translator_instances: HashMap::new(),
             pin_candidates: std::collections::BTreeMap::new(),
             reduce_english_index: 2,

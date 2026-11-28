@@ -271,6 +271,38 @@ pub fn shared_opencc() -> Option<std::sync::Arc<crate::gear::Opencc>> {
     shared_opencc_preset("s2t")
 }
 
+/// Bigram language model (`grammar.bin`), if one has been built.
+///
+/// Built offline by `yunshu-cli grammar build`; without it the sentence
+/// composer falls back to dictionary weights.
+pub fn shared_bigram_grammar() -> Option<std::sync::Arc<crate::gear::BigramModel>> {
+    use std::sync::OnceLock;
+    static MODEL: OnceLock<Option<std::sync::Arc<crate::gear::BigramModel>>> = OnceLock::new();
+    MODEL
+        .get_or_init(|| {
+            let path = data_opencc_dir()
+                .parent()
+                .map(|dir| dir.join("grammar.bin"))
+                .unwrap_or_default();
+            match crate::gear::BigramModel::load(&path) {
+                Ok(model) => {
+                    log::info!(
+                        "language model loaded: {} unigrams, {} bigrams",
+                        model.unigrams(),
+                        model.bigrams()
+                    );
+                    Some(model)
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                Err(err) => {
+                    log::warn!("cannot load {}: {err}", path.display());
+                    None
+                }
+            }
+        })
+        .clone()
+}
+
 /// Punctuation and symbol tables, loaded once per process.
 ///
 /// Reads `punctuation.yaml` and `symbols_v.yaml` from the data directory on

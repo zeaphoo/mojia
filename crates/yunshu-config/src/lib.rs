@@ -227,6 +227,10 @@ pub struct ScriptTranslatorConfig {
     pub enable_completion: bool,
     /// Build whole-sentence candidates for long input.
     pub enable_sentence: bool,
+    /// Score sentences with the bigram model (`grammar.bin`), when one was
+    /// built with `yunshu-cli grammar build`. Without it the composer falls
+    /// back to dictionary weights and the word penalty.
+    pub grammar: bool,
     /// Learn from committed candidates.
     pub enable_user_dict: bool,
     /// Base score added to every system phrase.
@@ -251,6 +255,7 @@ impl Default for ScriptTranslatorConfig {
             dictionary: "rime_ice".to_string(),
             enable_completion: true,
             enable_sentence: true,
+            grammar: true,
             enable_user_dict: true,
             initial_quality: 1.2,
             word_penalty: 50.0,

@@ -95,7 +95,9 @@ pub use charset_filter::CharsetFilter;
 pub use filter_commons::{has_prefix, contains, matches_pattern, by_length, sort_by_length, sort_by_quality};
 
 // ── Grammar ───────────────────────────────────────────────────────────
+mod bigram_grammar;
 mod grammar;
+pub use bigram_grammar::{build_model, BigramModel, WordList};
 pub use grammar::{Grammar, DefaultGrammar};
 
 // ── OpenCC ────────────────────────────────────────────────────────────

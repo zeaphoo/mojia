@@ -187,6 +187,8 @@ script_translator:
   enable_sentence: true
   enable_user_dict: true
   initial_quality: 1.2
+  # 是否用 bigram 语言模型给组句打分（需要 grammar.bin，见下文）
+  grammar: true
   # 组句时每个词的代价：score = Σ ln(weight) − word_penalty × 词数。
   # ln(weight) 不是概率，词越多和越大，所以每个词要付这个代价；
   # 它同时吸收了归一化本该减掉的 ln(总权重)。调小会让长句切成单字。
@@ -271,6 +273,8 @@ emoji:
 | `<name>.prism.bin` / `<name>.table.bin` | 每部词典一对：`rime_ice`、`melt_eng`、`custom_phrase`（旧部署的 `pinyin.*` 仍会被识别） |
 | `dicts/*.dict.yaml` | 源词典（从 rime-ice 复制进来，不从其配置目录读取） |
 | `symbols_v.yaml` / `punctuation.yaml` | 符号与标点表（rime 同名数据文件，放在数据目录根部） |
+| `grammar.bin` | bigram 语言模型（`yunshu-cli grammar build` 生成，约 11 MB） |
+| `essay.txt` | 训练语料：rime 的词频表（`词<TAB>频次`） |
 | `build/` / `userdb/` / `opencc/` | 预留：编译产物、用户词典、转换表 |
 
 导入 rime-ice 的数据（只复制词典、custom_phrase、opencc，不复制它的配置）：
@@ -282,7 +286,7 @@ yunshu-cli deploy
 
 `data import` 会把 `cn_dicts/`、`en_dicts/`、`*.dict.yaml`、`custom_phrase.txt`、
 `opencc/*.txt|json` 复制到 `~/.local/share/yunshu`，`symbols_v.yaml` /
-`punctuation.yaml` 复制到数据目录根部，之后引擎只读这个目录。
+`punctuation.yaml` / `essay.txt` 复制到数据目录根部，之后引擎只读这个目录。
 重复执行默认跳过已存在文件，`--force` 覆盖。
 
 引擎**不在启动路径上编译词典**：`deploy` 离线完成，避免首键卡顿。
@@ -356,9 +360,36 @@ score = Σ ln(weight)　−　word_penalty × 词数
 - 这个代价不是凑出来的数字：`ln(weight)` 不是概率，切得越碎和越大，所以每个词
   要付一份代价；它同时顶替了「减去 `ln(总权重)`」这一步归一化，所以量级在几十
   而不是个位数。实测把它调到 14，`nihaozaishanghai` 会变成「你哈哦在上还」。
-- 句子组合的回归基线在 `crates/yunshu-engine/tests/sentences.rs`：19 句里 15 句是
-  rime-ice 也给对的答案，4 句是它同样出错的句子（标了 `known error`），
-  接语言模型（C1）时要逐条看是不是变好。
+- 句子组合的回归基线在 `crates/yunshu-engine/tests/sentences.rs`：43 句里 39 句
+  是 rime-ice 也给对的答案，另外几行标了 `known error`（它和我们都错），
+  每次改打分都逐条看是不是变好。
+
+### bigram 语言模型
+
+词库只记录了「每个词多常用」，没有「哪些词常连在一起」。补上这一层的数据是
+`grammar.bin`：
+
+```bash
+yunshu-cli grammar build          # 默认读 <data>/essay.txt，找不到则用 /usr/share/rime-data/essay.txt
+```
+
+- 语料是 rime 的 `essay.txt`（31 万条 `词<TAB>频次`）。不需要散文语料：每个多字词在
+  「左右两半都是词表里的词」的每个位置切开，就得到了词对证据（`一起去` → `去|一起`）。
+- 输出是一张排序好的哈希表（308k unigram + 270k bigram，11 MB），运行时 mmap +
+  二分查找，按键路径上不做分配。
+- 打分是**在词典分数之上加一层证据**：
+
+  ```
+  score(word | 上一个词) = ln(weight) + 6 × ln P(word | 上一个词)
+  ```
+
+  没有把 `ln(weight)` 换成纯条件概率是有原因的：词库有 187 万条，而语料只覆盖
+  31 万词，直接替换会让语料里没出现的词失去证据。系数 6 是在 49 句上标定的：
+  取 2 时压不动词典（`请问洗手间在那` 改不过来），取 6 能改对且其余 48 句不变。
+- 没有 `grammar.bin` 时完全退回原来的打分，行为不变。
+- 实测收益：`请问洗手间在那` → `请问洗手间在哪`（语料里 `在哪` 是词）。
+  剩下几条长句错误（`在一起去`、`明天的我`）用词频表修不了——它们需要真正的
+  散文语料或用户的个人 n-gram（C2）。
 
 ### 候选转换（emoji / 简繁）
 

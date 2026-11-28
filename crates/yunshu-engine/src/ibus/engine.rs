@@ -233,6 +233,7 @@ pub fn schema_from_config(config: &Config) -> yunshu_core::Schema {
     schema.schema_name = "拼音".to_string();
     schema.page_size = config.menu.page_size;
     schema.max_candidates = config.menu.max_candidates;
+    schema.grammar = config.script_translator.grammar;
     schema.select_keys = config.menu.select_keys.clone();
     schema.engine_processors = config.engine.processors.clone();
     schema.engine_segmentors = config.engine.segmentors.clone();

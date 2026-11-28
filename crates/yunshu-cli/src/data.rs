@@ -146,13 +146,17 @@ fn copy_file(source: &Path, destination: &Path, force: bool, report: &mut Import
     Ok(())
 }
 
-/// rime's punctuation/symbol data, which the punctuator reads directly.
+/// Data the engine reads from the root of the data directory: rime's
+/// punctuation/symbol tables and the word-frequency list the grammar builder
+/// trains on.
 fn is_punct_data_file(relative: &Path) -> bool {
     let name = relative
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or_default();
-    name.ends_with(".yaml") && (name.starts_with("symbols") || name.starts_with("punctuation"))
+    name == "essay.txt"
+        || (name.ends_with(".yaml")
+            && (name.starts_with("symbols") || name.starts_with("punctuation")))
 }
 
 fn is_dict_data_file(relative: &Path) -> bool {
@@ -230,6 +234,7 @@ mod tests {
         write(&source.join("build/old.table.bin"), "x");
         write(&source.join("symbols_v.yaml"), "symbols: {}\n");
         write(&source.join("punctuation.yaml"), "half_shape: {}\n");
+        write(&source.join("essay.txt"), "你好\t981\n");
 
         let report = import_data(&source, &dest, false).unwrap();
         assert_eq!(report.dicts, 3);
@@ -243,6 +248,7 @@ mod tests {
         // punctuator loads it from.
         assert!(dest.join("symbols_v.yaml").exists());
         assert!(dest.join("punctuation.yaml").exists());
+        assert!(dest.join("essay.txt").exists());
         assert!(!dest.join("dicts/default.yaml").exists());
         assert!(!dest.join("dicts/rime_ice.schema.yaml").exists());
         assert!(!dest.join("dicts/rime_ice.custom.yaml").exists());

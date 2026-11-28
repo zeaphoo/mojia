@@ -215,6 +215,7 @@ impl Translator for ScriptTranslator {
             segment_text.len(),
             self.max_sentences(),
             self.options.word_penalty,
+            self.options.grammar.clone(),
             syllabifier,
         );
         translation.evaluate(
@@ -444,6 +445,8 @@ struct ScriptTranslation {
     max_sentences: usize,
     /// Cost of one more word when composing a sentence.
     word_penalty: f64,
+    /// Language model scored per word; `None` uses the dictionary weights.
+    grammar: Option<Arc<dyn crate::gear::Grammar>>,
     /// Maximum correction candidates.
     max_corrections: usize,
     correction_count: usize,
@@ -461,6 +464,7 @@ impl ScriptTranslation {
         full_code_length: usize,
         max_sentences: usize,
         word_penalty: f64,
+        grammar: Option<Arc<dyn crate::gear::Grammar>>,
         syllabifier: Arc<dyn PhraseSyllabifier>,
     ) -> Self {
         ScriptTranslation {
@@ -477,6 +481,7 @@ impl ScriptTranslation {
             full_code_length,
             max_sentences,
             word_penalty,
+            grammar,
             max_corrections: 4,
             correction_count: 0,
             enable_correction: false,
@@ -503,8 +508,13 @@ impl ScriptTranslation {
 
         if self.max_sentences > 0 && !has_full_phrase {
             if let Some(graph) = word_graph {
-                let poet =
-                    Poet::new(Poet::compare_weight).with_penalty(self.word_penalty);
+                let poet = match &self.grammar {
+                    Some(grammar) => {
+                        Poet::with_grammar(Poet::compare_weight, Arc::clone(grammar))
+                    }
+                    None => Poet::new(Poet::compare_weight),
+                }
+                .with_penalty(self.word_penalty);
                 let mut sentences = poet.make_sentences(
                     &graph,
                     self.full_code_length,

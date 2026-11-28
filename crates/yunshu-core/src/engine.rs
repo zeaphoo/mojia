@@ -202,6 +202,19 @@ impl PinyinEngine {
                 let ticket = Ticket::null_with_class(&klass, &ns);
                 // Create dictionary-aware translators with the dictionary
                 match klass.as_str() {
+                    "script_translator" | "r10n_translator" if schema.grammar => {
+                        let table = crate::resource::shared_bigram_grammar();
+                        let (dict, mut options) = translator_instance(schema, dictionaries, &ns);
+                        options.grammar = table.map(|model| model as Arc<dyn crate::gear::Grammar>);
+                        match dict {
+                            Some(dict) => Some(Box::new(
+                                crate::gear::ScriptTranslator::new_with_dict_and_options(
+                                    ticket, dict, options,
+                                ),
+                            ) as Box<dyn Translator>),
+                            None => reg.create_translator(&klass, ticket),
+                        }
+                    }
                     "punct_translator" => {
                         let table = crate::resource::shared_punct_table();
                         Some(Box::new(crate::gear::PunctTranslator::with_table(

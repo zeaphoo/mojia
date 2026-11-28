@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use yunshu_config::Config;
+use yunshu_core::gear::WordList;
 use yunshu_core::Dictionary;
 use yunshu_core::{compile_dict, compile_table_text, parse_dict_settings, save_compiled_dict};
 
@@ -53,6 +54,26 @@ enum Command {
     },
     /// Talk to ibus-daemon like an application and verify end-to-end input.
     Selftest,
+    /// Build the bigram language model used for sentence scoring.
+    Grammar {
+        #[command(subcommand)]
+        command: GrammarCommand,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum GrammarCommand {
+    /// Train `grammar.bin` from a word-frequency list (`word<TAB>count`).
+    Build {
+        /// Word list, in rime's `essay.txt` format. Defaults to
+        /// <data>/essay.txt.
+        #[arg(long, value_name = "FILE")]
+        from: Option<PathBuf>,
+
+        /// Output file. Defaults to <data>/grammar.bin.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -84,6 +105,9 @@ fn main() -> Result<()> {
             DataCommand::Import { from, force } => import_data(&dir, &from, force),
         },
         Command::Selftest => selftest::run(),
+        Command::Grammar { command } => match command {
+            GrammarCommand::Build { from, out } => grammar_build(&dir, from, out),
+        },
     }
 }
 
@@ -311,6 +335,61 @@ fn import_data(dir: &Path, from: &Path, force: bool) -> Result<()> {
     );
     println!("  data: {}", dir.display());
     println!("  next: yunshu-cli deploy");
+    Ok(())
+}
+
+/// Train the bigram model from a word-frequency list.
+///
+/// rime ships the list as `essay.txt` (word, count) in its shared data
+/// directory; it is not part of a user's rime directory, so point `--from` at
+/// it explicitly when the data directory does not have a copy.
+fn grammar_build(dir: &Path, from: Option<PathBuf>, out: Option<PathBuf>) -> Result<()> {
+    let source = from.unwrap_or_else(|| {
+        let local = dir.join("essay.txt");
+        if local.is_file() {
+            local
+        } else {
+            // rime keeps the word-frequency list in its shared data directory;
+            // it is only in a user's rime directory if they copied it there.
+            PathBuf::from("/usr/share/rime-data/essay.txt")
+        }
+    });
+    if !source.is_file() {
+        bail!(
+            "word list not found: {}\n\n\
+             Point --from at rime's essay.txt, e.g.\n  \
+             sudo cp /usr/share/rime-data/essay.txt {}\n  \
+             yunshu-cli grammar build",
+            source.display(),
+            dir.display()
+        );
+    }
+    let output = out.unwrap_or_else(|| dir.join("grammar.bin"));
+
+    let started = std::time::Instant::now();
+    let list = WordList::load(&source)
+        .with_context(|| format!("reading {}", source.display()))?;
+    println!("training on {} words from {}", list.words.len(), source.display());
+
+    // The list rime ships is traditional; the candidates users see are
+    // simplified, so convert when the system OpenCC can do it.
+    let opencc = yunshu_core::resource::shared_opencc_preset("t2s");
+    if opencc.is_none() {
+        println!("  note: no libopencc t2s conversion, the model stays traditional");
+    }
+    let bytes = yunshu_core::gear::build_model(&list.words, opencc.as_deref());
+    std::fs::write(&output, &bytes).with_context(|| format!("writing {}", output.display()))?;
+
+    let model = yunshu_core::gear::BigramModel::load(&output)
+        .with_context(|| format!("reloading {}", output.display()))?;
+    println!(
+        "wrote {} ({} unigrams, {} bigrams, {:.1} MB) in {:.1}s",
+        output.display(),
+        model.unigrams(),
+        model.bigrams(),
+        bytes.len() as f64 / (1024.0 * 1024.0),
+        started.elapsed().as_secs_f32(),
+    );
     Ok(())
 }
 
