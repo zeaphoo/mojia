@@ -3,21 +3,21 @@
 //! 分发优先级（设计见 docs/02-architecture.md §9）：
 //!   合成器内部 grab（拖动/缩放） > Shell（M2 起） > 客户端
 
+use mojia_wm::SnapZone;
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
         KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
     },
     input::{
-        keyboard::{keysyms, FilterResult, Keysym},
-        pointer::{
-            AxisFrame, ButtonEvent, Focus, GrabStartData as PointerGrabStartData, MotionEvent,
-        },
+        keyboard::{keysyms, FilterResult, Keysym, ModifiersState},
+        pointer::{AxisFrame, ButtonEvent, Focus, GrabStartData as PointerGrabStartData, MotionEvent},
     },
-    utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
+    utils::{Logical, Point, SERIAL_COUNTER},
 };
 
 use crate::{
+    convert,
     grabs::resize_grab::ResizeEdge,
     grabs::{MoveWindowGrab, ResizeWindowGrab},
     state::Mojia,
@@ -29,11 +29,9 @@ const BTN_RIGHT: u32 = 0x111;
 impl Mojia {
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
         match event {
-            InputEvent::Keyboard { event, .. } => {
-                self.on_keyboard::<I>(&event);
-            }
+            InputEvent::Keyboard { event, .. } => self.on_keyboard::<I>(&event),
             InputEvent::PointerMotionAbsolute { event, .. } => {
-                self.on_pointer_motion_absolute::<I>(&event);
+                self.on_pointer_motion_absolute::<I>(&event)
             }
             InputEvent::PointerButton { event, .. } => {
                 let button = event.button_code();
@@ -41,9 +39,7 @@ impl Mojia {
                 let time = event.time_msec();
                 self.on_pointer_button(button, state, time);
             }
-            InputEvent::PointerAxis { event, .. } => {
-                self.on_pointer_axis::<I>(&event);
-            }
+            InputEvent::PointerAxis { event, .. } => self.on_pointer_axis::<I>(&event),
             _ => {}
         }
     }
@@ -57,40 +53,53 @@ impl Mojia {
         let keycode = event.key_code();
 
         let keyboard = self.seat.get_keyboard().unwrap();
-        tracing::trace!(
-            keycode = keycode.raw(),
-            ?key_state,
-            focused = keyboard.current_focus().is_some(),
-            "键盘事件"
-        );
         keyboard.input::<(), _>(self, keycode, key_state, serial, time, |state, modifiers, key| {
-            let mod_active = state.mod_key.is_active(modifiers);
-            tracing::trace!(
-                ?modifiers,
-                sym = key.modified_sym().raw(),
-                mod_key = state.mod_key.label(),
-                mod_active,
-                "键盘 filter"
-            );
-            if key_state == KeyState::Pressed && mod_active {
-                let sym = key.modified_sym();
-                // 合成器级快捷键（M1 会换成可配置的 shortcut registry）
-                if sym == Keysym::from(keysyms::KEY_q) {
-                    state.close_focused();
-                    return FilterResult::Intercept(());
-                }
-                if sym == Keysym::from(keysyms::KEY_Tab) {
-                    state.focus_next_window();
-                    return FilterResult::Intercept(());
-                }
-                if sym == Keysym::from(keysyms::KEY_Escape) {
-                    tracing::info!("收到 Super+Escape，退出合成器");
-                    state.loop_signal.stop();
-                    return FilterResult::Intercept(());
+            if key_state != KeyState::Pressed || !state.mod_key.is_active(modifiers) {
+                return FilterResult::Forward;
+            }
+            // 用"未加 Shift 的符号"匹配，这样 Mod+Shift+1 也能命中数字
+            let Some(sym) = key.raw_latin_sym_or_raw_current_sym() else {
+                return FilterResult::Forward;
+            };
+            tracing::trace!(sym = sym.raw(), ?modifiers, "快捷键");
+            if state.handle_shortcut(sym, modifiers) {
+                FilterResult::Intercept(())
+            } else {
+                FilterResult::Forward
+            }
+        });
+    }
+
+    /// 合成器级快捷键。M1 还是硬编码表，M2 会换成可配置的 registry。
+    fn handle_shortcut(&mut self, sym: Keysym, modifiers: &ModifiersState) -> bool {
+        let raw = sym.raw();
+        let shift = modifiers.shift;
+
+        match raw {
+            keysyms::KEY_q => self.close_focused(),
+            keysyms::KEY_Tab => self.focus_mru(!shift),
+            keysyms::KEY_Escape => {
+                tracing::info!("收到退出快捷键，合成器退出");
+                self.loop_signal.stop();
+            }
+            keysyms::KEY_Left => self.snap_focused(SnapZone::LeftHalf),
+            keysyms::KEY_Right => self.snap_focused(SnapZone::RightHalf),
+            keysyms::KEY_Up => self.snap_focused(SnapZone::Maximized),
+            keysyms::KEY_Down => self.unsnap_focused(),
+            keysyms::KEY_Page_Up => self.cycle_workspace(false),
+            keysyms::KEY_Page_Down => self.cycle_workspace(true),
+            keysyms::KEY_1..=keysyms::KEY_9 => {
+                let index = (raw - keysyms::KEY_1) as usize;
+                if shift {
+                    // Mod+Shift+N：把窗口搬到工作区 N 并跟过去
+                    self.move_focused_to_workspace(index);
+                } else {
+                    self.switch_workspace(index);
                 }
             }
-            FilterResult::Forward
-        });
+            _ => return false,
+        }
+        true
     }
 
     // ---------------------------------------------------------------- 指针
@@ -133,15 +142,17 @@ impl Mojia {
 
         if button_state == ButtonState::Pressed && !pointer.is_grabbed() {
             let location: Point<f64, Logical> = pointer.current_location();
+            let mod_active = self.mod_key.is_active(&modifiers);
 
             match self.window_under(location) {
                 Some((window, _render_location)) => {
-                    // 注意：element_under 返回的是"渲染位置"（含 CSD 阴影留白偏移），
-                    // 窗口几何必须用 element_location，否则拖动会跳变
+                    self.focus_window(Some(window.clone()));
+
+                    // 注意：element_under 返回"渲染位置"（含 CSD 阴影偏移），
+                    // 窗口几何必须用 element_location。
                     let Some(window_location) = self.space.element_location(&window) else {
                         return;
                     };
-                    self.focus_window(Some(window.clone()));
 
                     let start_data = PointerGrabStartData {
                         focus: None,
@@ -149,31 +160,45 @@ impl Mojia {
                         location,
                     };
 
-                    // Super + 左键拖动 = 移动；Super + 右键拖动 = 从右下角缩放
-                    let mod_active = self.mod_key.is_active(&modifiers);
                     if mod_active && button == BTN_LEFT {
-                        tracing::debug!(location = ?location, "修饰键+左键：开始拖动窗口");
+                        // 吸附中的窗口先脱开（恢复原尺寸），再跟手拖动
+                        let cursor = convert::point_to_mj(location.to_i32_round());
+                        let initial = self
+                            .begin_window_move(&window, cursor)
+                            .unwrap_or(convert::point_to_mj(window_location));
+                        tracing::debug!(?initial, "修饰键+左键：开始拖动窗口");
                         pointer.set_grab(
                             self,
                             MoveWindowGrab {
                                 start_data,
                                 window,
-                                initial_window_location: window_location,
+                                initial_window_location: convert::point_from_mj(initial),
                             },
                             serial,
                             Focus::Clear,
                         );
                     } else if mod_active && button == BTN_RIGHT {
-                        tracing::debug!(location = ?location, "修饰键+右键：开始缩放窗口");
-                        let geometry = self
-                            .space
-                            .element_geometry(&window)
-                            .unwrap_or_else(|| Rectangle::new(window_location, (400, 300).into()));
+                        // 缩放前先脱开吸附状态，否则几何会打架
+                        if let Some(id) = self.id_of(&window) {
+                            self.unsnap_window(id);
+                        }
+                        let rect = self
+                            .id_of(&window)
+                            .and_then(|id| self.entry(id).map(|entry| entry.managed.rect))
+                            .unwrap_or_else(|| {
+                                mojia_core::Rect::new(
+                                    window_location.x,
+                                    window_location.y,
+                                    window.geometry().size.w.max(1),
+                                    window.geometry().size.h.max(1),
+                                )
+                            });
+                        tracing::debug!(%rect, "修饰键+右键：开始缩放窗口");
                         let grab = ResizeWindowGrab::start(
                             start_data,
                             window,
                             ResizeEdge::BOTTOM_RIGHT,
-                            Rectangle::new(window_location, geometry.size),
+                            convert::rect_from_mj(rect),
                         );
                         pointer.set_grab(self, grab, serial, Focus::Clear);
                     }
@@ -221,7 +246,6 @@ impl Mojia {
             }
         }
         if source == AxisSource::Finger {
-            // 手指离开时显式 stop，客户端的惯性滚动才会停
             if event.amount(Axis::Horizontal) == Some(0.0) {
                 frame = frame.stop(Axis::Horizontal);
             }
@@ -235,10 +259,7 @@ impl Mojia {
         pointer.frame(self);
     }
 
-    // ---------------------------------------------------------------- 待实现
-
-    /// M0 未处理：触摸、手势、平板。留接口避免以后改动调用方。
     pub fn pointer_location(&self) -> Option<Point<f64, Logical>> {
-        self.seat.get_pointer().map(|p| p.current_location())
+        self.seat.get_pointer().map(|pointer| pointer.current_location())
     }
 }

@@ -1,0 +1,8 @@
+[package]
+name = "mojia-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Mojia 桌面的纯逻辑基础类型：几何、窗口/工作区标识（无 IO、无 Wayland 依赖）"
+
+[dependencies]

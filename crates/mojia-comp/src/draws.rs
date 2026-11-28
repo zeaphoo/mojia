@@ -4,6 +4,7 @@ use smithay::{
     backend::renderer::{
         element::{
             memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
+            solid::SolidColorRenderElement,
             surface::WaylandSurfaceRenderElement,
             AsRenderElements, Kind,
         },
@@ -54,6 +55,8 @@ render_elements! {
     pub CustomRenderElements<R> where R: ImportAll + ImportMem;
     Pointer=PointerRenderElement<R>,
     Surface=WaylandSurfaceRenderElement<R>,
+    /// 吸附预览：纯色半透明矩形
+    Solid=SolidColorRenderElement,
 }
 
 render_elements! {

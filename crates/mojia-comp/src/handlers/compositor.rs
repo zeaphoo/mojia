@@ -41,6 +41,8 @@ impl CompositorHandler for Mojia {
 
             if let Some(window) = self.window_for_surface(&root) {
                 window.on_commit();
+                // 浮动窗口的尺寸由客户端决定，这里跟上
+                self.on_window_commit(&window);
                 // 客户端提交了新内容：需要重绘
                 self.mark_dirty();
             }

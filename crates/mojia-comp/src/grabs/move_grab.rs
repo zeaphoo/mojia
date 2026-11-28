@@ -32,17 +32,17 @@ impl PointerGrab<Mojia> for MoveWindowGrab {
 
         let delta = event.location - self.start_data.location;
         let new_location = self.initial_window_location.to_f64() + delta;
-        tracing::trace!(
-            start = ?self.start_data.location,
-            now = ?event.location,
-            delta = ?delta,
-            new = ?new_location,
-            "拖动窗口"
-        );
+        let new_location = new_location.to_i32_round();
 
-        // TODO(M1): 这里是吸附（snap）的插入点：松手前先算 SnapZone
-        data.space
-            .map_element(self.window.clone(), new_location.to_i32_round(), true);
+        data.space.map_element(self.window.clone(), new_location, true);
+        if let Some(id) = data.id_of(&self.window) {
+            if let Some(entry) = data.entry_mut(id) {
+                entry.managed.move_to(crate::convert::point_to_mj(new_location));
+            }
+        }
+
+        // 光标贴近输出边缘时显示吸附预览
+        data.update_snap_preview(crate::convert::point_to_mj(event.location.to_i32_round()));
         data.mark_dirty();
     }
 
@@ -65,7 +65,18 @@ impl PointerGrab<Mojia> for MoveWindowGrab {
         handle.button(data, event);
 
         if !handle.current_pressed().contains(&self.start_data.button) {
+            // 注意顺序：unset_grab 会回调本 grab 的 `unset()`（那里会清预览），
+            // 所以必须在 unset 之前把要吸附的区域取出来。
+            let zone = data.clear_snap_preview();
             handle.unset_grab(self, data, event.serial, event.time, true);
+
+            // 松手：有预览就吸附过去
+            if let Some(zone) = zone {
+                if let Some(id) = data.id_of(&self.window) {
+                    tracing::debug!(?zone, "松手吸附");
+                    data.snap_window(id, zone);
+                }
+            }
             data.mark_dirty();
         }
     }
@@ -159,5 +170,8 @@ impl PointerGrab<Mojia> for MoveWindowGrab {
         &self.start_data
     }
 
-    fn unset(&mut self, _data: &mut Mojia) {}
+    fn unset(&mut self, data: &mut Mojia) {
+        // grab 被外部取消时也要把预览清掉
+        data.clear_snap_preview();
+    }
 }

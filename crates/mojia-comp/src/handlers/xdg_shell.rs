@@ -24,9 +24,11 @@ use smithay::{
 use tracing::{debug, info};
 
 use crate::{
+    convert,
     grabs::{resize_grab::ResizeEdge, MoveWindowGrab, ResizeWindowGrab},
     state::Mojia,
 };
+use mojia_wm::SnapZone;
 
 impl XdgShellHandler for Mojia {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
@@ -35,14 +37,8 @@ impl XdgShellHandler for Mojia {
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         info!("新窗口（app_id 在首次 commit 后才由客户端声明）");
-
         let window = Window::new_wayland_window(surface);
-        let location = self.next_cascade_location();
-
-        // true = 映射时置于最上层
-        self.space.map_element(window.clone(), location, true);
-        self.focus_window(Some(window));
-        self.mark_dirty();
+        self.register_window(window);
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
@@ -136,31 +132,28 @@ impl XdgShellHandler for Mojia {
         let Some(window) = self.window_for_surface(surface.wl_surface()) else {
             return;
         };
-        let Some(geometry) = self
-            .space
-            .outputs()
-            .next()
-            .and_then(|output| self.space.output_geometry(output))
-        else {
+        let Some(id) = self.id_of(&window) else {
             return;
         };
-
+        debug!(id, "客户端请求最大化");
         surface.with_pending_state(|state| {
             state.states.set(xdg_toplevel::State::Maximized);
-            state.size = Some(geometry.size);
         });
-        surface.send_pending_configure();
-        self.space.map_element(window, geometry.loc, true);
-        self.mark_dirty();
+        self.snap_window(id, SnapZone::Maximized);
     }
 
     fn unmaximize_request(&mut self, surface: ToplevelSurface) {
+        let Some(window) = self.window_for_surface(surface.wl_surface()) else {
+            return;
+        };
+        let Some(id) = self.id_of(&window) else {
+            return;
+        };
         surface.with_pending_state(|state| {
             state.states.unset(xdg_toplevel::State::Maximized);
-            state.size = None;
         });
         surface.send_pending_configure();
-        self.mark_dirty();
+        self.unsnap_window(id);
     }
 
     fn fullscreen_request(
@@ -171,32 +164,34 @@ impl XdgShellHandler for Mojia {
         let Some(window) = self.window_for_surface(surface.wl_surface()) else {
             return;
         };
-        let Some(geometry) = self
-            .space
-            .outputs()
-            .next()
-            .and_then(|output| self.space.output_geometry(output))
-        else {
+        let Some(id) = self.id_of(&window) else {
             return;
         };
+        let output = self.output_rect();
 
         surface.with_pending_state(|state| {
             state.states.set(xdg_toplevel::State::Fullscreen);
-            state.size = Some(geometry.size);
+            state.size = Some(convert::size_from_mj(output.size()));
         });
-        surface.send_pending_configure();
-        self.space.map_element(window, geometry.loc, true);
-        self.focus_window(self.window_for_surface(surface.wl_surface()));
-        self.mark_dirty();
+        if let Some(entry) = self.entry_mut(id) {
+            entry.managed.apply_fullscreen(output);
+        }
+        self.apply_geometry(id);
+        self.focus_window(Some(window));
     }
 
     fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        let Some(window) = self.window_for_surface(surface.wl_surface()) else {
+            return;
+        };
+        let Some(id) = self.id_of(&window) else {
+            return;
+        };
         surface.with_pending_state(|state| {
             state.states.unset(xdg_toplevel::State::Fullscreen);
-            state.size = None;
         });
         surface.send_pending_configure();
-        self.mark_dirty();
+        self.unsnap_window(id);
     }
 
     fn grab(&mut self, _surface: PopupSurface, _seat: wl_seat::WlSeat, _serial: Serial) {

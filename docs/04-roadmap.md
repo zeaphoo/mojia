@@ -15,7 +15,7 @@
 popup 菜单正确渲染、2x HiDPI、空闲 CPU = 0 tick。
 未达成：`gtk4-demo` 未安装；GL 客户端（alacritty）因缺 dmabuf 无法建窗 → 并入 M1 首项。
 
-### M1 · 可当日常 WM 用
+### M1 · 可当日常 WM 用 ✅ 已完成
 - CSD 边缘 resize、`xdg-decoration`、SSD fallback（X11 窗口先不做，M4）。
 - 吸附（半屏/四分之一/最大化）、全屏、动态工作区、Alt+Tab/focus_rank。
 - 多显示器 + per-output scale、damage tracking、帧调度器、动画框架。
@@ -23,6 +23,13 @@ popup 菜单正确渲染、2x HiDPI、空闲 CPU = 0 tick。
 
 **验收**：连续 8 小时在里面写代码（编辑器 + 浏览器 + 终端），CPU 空闲 ≈0%，无窗口错位。
 **这一阶段之后项目"能用"，是第一个心理关口。**
+
+**实际结果**（详见 [07-m1-notes.md](07-m1-notes.md)）：dmabuf 已接（GL 客户端可用）、
+半屏/四分之一/最大化吸附（含拖动预览与 restore 几何）、动态工作区、
+MRU 焦点栈与焦点回收全部完成，`mojia-core`/`mojia-wm` 拆分并配 24 个单测，
+空闲 CPU 0 tick/5s、clippy 0 warning。
+未做：窗口尺寸/工作区切换动画（需要自定义场景渲染，与 M3 Overview 一起做）、
+键盘四分之一吸附（与 ctrl 作修饰键的 nested 场景冲突）、SSD、popup 键盘 grab。
 
 ### M2 · Shell 化
 - 接入 Smithay 自带的 `zwlr_layer_shell_v1`（`wayland::shell::wlr_layer`），并实现/接入 foreign-toplevel（优先用 `cosmic-protocols`，无则自研）。

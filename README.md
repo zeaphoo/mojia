@@ -22,23 +22,48 @@
 | [docs/04-roadmap.md](docs/04-roadmap.md) | 里程碑 M0–M7、验收标准、风险登记、度量指标 |
 | [docs/05-references.md](docs/05-references.md) | Smithay 生态的参考实现清单：读什么、抄什么、按里程碑的阅读顺序 |
 | [docs/06-m0-notes.md](docs/06-m0-notes.md) | **M0 实现记录**：怎么跑、实现结构、踩过的坑、已知限制 |
+| [docs/07-m1-notes.md](docs/07-m1-notes.md) | **M1 实现记录**：dmabuf、吸附、动态工作区、MRU 焦点栈、纯逻辑分层 |
 
 ## 当前状态
 
-**M0 完成**：可运行的 nested Wayland 合成器（约 2000 行 Rust / Smithay 0.7）。
-能跑 GTK4 应用、点击聚焦、拖动/缩放窗口、popup 菜单、2x HiDPI、空闲 CPU = 0。
+**M1 完成**：可日用的 nested Wayland 合成器（约 3500 行 Rust / Smithay 0.7）。
+
+- GL 客户端可用（linux-dmabuf v4 + feedback）
+- 吸附：拖到边缘/角落 → 半屏/四分之一，顶部 → 最大化，带预览与 restore 几何
+- 动态工作区 + `Mod+1..9` / `Mod+Shift+N` / `Mod+PageUp/Down`
+- MRU 焦点栈（`Mod+Tab`）、焦点窗口销毁后自动回收焦点
+- 空闲 CPU = 0，24 个单元测试，clippy 干净
 
 ```bash
 cargo build
-./target/debug/mojia-comp --command gnome-text-editor --command gnome-calculator
+./scripts/demo.sh                      # 或 MOJIA_MOD_KEY=ctrl ./scripts/demo.sh
+cargo test --workspace
 ```
 
-![M0](docs/images/m0-stacking.png)
+![M1](docs/images/m1-snap.png)
 
-> 在 GNOME 里 nested 跑时 Super 会被宿主占用，用 `MOJIA_MOD_KEY=ctrl`。
-> 详见 [docs/06-m0-notes.md](docs/06-m0-notes.md)。
+| 快捷键（`<Mod>` 默认 Super） | 作用 |
+|---|---|
+| `<Mod>`+左键拖动 / 右键拖动 | 移动（拖到边缘吸附、顶部最大化）/ 右下角缩放 |
+| `<Mod>`+← → ↑ ↓ | 左半屏 / 右半屏 / 最大化 / 还原 |
+| `<Mod>`+Tab | MRU 切换窗口（+Shift 反向） |
+| `<Mod>`+1..9 / +Shift+1..9 | 切工作区 / 把窗口搬过去 |
+| `<Mod>`+Q / `<Mod>`+Escape | 关闭窗口 / 退出合成器 |
 
-下一步：M1（dmabuf、动画、吸附、工作区、焦点栈）。
+> nested 跑在 GNOME 里时 Super 会被宿主占用，用 `MOJIA_MOD_KEY=ctrl`（或 `--mod-key`）。
+
+下一步：M2（Shell 化：layer-shell 顶栏、私有协议、启动器、`mojiactl`）。
+
+## 代码结构
+
+```
+crates/
+  mojia-core/   几何 + 纯计算（零依赖，可单测）
+  mojia-wm/     吸附 / 动态工作区 / MRU 焦点栈 / Managed（只依赖 mojia-core，24 个单测）
+  mojia-comp/   合成器：smithay 后端、输入、渲染、协议、以及把策略作用到 Space 的胶水层
+scripts/demo.sh
+docs/
+```
 
 ## 环境要求（构建）
 

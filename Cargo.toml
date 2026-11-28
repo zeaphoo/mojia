@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/mojia-comp"]
+members = ["crates/mojia-core", "crates/mojia-wm", "crates/mojia-comp"]
 
 [workspace.package]
 version = "0.1.0"

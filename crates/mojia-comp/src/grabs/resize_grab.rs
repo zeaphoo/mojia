@@ -161,6 +161,14 @@ impl PointerGrab<Mojia> for ResizeWindowGrab {
             });
             toplevel.send_pending_configure();
 
+            // 让 managed 几何跟上客户端最终尺寸
+            if let Some(id) = data.id_of(&self.window) {
+                let size = crate::convert::size_to_mj(self.last_window_size);
+                if let Some(entry) = data.entry_mut(id) {
+                    entry.managed.rect = entry.managed.rect.with_size(size);
+                }
+            }
+
             ResizeSurfaceState::with(toplevel.wl_surface(), |state| {
                 *state = ResizeSurfaceState::WaitingForLastCommit {
                     edges: self.edges,

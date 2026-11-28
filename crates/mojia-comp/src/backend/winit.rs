@@ -4,18 +4,22 @@ use std::{cell::RefCell, error::Error, rc::Rc, time::Duration};
 
 use smithay::{
     backend::{
+        allocator::dmabuf::Dmabuf,
+        egl::EGLDevice,
         renderer::{
             damage::OutputDamageTracker,
-            element::AsRenderElements,
+            element::{solid::SolidColorRenderElement, AsRenderElements, Kind},
             gles::GlesRenderer,
+            ImportDma,
         },
         winit::{self, WinitEvent, WinitGraphicsBackend},
     },
     output::{Mode, Output, PhysicalProperties, Scale as OutputScale, Subpixel},
     reexports::calloop::EventLoop,
     utils::{Rectangle, Scale, Transform},
+    wayland::dmabuf::{DmabufFeedback, DmabufFeedbackBuilder, DmabufGlobal, DmabufState, ImportNotifier},
 };
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::{
     backend::BackendHandle,
@@ -35,6 +39,49 @@ impl BackendHandle for WinitHandle {
             backend.window().request_redraw();
         }
     }
+
+    fn import_dmabuf(&self, dmabuf: &Dmabuf, notifier: ImportNotifier) {
+        match self.0.try_borrow_mut() {
+            Ok(mut backend) => {
+                if backend.renderer().import_dmabuf(dmabuf, None).is_ok() {
+                    let _ = notifier.successful::<crate::state::Mojia>();
+                } else {
+                    warn!("dmabuf 导入失败");
+                    notifier.failed();
+                }
+            }
+            Err(_) => notifier.failed(),
+        }
+    }
+}
+
+/// 建立 dmabuf 全局：优先用带 feedback 的 v4（Mesa 需要），失败则退回 v3。
+fn init_dmabuf(
+    renderer: &mut GlesRenderer,
+    display_handle: &smithay::reexports::wayland_server::DisplayHandle,
+) -> (DmabufState, DmabufGlobal, Option<DmabufFeedback>) {
+    let feedback = EGLDevice::device_for_display(renderer.egl_context().display())
+        .and_then(|device| device.try_get_render_node())
+        .map_err(|err| warn!(?err, "无法获取 EGL 渲染节点，dmabuf 退回 v3"))
+        .ok()
+        .flatten()
+        .and_then(|node| {
+            let formats = renderer.dmabuf_formats();
+            DmabufFeedbackBuilder::new(node.dev_id(), formats)
+                .build()
+                .map_err(|err| warn!(?err, "构建 dmabuf feedback 失败，退回 v3"))
+                .ok()
+        });
+
+    let mut dmabuf_state = DmabufState::new();
+    let global = match feedback.clone() {
+        Some(feedback) => {
+            dmabuf_state.create_global_with_default_feedback::<crate::state::Mojia>(display_handle, &feedback)
+        }
+        None => dmabuf_state.create_global::<crate::state::Mojia>(display_handle, renderer.dmabuf_formats()),
+    };
+
+    (dmabuf_state, global, feedback)
 }
 
 pub fn init(
@@ -71,6 +118,18 @@ pub fn init(
 
     let state = &mut data.state;
     state.space.map_output(&output, (0, 0));
+
+    // ---- dmabuf / EGL ----
+    {
+        let mut backend_ref = backend.borrow_mut();
+        let renderer = backend_ref.renderer();
+        let (dmabuf_state, dmabuf_global, dmabuf_feedback) = init_dmabuf(renderer, &data.display_handle);
+        // 注意：wl_drm（ImportEgl::bind_wl_display）需要 smithay 的 use_system_lib 特性，
+        // 且只对老 Mesa 客户端有用；现代客户端走 linux-dmabuf 即可。
+        state.dmabuf_state = dmabuf_state;
+        state.dmabuf_global = Some(dmabuf_global);
+        state.dmabuf_feedback = dmabuf_feedback;
+    }
 
     // ---- 光标 ----
     let cursor = crate::cursor::load_cursor(1);
@@ -138,9 +197,32 @@ pub fn init(
                     let render_result = backend_ref.bind();
                     match render_result {
                         Ok((renderer, mut framebuffer)) => {
-                            let custom: Vec<CustomRenderElements<GlesRenderer>> = state
-                                .pointer_element
-                                .render_elements(renderer, cursor_location, scale, 1.0);
+                            // 顺序即绘制顺序：吸附预览在下，光标在最上
+                            let mut custom: Vec<CustomRenderElements<GlesRenderer>> = Vec::new();
+                            if let Some(preview) = state.snap_preview.as_ref() {
+                                let factor = scale.x;
+                                let location = smithay::utils::Point::<i32, smithay::utils::Physical>::from((
+                                    (preview.rect.x as f64 * factor) as i32,
+                                    (preview.rect.y as f64 * factor) as i32,
+                                ));
+                                custom.push(CustomRenderElements::Solid(
+                                    SolidColorRenderElement::from_buffer(
+                                        &preview.buffer,
+                                        location,
+                                        scale,
+                                        1.0,
+                                        Kind::Unspecified,
+                                    ),
+                                ));
+                            }
+                            custom.extend(
+                                state.pointer_element.render_elements(
+                                    renderer,
+                                    cursor_location,
+                                    scale,
+                                    1.0,
+                                ),
+                            );
 
                             smithay::desktop::space::render_output::<
                                 _,

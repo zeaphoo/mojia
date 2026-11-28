@@ -5,12 +5,14 @@
 //! Super+拖动移动窗口、Super+右键拖动缩放窗口、Super+Q 关闭窗口、光标渲染。
 
 mod backend;
+mod convert;
 mod cursor;
 mod draws;
 mod grabs;
 mod handlers;
 mod input;
 mod state;
+mod wm;
 
 use std::{error::Error, process::Command};
 
@@ -55,7 +57,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     eprintln!("    WAYLAND_DISPLAY={socket} gnome-text-editor");
     eprintln!("    WAYLAND_DISPLAY={socket} gtk4-demo");
     let mod_key = data.state.mod_key.label();
-    eprintln!("  快捷键：{mod_key}+左键拖动=移动窗口，{mod_key}+右键拖动=缩放窗口，{mod_key}+Q=关闭窗口，{mod_key}+Tab=切换窗口");
+    eprintln!("  快捷键（修饰键 = {mod_key}）：");
+    eprintln!("    {mod_key}+左键拖动   移动窗口（拖到屏幕边缘/角落可吸附，拖到顶部最大化）");
+    eprintln!("    {mod_key}+右键拖动   从右下角缩放窗口");
+    eprintln!("    {mod_key}+←/→/↑/↓    左半屏 / 右半屏 / 最大化 / 还原");
+    eprintln!("    {mod_key}+Tab        切换窗口（MRU）");
+    eprintln!("    {mod_key}+1..9       切换工作区；加 Shift 把窗口搬过去");
+    eprintln!("    {mod_key}+PageUp/Down 上一个/下一个工作区");
+    eprintln!("    {mod_key}+Q          关闭窗口");
+    eprintln!("    {mod_key}+Escape     退出合成器");
     eprintln!();
 
     for cmd in &args.commands {
@@ -103,13 +113,13 @@ impl Args {
             match arg.as_str() {
                 "-h" | "--help" => {
                     println!(
-                        "mojia-comp —— Mojia 桌面环境的 Wayland 合成器（M0 nested）\n\n\
+                        "mojia-comp —— Mojia 桌面环境的 Wayland 合成器（M1 nested）\n\n\
                          用法: mojia-comp [选项]\n\n\
                          选项:\n  \
                            --socket <名字>      Wayland socket 名（默认 mojia-0）\n  \
                            --command <命令>     启动后自动运行该客户端，可重复\n  \
                            --mod-key <键>       快捷键修饰键: super(默认) | alt | ctrl\n  \
-                           --nested             使用嵌套后端（M0 唯一后端，显式声明用）\n  \
+                           --nested             使用嵌套后端（M1 唯一后端，显式声明用）\n  \
                            -h, --help           显示帮助"
                     );
                     std::process::exit(0);

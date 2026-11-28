@@ -20,12 +20,16 @@ use smithay::{
         output::OutputManagerState,
         selection::data_device::DataDeviceState,
         shell::xdg::XdgShellState,
+        dmabuf::{DmabufFeedback, DmabufGlobal, DmabufState},
         shm::ShmState,
         socket::ListeningSocketSource,
     },
 };
 
-use crate::{draws::PointerElement, Args};
+use crate::{convert, draws::PointerElement, wm::WindowEntry, Args};
+
+use mojia_core::Rect as MjRect;
+use mojia_wm::{FocusStack, WindowId, Workspaces};
 
 /// 合成器快捷键使用的修饰键。
 ///
@@ -88,6 +92,9 @@ pub struct Mojia {
     pub data_device_state: DataDeviceState,
     pub popups: PopupManager,
     pub seat: Seat<Self>,
+    pub dmabuf_state: DmabufState,
+    pub dmabuf_global: Option<DmabufGlobal>,
+    pub dmabuf_feedback: Option<DmabufFeedback>,
 
     // ---- 渲染相关 ----
     pub cursor_status: CursorImageStatus,
@@ -100,6 +107,27 @@ pub struct Mojia {
     pub next_cascade: u32,
     /// 快捷键修饰键
     pub mod_key: ModKey,
+
+    // ---- 窗口管理（策略来自 mojia-wm，纯逻辑）----
+    /// 全部被管理的窗口（含其它工作区上未映射的）
+    pub windows: Vec<WindowEntry>,
+    /// 动态工作区
+    pub workspaces: Workspaces,
+    /// MRU 焦点栈
+    pub focus_stack: FocusStack,
+    /// 下一个窗口 id
+    pub next_window_id: WindowId,
+    /// 拖拽时的吸附预览
+    pub snap_preview: Option<SnapPreview>,
+}
+
+/// 吸附预览的高亮区域（半透明白，画出"松手后窗口会占哪里"）
+pub const SNAP_PREVIEW_COLOR: [f32; 4] = [0.96, 0.97, 1.0, 0.20];
+
+pub struct SnapPreview {
+    pub zone: mojia_wm::SnapZone,
+    pub rect: MjRect,
+    pub buffer: smithay::backend::renderer::element::solid::SolidColorBuffer,
 }
 
 impl Mojia {
@@ -114,6 +142,7 @@ impl Mojia {
         let mut seat_state = SeatState::new();
         let data_device_state = DataDeviceState::new::<Self>(&dh);
         let popups = PopupManager::default();
+        let dmabuf_state = DmabufState::new();
 
         // seat：M0 假设键盘和指针永远存在
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "mojia");
@@ -138,12 +167,20 @@ impl Mojia {
             data_device_state,
             popups,
             seat,
+            dmabuf_state,
+            dmabuf_global: None,
+            dmabuf_feedback: None,
             cursor_status: CursorImageStatus::default_named(),
             pointer_element: PointerElement::default(),
             backend: None,
             needs_redraw: false,
             next_cascade: 0,
             mod_key: args.mod_key,
+            windows: Vec::new(),
+            workspaces: Workspaces::new(),
+            focus_stack: FocusStack::new(),
+            next_window_id: 1,
+            snap_preview: None,
         }
     }
 
@@ -193,16 +230,8 @@ impl Mojia {
                     }
 
                     // 客户端销毁 surface（关窗）不会触发 commit，必须在这里清理并重绘，
-                    // 否则窗口会"留在屏幕上"。M1 会换成显式的 map/unmap 事件处理。
-                    let before = data.state.space.elements().count();
-                    data.state.space.refresh();
-                    data.state.popups.cleanup();
-                    let after = data.state.space.elements().count();
-                    if after != before {
-                        tracing::debug!(before, after, "窗口数变化");
-                        // 焦点窗口可能已经消失，交给输入路径在下次点击时重建
-                        data.state.mark_dirty();
-                    }
+                    // 否则窗口会"留在屏幕上"。
+                    data.state.sync_windows();
                     Ok(PostAction::Continue)
                 },
             )
@@ -245,6 +274,8 @@ impl Mojia {
     /// 聚焦某个窗口（None = 取消所有焦点）。
     ///
     /// 同时维护 `activated` 状态：客户端靠它决定标题栏是否高亮。
+    /// 注意遍历的是"全部被管理窗口"而不是 `space` 里的窗口：
+    /// 其它工作区上的窗口已被移出 `space`，同样需要被置为非激活。
     pub fn focus_window(&mut self, window: Option<Window>) {
         let serial = SERIAL_COUNTER.next_serial();
         let keyboard = self.seat.get_keyboard().unwrap();
@@ -257,12 +288,17 @@ impl Mojia {
             .as_ref()
             .and_then(|w| w.toplevel().map(|t| t.wl_surface().clone()));
 
-        keyboard.set_focus(self, focused_surface.clone(), serial);
+        keyboard.set_focus(self, focused_surface, serial);
 
-        for w in self.space.elements() {
-            let active = Some(w) == window.as_ref();
-            w.set_activated(active);
-            if let Some(toplevel) = w.toplevel() {
+        let focused_id = window.as_ref().and_then(|w| self.id_of(w));
+        if let Some(id) = focused_id {
+            self.focus_stack.focus(id);
+        }
+
+        for entry in &self.windows {
+            let active = Some(entry.id) == focused_id;
+            entry.window.set_activated(active);
+            if let Some(toplevel) = entry.window.toplevel() {
                 toplevel.send_pending_configure();
             }
         }
@@ -275,18 +311,18 @@ impl Mojia {
         self.window_for_surface(&surface)
     }
 
-    pub fn focus_next_window(&mut self) {
-        let windows: Vec<Window> = self.space.elements().cloned().collect();
-        if windows.is_empty() {
-            return;
-        }
-        let current = self.focused_window();
-        let idx = current
-            .as_ref()
-            .and_then(|c| windows.iter().position(|w| w == c))
-            .map(|i| (i + 1) % windows.len())
-            .unwrap_or(0);
-        self.focus_window(Some(windows[idx].clone()));
+    /// 当前输出（M1 只有单输出；M4 多输出时改成按 focal output）
+    pub fn output_rect(&self) -> MjRect {
+        self.space
+            .outputs()
+            .next()
+            .and_then(|output| self.space.output_geometry(output))
+            .map(convert::rect_to_mj)
+            .unwrap_or(MjRect::new(0, 0, 1280, 800))
+    }
+
+    pub fn focused_id(&self) -> Option<WindowId> {
+        self.focused_window().and_then(|w| self.id_of(&w))
     }
 
     pub fn close_focused(&mut self) {

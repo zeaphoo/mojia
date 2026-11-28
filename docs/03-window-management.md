@@ -151,6 +151,12 @@ Tiling 下的关键取舍：
 | 滑动切换工作区 | 合成器（手势） | 动画由合成器驱动 |
 | Overview 拖拽窗口 | 合成器 grab，Shell 提供落点 | 见 02 §6 |
 
+> **实现现状（M1）**：本文的 `trait LayoutEngine` 与 `capabilities()` 还没落地——目前只有
+> Stacking 一种语义，直接以 `mojia-wm` 里的具体函数实现（`detect_zone` / `Managed::apply_snap` /
+> `Workspaces` / `FocusStack`）。等 M5 引入第二个引擎（Tiling）时再抽 trait，避免提前抽象。
+> 几何的运行时真相仍在 smithay `Space` 里，`Managed.rect` 是镜像；M3（Overview 需要统一几何）
+> 时再改成"core 为真相、单向推给 Space"。
+
 ## 10. 可测试性（这是设计的一部分，不是附加项）
 
 ```rust
