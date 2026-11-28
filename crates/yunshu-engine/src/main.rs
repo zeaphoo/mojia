@@ -69,8 +69,19 @@ async fn main() -> Result<()> {
     }
     let user_dict_for_shutdown = user_dict.clone();
 
+    // Personal bigram model: what this user actually types, shared by every
+    // input context and flushed in the background like the user dictionary.
+    let personal_grammar = if config_snapshot.user_dict.enabled {
+        Some(dict::load_personal_grammar(&data_dir))
+    } else {
+        None
+    };
+    if let Some(model) = &personal_grammar {
+        dict::spawn_personal_grammar_flusher(Arc::clone(model));
+    }
+
     let config = Arc::new(Mutex::new(config_snapshot));
-    let factory = YunshuFactory::new(dictionaries, user_dict, config);
+    let factory = YunshuFactory::new(dictionaries, user_dict, personal_grammar, config);
     let address = bus::find_address()?;
     tracing::debug!(%address, "connecting to IBus bus");
 
@@ -86,7 +97,12 @@ async fn main() -> Result<()> {
         .build()
         .await?;
 
-    tracing::info!(name = BUS_NAME, path = FACTORY_PATH, version = VERSION, "engine ready");
+    tracing::info!(
+        name = BUS_NAME,
+        path = FACTORY_PATH,
+        version = VERSION,
+        "engine ready"
+    );
 
     if args.register {
         let exec = std::env::current_exe()

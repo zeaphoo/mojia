@@ -194,8 +194,16 @@ impl Grammar for BigramModel {
     /// encode "prefer fewer words": it only decides which of two readings is
     /// the natural one.
     fn evaluate(&self, context: &str, word: &str, base_weight: f64, _is_rear: bool) -> f64 {
-        base_weight + BIGRAM_WEIGHT * self.conditional(context, word)
+        base_weight + bigram_evidence(self, context, word)
     }
+}
+
+/// The corpus evidence for one word, in the composer's units.
+///
+/// Shared with the personal model so both add their evidence on the same
+/// scale.
+pub fn bigram_evidence(model: &BigramModel, context: &str, word: &str) -> f64 {
+    BIGRAM_WEIGHT * model.conditional(context, word)
 }
 
 /// Build `grammar.bin` from a word-frequency list.

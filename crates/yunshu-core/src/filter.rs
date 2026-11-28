@@ -10,6 +10,8 @@ pub struct FilterEnv {
     pub input: String,
     /// Option switches as of this keystroke (`emoji`, `traditionalization`, ...).
     pub options: std::collections::HashMap<String, bool>,
+    /// Text committed before this composition, for the personal n-gram.
+    pub last_commit: String,
 }
 
 impl FilterEnv {

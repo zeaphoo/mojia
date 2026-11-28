@@ -96,8 +96,12 @@ pub use filter_commons::{has_prefix, contains, matches_pattern, by_length, sort_
 
 // ── Grammar ───────────────────────────────────────────────────────────
 mod bigram_grammar;
+mod personal_context_filter;
+mod personal_grammar;
 mod grammar;
-pub use bigram_grammar::{build_model, BigramModel, WordList};
+pub use bigram_grammar::{bigram_evidence, build_model, BigramModel, WordList};
+pub use personal_context_filter::PersonalContextFilter;
+pub use personal_grammar::{PersonalAndCorpusGrammar, PersonalGrammar, SharedPersonalGrammar};
 pub use grammar::{Grammar, DefaultGrammar};
 
 // ── OpenCC ────────────────────────────────────────────────────────────

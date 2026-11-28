@@ -9,7 +9,11 @@
 //! The expectations are for the default configuration, i.e. with
 //! `grammar.bin` loaded when it exists (see `yunshu-cli grammar build`).
 
+use std::sync::{Arc, Mutex, RwLock};
+
 use yunshu_config::Config;
+use yunshu_core::dict::user_dictionary::UserDictionary;
+use yunshu_core::gear::PersonalGrammar;
 use yunshu_core::PinyinEngine;
 use yunshu_engine::dict;
 use yunshu_engine::ibus::engine::schema_from_config;
@@ -116,5 +120,84 @@ fn sentence_baseline() {
         failures.is_empty(),
         "sentence composition drifted:\n{}",
         failures.join("\n")
+    );
+}
+
+/// Commit `input`'s candidate whose text is `want`, the way a user would.
+fn commit_candidate(engine: &mut PinyinEngine, input: &str, want: &str) {
+    let snapshot = engine.compose_input(input);
+    let index = snapshot
+        .candidates
+        .iter()
+        .position(|(text, _)| text == want)
+        .unwrap_or_else(|| {
+            panic!(
+                "{want:?} is not among the candidates for {input:?}: {:?}",
+                snapshot
+                    .candidates
+                    .iter()
+                    .map(|(t, _)| t.clone())
+                    .collect::<Vec<_>>()
+            )
+        });
+    let action = engine.choose_candidate(index);
+    assert!(
+        matches!(action, yunshu_core::KeyAction::Commit(_)),
+        "{want:?} was not committed"
+    );
+}
+
+/// The personal n-gram re-ranks the next input.
+///
+/// After 明天, `zai` means 再 far more often than 在; the model learns that
+/// from the user's own commits and the candidate list follows.
+#[test]
+#[ignore = "needs a deployed dictionary"]
+fn personal_pairs_rerank_the_next_input() {
+    let config = Config::default();
+    let dir = dict::data_dir();
+    let dictionaries = dict::load_set(&dir, &config).expect("no deployed dictionary");
+    let mut engine =
+        PinyinEngine::with_dictionaries_shared(dictionaries, schema_from_config(&config));
+    engine.set_user_dictionary(Arc::new(RwLock::new(UserDictionary::in_memory())));
+
+    let rank = |engine: &mut PinyinEngine, input: &str, want: &str| -> Option<usize> {
+        engine
+            .compose_input(input)
+            .candidates
+            .iter()
+            .position(|(text, _)| text == want)
+    };
+
+    // Without history 在 comes first, as the most frequent reading.
+    let before = engine
+        .compose_input("zai")
+        .candidates
+        .first()
+        .map(|(text, _)| text.clone())
+        .unwrap_or_default();
+    assert_eq!(before, "在");
+
+    let model = Arc::new(Mutex::new(PersonalGrammar::in_memory()));
+    engine.set_personal_grammar(Arc::clone(&model));
+
+    // The user types 明天再 a few times.
+    for _ in 0..3 {
+        commit_candidate(&mut engine, "mingtian", "明天");
+        commit_candidate(&mut engine, "zai", "再");
+    }
+    {
+        let model = model.lock().unwrap();
+        assert!(model.score("明天", "再") > 0.0);
+    }
+
+    // The context is what was committed *last*: commit 明天 again, then look
+    // at what `zai` offers.
+    commit_candidate(&mut engine, "mingtian", "明天");
+    let zai = rank(&mut engine, "zai", "再").expect("再 is a candidate");
+    let zai_plain = rank(&mut engine, "zai", "在").expect("在 is a candidate");
+    assert!(
+        zai < zai_plain,
+        "再 ({zai}) should now come before 在 ({zai_plain})"
     );
 }

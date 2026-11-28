@@ -136,6 +136,7 @@ impl Default for EngineConfig {
                 "corrector",
                 "pin_cand_filter",
                 "reduce_english_filter",
+                "personal_context",
                 "emoji",
                 "simplifier",
                 "uniquifier",

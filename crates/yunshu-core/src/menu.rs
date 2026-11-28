@@ -71,6 +71,11 @@ impl Menu {
         self.env.options = options;
     }
 
+    /// Tell filters what the user committed last (personal n-gram context).
+    pub fn set_last_commit(&mut self, last_commit: &str) {
+        self.env.last_commit = last_commit.to_string();
+    }
+
     /// Prepare at least `candidate_count` candidates.
     pub fn prepare(&mut self, candidate_count: usize) -> usize {
         // Apply filters lazily, once, before pulling the first candidate.

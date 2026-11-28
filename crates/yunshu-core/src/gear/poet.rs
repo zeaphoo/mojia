@@ -78,7 +78,10 @@ impl Line {
     fn previous_word(&self) -> String {
         let mut words = self.components();
         words.pop();
-        words.pop().map(|entry| entry.text.clone()).unwrap_or_default()
+        words
+            .pop()
+            .map(|entry| entry.text.clone())
+            .unwrap_or_default()
     }
 
     /// Count words in the line.

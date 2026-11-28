@@ -326,6 +326,7 @@ impl YunshuEngine {
     pub fn new(
         dictionaries: Option<Arc<DictionarySet>>,
         user_dict: Option<Arc<std::sync::RwLock<UserDictionary>>>,
+        personal_grammar: Option<yunshu_core::gear::SharedPersonalGrammar>,
         config: Arc<Mutex<Config>>,
     ) -> Self {
         let config_snapshot = config.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -339,6 +340,9 @@ impl YunshuEngine {
         apply_context_options(&mut engine, &config_snapshot);
         if let Some(user_dict) = &user_dict {
             engine.set_user_dictionary(Arc::clone(user_dict));
+        }
+        if let Some(model) = &personal_grammar {
+            engine.set_personal_grammar(Arc::clone(model));
         }
 
         let state = Arc::new(EngineState {
@@ -1122,7 +1126,7 @@ mod tests {
 
     fn test_engine(user_dict: Option<Arc<std::sync::RwLock<UserDictionary>>>) -> YunshuEngine {
         let config = Arc::new(Mutex::new(Config::default()));
-        YunshuEngine::new(Some(mini_dictionary_set()), user_dict, config)
+        YunshuEngine::new(Some(mini_dictionary_set()), user_dict, None, config)
     }
 
     fn in_memory_user_dict() -> Arc<std::sync::RwLock<UserDictionary>> {

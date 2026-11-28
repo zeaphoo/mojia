@@ -21,6 +21,7 @@ pub struct YunshuFactory {
     dictionaries: Option<Arc<DictionarySet>>,
     /// Learned dictionary shared by every input context of the process.
     user_dict: Option<Arc<std::sync::RwLock<UserDictionary>>>,
+    personal_grammar: Option<yunshu_core::gear::SharedPersonalGrammar>,
     config: Arc<Mutex<Config>>,
     next_id: AtomicU64,
 }
@@ -29,11 +30,13 @@ impl YunshuFactory {
     pub fn new(
         dictionaries: Option<Arc<DictionarySet>>,
         user_dict: Option<Arc<std::sync::RwLock<UserDictionary>>>,
+        personal_grammar: Option<yunshu_core::gear::SharedPersonalGrammar>,
         config: Arc<Mutex<Config>>,
     ) -> Self {
         Self {
             dictionaries,
             user_dict,
+            personal_grammar,
             config,
             next_id: AtomicU64::new(1),
         }
@@ -57,6 +60,7 @@ impl YunshuFactory {
         let engine = YunshuEngine::new(
             self.dictionaries.clone(),
             self.user_dict.clone(),
+            self.personal_grammar.clone(),
             Arc::clone(&self.config),
         );
         connection

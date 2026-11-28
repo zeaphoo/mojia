@@ -165,7 +165,7 @@ engine:
   processors: [ascii_composer, recognizer, key_binder, speller, punctuator, selector, navigator, express_editor]
   segmentors: [ascii_segmentor, matcher, abc_segmentor, punct_segmentor, fallback_segmentor]
   translators: [punct_translator, script_translator, table_translator@melt_eng, table_translator@custom_phrase, date_translator, lunar_translator]
-  filters: [corrector, pin_cand_filter, reduce_english_filter, emoji, simplifier, uniquifier]
+  filters: [corrector, pin_cand_filter, reduce_english_filter, personal_context, emoji, simplifier, uniquifier]
 
 switches:
   ascii_mode: false
@@ -274,6 +274,7 @@ emoji:
 | `dicts/*.dict.yaml` | 源词典（从 rime-ice 复制进来，不从其配置目录读取） |
 | `symbols_v.yaml` / `punctuation.yaml` | 符号与标点表（rime 同名数据文件，放在数据目录根部） |
 | `grammar.bin` | bigram 语言模型（`yunshu-cli grammar build` 生成，约 11 MB） |
+| `user_grammar.tsv` | 个人词对（上屏时自动累积，可随时删除） |
 | `essay.txt` | 训练语料：rime 的词频表（`词<TAB>频次`） |
 | `build/` / `userdb/` / `opencc/` | 预留：编译产物、用户词典、转换表 |
 
@@ -389,7 +390,27 @@ yunshu-cli grammar build          # 默认读 <data>/essay.txt，找不到则用
 - 没有 `grammar.bin` 时完全退回原来的打分，行为不变。
 - 实测收益：`请问洗手间在那` → `请问洗手间在哪`（语料里 `在哪` 是词）。
   剩下几条长句错误（`在一起去`、`明天的我`）用词频表修不了——它们需要真正的
-  散文语料或用户的个人 n-gram（C2）。
+  散文语料或用户的个人 n-gram（见下）。
+
+### 个人 n-gram
+
+语料不知道「**你**明天常打什么」，所以另外记录用户自己上屏的词对：
+
+- 每次上屏一个真实候选（不是裸编码）时，记录 `(上一个词, 这个词)`。只收中文字词，
+  标点、英文串和超过 12 字的长句不会成为上下文——否则提交一整句会把上下文污染成
+  一个永远不会再出现的键。
+- 存储是 `user_grammar.tsv`（`上一个词<TAB>词<TAB>次数`），可读可删；和用户词典
+  共用同一个后台线程落盘，`user_dict.enabled: false` 时整体关闭。
+- 两个地方用它：
+  1. **候选重排**（`personal_context` 过滤器）：上屏 `明天` 之后，输入 `zai` 时
+     `再` 会排到 `在` 前面（前提是这个搭配被上屏过两三次）。重排只作用于前 20 条，
+     避免从列表尾部捞出冷僻候选。
+  2. **组句打分**：和 `grammar.bin` 的语料证据叠加在同一个刻度上
+     （`12 × ln(1+次数)`）。
+- 局限：组句层面的个人证据只在**切词方式相同**时生效。`我们明天在一起去吃饭`
+  和 `我们明天再一起去吃饭` 切出来的词数不同，词典的短语（`在一起`、`一起去吃饭`）
+  权重会压过个人词对——要改这类句子得靠词库/语料，而不是 n-gram。这也是为什么
+  候选重排比句子重排更容易看到效果。
 
 ### 候选转换（emoji / 简繁）
 

@@ -154,10 +154,11 @@ pub fn load_set(dir: &Path, config: &Config) -> Option<Arc<DictionarySet>> {
 // thread: rewriting the whole user database on every commit used to block the
 // key-handling thread for milliseconds and made the IME feel stuck.
 
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
 use std::time::Duration;
 
 use yunshu_core::dict::user_dictionary::UserDictionary;
+use yunshu_core::gear::PersonalGrammar;
 
 /// How often the flusher looks for dirty user dictionaries.
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
@@ -180,6 +181,40 @@ pub fn load_user_dict(
             tracing::warn!(path = %path.display(), "failed to load user dictionary");
             None
         }
+    }
+}
+
+/// Load the personal bigram model (`<data>/user_grammar.tsv`).
+///
+/// It records the word pairs this user actually commits, which is the only
+/// context a local engine has: there is no cloud corpus and no surrounding
+/// text.
+pub fn load_personal_grammar(dir: &Path) -> Arc<Mutex<PersonalGrammar>> {
+    let path = dir.join("user_grammar.tsv");
+    let model = PersonalGrammar::load(&path);
+    tracing::info!(
+        path = %path.display(),
+        pairs = model.len(),
+        "personal grammar loaded"
+    );
+    Arc::new(Mutex::new(model))
+}
+
+/// Start a background flusher for the personal grammar.
+pub fn spawn_personal_grammar_flusher(model: Arc<Mutex<PersonalGrammar>>) {
+    let spawned = std::thread::Builder::new()
+        .name("yunshu-personal-grammar".to_string())
+        .spawn(move || loop {
+            std::thread::sleep(FLUSH_INTERVAL);
+            let Ok(mut model) = model.try_lock() else {
+                continue;
+            };
+            if model.is_dirty() && !model.save() {
+                tracing::warn!("failed to flush the personal grammar");
+            }
+        });
+    if let Err(err) = spawned {
+        tracing::warn!(error = %err, "failed to spawn personal grammar flusher");
     }
 }
 

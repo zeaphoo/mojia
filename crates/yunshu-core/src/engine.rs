@@ -50,6 +50,10 @@ pub struct PinyinEngine {
     dictionaries: Arc<DictionarySet>,
     /// Shared learned user dictionary.
     user_dict: Option<Arc<RwLock<UserDictionary>>>,
+    /// Shared personal bigram model (word pairs the user actually typed).
+    personal_grammar: Option<crate::gear::SharedPersonalGrammar>,
+    /// Last committed word, the context for the personal bigram model.
+    last_commit: Option<String>,
 
     // ── Backward-compat fields (synced from ctx/compose) ──
     pub input: String,
@@ -109,7 +113,7 @@ impl PinyinEngine {
         crate::setup::initialize();
 
         let (processors, segmentors, translators, filters) =
-            Self::instantiate_components(&schema, &dictionaries);
+            Self::instantiate_components(&schema, &dictionaries, None);
 
         let pipeline_active = !processors.is_empty()
             || !segmentors.is_empty()
@@ -127,6 +131,8 @@ impl PinyinEngine {
             caret: 0,
             dictionaries,
             user_dict: None,
+            personal_grammar: None,
+            last_commit: None,
             input: String::new(),
             candidates: Vec::new(),
             pipeline_active,
@@ -136,6 +142,7 @@ impl PinyinEngine {
     fn instantiate_components(
         schema: &Schema,
         dictionaries: &DictionarySet,
+        personal: Option<&crate::gear::SharedPersonalGrammar>,
     ) -> (
         Vec<Box<dyn Processor>>,
         Vec<Box<dyn Segmentor>>,
@@ -203,9 +210,25 @@ impl PinyinEngine {
                 // Create dictionary-aware translators with the dictionary
                 match klass.as_str() {
                     "script_translator" | "r10n_translator" if schema.grammar => {
-                        let table = crate::resource::shared_bigram_grammar();
+                        let corpus = crate::resource::shared_bigram_grammar();
                         let (dict, mut options) = translator_instance(schema, dictionaries, &ns);
-                        options.grammar = table.map(|model| model as Arc<dyn crate::gear::Grammar>);
+                        match personal {
+                            // The personal pairs only ever *add* to the corpus
+                            // model, so a user with no history behaves exactly
+                            // as before.
+                            Some(personal) => {
+                                options.grammar = Some(Arc::new(
+                                    crate::gear::PersonalAndCorpusGrammar::new(
+                                        corpus,
+                                        Arc::clone(personal),
+                                    ),
+                                ) as Arc<dyn crate::gear::Grammar>);
+                            }
+                            None => {
+                                options.grammar = corpus
+                                    .map(|model| model as Arc<dyn crate::gear::Grammar>);
+                            }
+                        }
                         match dict {
                             Some(dict) => Some(Box::new(
                                 crate::gear::ScriptTranslator::new_with_dict_and_options(
@@ -282,6 +305,14 @@ impl PinyinEngine {
                             schema.reduce_english_words.clone(),
                         ),
                     ) as Arc<dyn Filter>);
+                }
+                if klass == "personal_context" {
+                    // Only exists when a personal model is attached; without
+                    // one the filter is simply absent, not a no-op.
+                    let model = personal.cloned()?;
+                    return Some(Arc::new(crate::gear::PersonalContextFilter::new(
+                        ticket, model,
+                    )) as Arc<dyn Filter>);
                 }
                 if klass == "simplifier" || klass == "emoji" {
                     return Some(conversion_filter(&schema, &klass, &ns, ticket));
@@ -384,6 +415,9 @@ impl PinyinEngine {
             let input = self.ctx.input.clone();
             menu.set_input(&input);
             menu.set_options(self.ctx.options().clone());
+            if let Some(last) = &self.last_commit {
+                menu.set_last_commit(last);
+            }
 
             for translator in &self.translators {
                 if let Some(translation) = translator.query(&input, &segment) {
@@ -740,6 +774,20 @@ impl PinyinEngine {
     }
 
     /// Attach a user dictionary and share it with every translator.
+    /// Attach the process-wide personal bigram model.
+    ///
+    /// The composer's grammar is built during pipeline instantiation, so the
+    /// translators are rebuilt to pick it up.
+    pub fn set_personal_grammar(&mut self, model: crate::gear::SharedPersonalGrammar) {
+        self.personal_grammar = Some(Arc::clone(&model));
+        let schema = self.schema.clone();
+        self.set_schema(schema);
+    }
+
+    pub fn personal_grammar(&self) -> Option<&crate::gear::SharedPersonalGrammar> {
+        self.personal_grammar.as_ref()
+    }
+
     pub fn set_user_dictionary(&mut self, dict: Arc<RwLock<UserDictionary>>) {
         self.user_dict = Some(Arc::clone(&dict));
         for translator in &mut self.translators {
@@ -799,6 +847,22 @@ impl PinyinEngine {
         for translator in &mut self.translators {
             translator.learn(text, &code, 1);
         }
+
+        // Personal bigram: remember what the user typed before this word.
+        //
+        // Only word-like commits take part: a whole sentence committed as one
+        // candidate is not a context key (`个人` + `输入法` is, `我们明天再一起
+        // 去吃饭` is not), so it neither teaches nor pollutes the model.
+        if let Some(model) = &self.personal_grammar {
+            if crate::gear::PersonalGrammar::is_word(text) {
+                if let Some(previous) = self.last_commit.as_deref() {
+                    if let Ok(mut model) = model.lock() {
+                        model.record(previous, text);
+                    }
+                }
+                self.last_commit = Some(text.to_string());
+            }
+        }
     }
 
     /// Move the highlighted candidate.
@@ -848,7 +912,7 @@ impl PinyinEngine {
     /// Set the schema and rebuild pipeline.
     pub fn set_schema(&mut self, schema: Schema) {
         let (processors, segmentors, translators, filters) =
-            Self::instantiate_components(&schema, &self.dictionaries);
+            Self::instantiate_components(&schema, &self.dictionaries, self.personal_grammar.as_ref());
         self.processors = processors;
         self.segmentors = segmentors;
         self.translators = translators;
