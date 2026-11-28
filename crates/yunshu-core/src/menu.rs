@@ -21,8 +21,8 @@ pub struct Menu {
     filters: Vec<std::sync::Arc<dyn crate::filter::Filter>>,
     /// The merged translation after all filters have been applied.
     filtered: Option<Box<dyn Translation>>,
-    /// Input code for input-dependent filters.
-    input: String,
+    /// Per-keystroke state handed to filters (input code + option switches).
+    env: crate::filter::FilterEnv,
 }
 
 impl Menu {
@@ -33,7 +33,7 @@ impl Menu {
             candidates: Vec::new(),
             filters: Vec::new(),
             filtered: None,
-            input: String::new(),
+            env: crate::filter::FilterEnv::default(),
         }
     }
 
@@ -59,7 +59,16 @@ impl Menu {
 
     /// Set the input code used by input-dependent filters.
     pub fn set_input(&mut self, input: &str) {
-        self.input = input.to_string();
+        self.env.input = input.to_string();
+    }
+
+    /// Set the option switches visible to filters.
+    ///
+    /// Called once per keystroke by the engine, which owns the context these
+    /// options live in. The menu cannot borrow the context because it is
+    /// itself stored inside it.
+    pub fn set_options(&mut self, options: std::collections::HashMap<String, bool>) {
+        self.env.options = options;
     }
 
     /// Prepare at least `candidate_count` candidates.
@@ -73,7 +82,7 @@ impl Menu {
             };
             if let Some(mut current) = source {
                 for filter in &self.filters {
-                    current = filter.apply_with_input(current, &self.candidates, &self.input);
+                    current = filter.apply_with_env(current, &self.candidates, &self.env);
                 }
                 self.filtered = Some(current);
             }

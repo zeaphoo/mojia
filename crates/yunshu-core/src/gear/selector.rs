@@ -263,6 +263,20 @@ impl Processor for Selector {
             return ProcessResult::Noop;
         }
 
+        // Candidate navigation and paging. librime's Selector binds these in
+        // its constructor, which is why the panel's PageUp/PageDown (Prior and
+        // Next key values) work there without any `key_binder` configuration.
+        let consumed = match key_event.keycode {
+            crate::key_event::keys::PRIOR => self.previous_page(ctx),
+            crate::key_event::keys::NEXT => self.next_page(ctx),
+            crate::key_event::keys::UP => self.previous_candidate(ctx),
+            crate::key_event::keys::DOWN => self.next_candidate(ctx),
+            _ => false,
+        };
+        if consumed {
+            return ProcessResult::Accepted;
+        }
+
         // Try key binding processor first
         let orientation = if Self::is_vertical_text(ctx) { VERTICAL } else { HORIZONTAL };
         let layout = if Self::is_linear_layout(ctx) { 1 } else { 0 };

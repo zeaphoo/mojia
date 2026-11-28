@@ -41,6 +41,10 @@ pub struct Config {
     pub script_translator: ScriptTranslatorConfig,
     /// Punctuation mapping overrides. Empty maps mean "use built-ins".
     pub punctuator: PunctuatorConfig,
+    /// Traditionalization filter (`s2t`).
+    pub simplifier: ConversionConfig,
+    /// Emoji filter (`emoji.json`).
+    pub emoji: ConversionConfig,
     /// Candidate window settings.
     pub menu: MenuConfig,
     /// Learned user dictionary.
@@ -64,6 +68,8 @@ impl Default for Config {
             speller: SpellerConfig::default(),
             script_translator: ScriptTranslatorConfig::default(),
             punctuator: PunctuatorConfig::default(),
+            simplifier: ConversionConfig::simplifier_default(),
+            emoji: ConversionConfig::emoji_default(),
             menu: MenuConfig::default(),
             user_dict: UserDictConfig::default(),
             pin_candidate: PinCandidateConfig::default(),
@@ -124,6 +130,7 @@ impl Default for EngineConfig {
                 "corrector",
                 "pin_cand_filter",
                 "reduce_english_filter",
+                "emoji",
                 "simplifier",
                 "uniquifier",
             ]
@@ -253,13 +260,76 @@ impl Default for PunctuatorConfig {
     }
 }
 
-// ── Menu ─────────────────────────────────────────────────────────────
+/// A conversion filter instance (rime's `simplifier`).
+///
+/// rime-ice runs the same component twice: once for emoji and once for
+/// traditionalization. Yunshu cannot read its schema files, so the two
+/// instances are configured here by name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ConversionConfig {
+    /// OpenCC preset: a `.json` file in `opencc/` (e.g. `emoji.json`) or a
+    /// libopencc conversion name (e.g. `s2t`).
+    pub opencc_config: String,
+    /// Option switch that enables the filter.
+    pub option_name: String,
+    /// Whether to show the source text as a comment: `none`, `char`, `all`.
+    pub tips: String,
+    /// Keep the source text as the candidate and show the conversion instead.
+    pub show_in_comment: bool,
+    /// Inherit the source candidate's comment.
+    pub inherit_comment: bool,
+    pub random: bool,
+    /// Only convert segments carrying one of these tags (empty = all).
+    pub tags: Vec<String>,
+    /// Candidate types that are never converted.
+    pub excluded_types: Vec<String>,
+}
 
+impl ConversionConfig {
+    fn simplifier_default() -> Self {
+        // The `s2t` table converts to traditional Chinese, so the filter is
+        // driven by the `traditionalization` switch (rime-ice's naming).
+        Self {
+            opencc_config: "s2t".to_string(),
+            option_name: "traditionalization".to_string(),
+            tips: "none".to_string(),
+            show_in_comment: false,
+            inherit_comment: true,
+            random: false,
+            tags: Vec::new(),
+            excluded_types: Vec::new(),
+        }
+    }
+
+    fn emoji_default() -> Self {
+        // rime-ice's `emoji:` section: same component, emoji table, no
+        // inherited comment.
+        Self {
+            opencc_config: "emoji".to_string(),
+            option_name: "emoji".to_string(),
+            inherit_comment: false,
+            ..Self::simplifier_default()
+        }
+    }
+}
+
+impl Default for ConversionConfig {
+    fn default() -> Self {
+        Self::simplifier_default()
+    }
+}
+
+// ── Menu ─────────────────────────────────────────────────────────────
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MenuConfig {
     /// Candidates per page (rime's `menu/page_size`).
     pub page_size: usize,
+    /// Candidate window materialised per keystroke. `0` derives it from
+    /// `page_size` (four pages), which covers normal typing; paging past it
+    /// asks the menu for more on demand.
+    pub max_candidates: usize,
     /// Keys that select candidates on the current page.
     pub select_keys: String,
 }
@@ -268,6 +338,7 @@ impl Default for MenuConfig {
     fn default() -> Self {
         Self {
             page_size: 7,
+            max_candidates: 0,
             select_keys: "1234567890".to_string(),
         }
     }
@@ -555,6 +626,18 @@ impl Config {
                 self.menu.page_size
             )));
         }
+        if self.menu.max_candidates > 0 && self.menu.max_candidates < self.menu.page_size {
+            return Err(ConfigError::Invalid(format!(
+                "menu.max_candidates must be 0 (auto) or at least menu.page_size, got {}",
+                self.menu.max_candidates
+            )));
+        }
+        if self.menu.max_candidates > 1000 {
+            return Err(ConfigError::Invalid(format!(
+                "menu.max_candidates must be at most 1000, got {}",
+                self.menu.max_candidates
+            )));
+        }
         if self.menu.select_keys.is_empty() {
             return Err(ConfigError::Invalid(
                 "menu.select_keys must not be empty".into(),
@@ -576,6 +659,25 @@ impl Config {
                 return Err(ConfigError::Invalid(
                     "user_dict.path must be a relative path inside the data directory".into(),
                 ));
+            }
+        }
+
+        for (section, conversion) in [("simplifier", &self.simplifier), ("emoji", &self.emoji)] {
+            if conversion.opencc_config.trim().is_empty() {
+                return Err(ConfigError::Invalid(format!(
+                    "{section}.opencc_config must not be empty"
+                )));
+            }
+            if conversion.option_name.trim().is_empty() {
+                return Err(ConfigError::Invalid(format!(
+                    "{section}.option_name must not be empty"
+                )));
+            }
+            if !matches!(conversion.tips.as_str(), "none" | "char" | "all") {
+                return Err(ConfigError::Invalid(format!(
+                    "{section}.tips must be one of none, char, all (got {:?})",
+                    conversion.tips
+                )));
             }
         }
 
@@ -744,9 +846,57 @@ engine:
     }
 
     #[test]
+    fn candidate_window_defaults_to_four_pages() {
+        let mut config = Config::default();
+        assert_eq!(config.menu.max_candidates, 0, "0 means derived");
+
+        config.menu.page_size = 5;
+        config.menu.max_candidates = 40;
+        config.validate().unwrap();
+
+        config.menu.max_candidates = 3; // smaller than a page
+        assert!(config.validate().is_err());
+
+        config.menu.max_candidates = 2000;
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
     fn invalid_page_size_is_rejected() {
         let mut config = Config::default();
         config.menu.page_size = 0;
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn conversion_filters_have_rime_ice_defaults() {
+        let config = Config::default();
+        assert_eq!(config.simplifier.opencc_config, "s2t");
+        assert_eq!(config.simplifier.option_name, "traditionalization");
+        assert!(config.simplifier.inherit_comment);
+        assert_eq!(config.emoji.opencc_config, "emoji");
+        assert_eq!(config.emoji.option_name, "emoji");
+        assert!(!config.emoji.inherit_comment);
+        assert!(config.engine.filters.contains(&"emoji".to_string()));
+        // Emoji comes before uniquifier so duplicates are removed afterwards.
+        let filters = &config.engine.filters;
+        let emoji = filters.iter().position(|f| f == "emoji").unwrap();
+        let uniquifier = filters.iter().position(|f| f == "uniquifier").unwrap();
+        assert!(emoji < uniquifier);
+    }
+
+    #[test]
+    fn invalid_conversion_settings_are_rejected() {
+        let mut config = Config::default();
+        config.emoji.tips = "some".into();
+        assert!(config.validate().is_err());
+
+        let mut config = Config::default();
+        config.simplifier.opencc_config = " ".into();
+        assert!(config.validate().is_err());
+
+        let mut config = Config::default();
+        config.emoji.option_name = String::new();
         assert!(config.validate().is_err());
     }
 }

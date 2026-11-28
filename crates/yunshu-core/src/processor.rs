@@ -66,4 +66,17 @@ pub trait Filter: std::fmt::Debug + Send + Sync {
     ) -> Box<dyn Translation> {
         self.apply(translation, candidates)
     }
+
+    /// Like `apply_with_input`, but with the whole per-keystroke environment.
+    ///
+    /// Option-driven filters (emoji, traditionalization) read their switch
+    /// from here instead of carrying a copy of the state.
+    fn apply_with_env(
+        &self,
+        translation: Box<dyn Translation>,
+        candidates: &CandidateList,
+        env: &crate::filter::FilterEnv,
+    ) -> Box<dyn Translation> {
+        self.apply_with_input(translation, candidates, &env.input)
+    }
 }

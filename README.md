@@ -165,7 +165,7 @@ engine:
   processors: [ascii_composer, recognizer, key_binder, speller, punctuator, selector, navigator, express_editor]
   segmentors: [ascii_segmentor, matcher, abc_segmentor, punct_segmentor, fallback_segmentor]
   translators: [punct_translator, script_translator]
-  filters: [corrector, pin_cand_filter, reduce_english_filter, simplifier, uniquifier]
+  filters: [corrector, pin_cand_filter, reduce_english_filter, emoji, simplifier, uniquifier]
 
 switches:
   ascii_mode: false
@@ -190,6 +190,7 @@ script_translator:
 
 menu:
   page_size: 7
+  max_candidates: 0      # 0 = page_size × 4；一次按键最多物化多少候选
   select_keys: "1234567890"
 
 user_dict:
@@ -204,6 +205,20 @@ pin_candidate:
 reduce_english:
   index: 2
   words: []
+
+# 候选转换（rime 的 simplifier 组件，yunshu 按实例各配一份）
+# `s2t` 需要系统 libopencc（Debian/Ubuntu: libopencc1.1 + libopencc-data）。
+simplifier:
+  opencc_config: s2t        # s2t / t2s / …，或 opencc/ 下的 .json
+  option_name: traditionalization   # 对应 switches.traditionalization
+  tips: none                # none | char | all（是否把原词作为注释）
+  inherit_comment: true
+
+# emoji 数据来自 rime-ice 的 opencc/emoji.json（emoji.txt + others.txt）
+emoji:
+  opencc_config: emoji
+  option_name: emoji        # 对应 switches.emoji
+  inherit_comment: false
 ```
 
 旧版只有 `full_width` / `full_punct` 的配置文件会在加载时自动迁移。
@@ -221,7 +236,7 @@ reduce_english:
 | `$XDG_DATA_HOME/yunshu` | 默认数据目录（通常 `~/.local/share/yunshu`） |
 | `pinyin.prism.bin` / `pinyin.table.bin` | `yunshu-cli deploy` 生成的二进制词典 |
 | `dicts/*.dict.yaml` | 源词典（从 rime-ice 复制进来，不从其配置目录读取） |
-| `build/` / `userdb/` / `opencc/` | 预留：编译产物、用户词典、转换数据 |
+| `build/` / `userdb/` / `opencc/` | 预留：编译产物、用户词典、转换表 |
 
 导入 rime-ice 的数据（只复制词典、custom_phrase、opencc，不复制它的配置）：
 
@@ -235,6 +250,24 @@ yunshu-cli deploy
 重复执行默认跳过已存在文件，`--force` 覆盖。
 
 引擎**不在启动路径上编译词典**：`deploy` 离线完成，避免首键卡顿。
+
+### 候选转换（emoji / 简繁）
+
+`emoji` 和 `simplifier` 是同一个转换组件的两个实例，分别在 `engine.filters`
+里出现一次，顺序必须早于 `uniquifier`：
+
+```text
+... → emoji → simplifier → uniquifier
+```
+
+- 每个实例加载**一组** OpenCC 表（rime 的 `opencc_config`）：`emoji.json`
+  同时带 `emoji.txt` + `others.txt`，`s2t` 交给系统 libopencc。
+  这些表按实例分开缓存，不会把 emoji 混进简繁转换。
+- 转换结果是**追加的候选**而不是替换：`nihao` 依次得到
+  `你好`、`👋`、`拟好`，与 librime + rime-ice 的一致。
+- 两个实例都由 option 开关控制（`emoji` / `traditionalization`），开关关闭时
+  过滤器直接透传，不产生任何候选。
+- 没有 `opencc/emoji.json` 或系统 libopencc 时只会在日志里警告，不影响输入。
 
 ### 词典大小
 
@@ -265,18 +298,21 @@ mmap 后引擎常驻内存约 16 MB。
   降到 ~0s / 13MB（见 `docs/migration-from-tapkey.md`）。
 - **按键/UI 解耦**：`yunshu-core` 只认自己的 `KeyEvent`/`KeyAction`；
   keyval、修饰键、IBus 信号全部在 `yunshu-engine/src/ibus` 里转换。
-- **候选分页**：当前把候选一次性放进一个 page（GNOME 面板会自行布局），
-  `PageUp/PageDown` 目前是 no-op。
+- **候选分页**：一次按键物化 `page_size × 4` 条候选（`menu.max_candidates`
+  可覆盖），面板只渲染当前页。`PageUp/PageDown`、`Up/Down` 由 selector
+  处理；翻到已物化窗口之外时，menu 会按页继续 `prepare`，引擎随后刷新快照，
+  因此候选总量不再被写死的上限截断。
+- **查询预算**：单次词典查询每个音节位最多取 4 条路径 × 64 个同音词
+  （`dict_loader`），与 rime-ice 的候选总量对齐；组句用更严格的预算。
 
 ## 已知限制
 
 - 候选窗口样式完全由系统面板决定（GNOME Shell / ibus-ui-gtk3），不可定制。
-- 简/繁转换（`mode.simp`）尚未实现，需要先接转换表。
-- `PageUp/PageDown` 目前是 no-op；候选一次性放进一页。
 - 全局引擎对应的那个 engine 对象会随 daemon 存活（正常现象），
   其他输入上下文的 engine 对象在上下文销毁时通过
   `org.freedesktop.IBus.Service.Destroy` 回收。
-- 用户词典、简繁转换、emoji、云同步尚未接入。
+- 用户词典、云同步尚未接入；emoji / 简繁转换需要在配置里打开对应开关。
+- 标点仍是内置表：`symbols_v.yaml` 的候选式标点（`, → ，/,`）尚未接入。
 - `yunshu-core` 仍有大量移植期的 dead code 警告。
 
 ## 协议/许可

@@ -14,6 +14,8 @@ pub struct Schema {
     pub schema_name: String,
     /// Page size for candidate display.
     pub page_size: usize,
+    /// Candidates materialised per keystroke (`0` = derive from `page_size`).
+    pub max_candidates: usize,
     /// Whether page down cycles.
     pub page_down_cycle: bool,
     /// Keys used for candidate selection (e.g. "123456789").
@@ -55,6 +57,7 @@ impl Schema {
             schema_id: schema_id.to_string(),
             schema_name: String::new(),
             page_size: 5,
+            max_candidates: 0,
             page_down_cycle: false,
             select_keys: "1234567890".to_string(),
             engine_processors: Vec::new(),
@@ -79,6 +82,19 @@ impl Schema {
     /// Set a config value.
     pub fn set(&mut self, key: &str, value: &str) {
         self.config.insert(key.to_string(), value.to_string());
+    }
+
+    /// How many candidates one keystroke may materialise.
+    ///
+    /// Four pages is enough that the panel never runs past the prepared
+    /// window while typing; paging past it re-prepares on demand (see
+    /// `PinyinEngine::process_key_inner`).
+    pub fn candidate_limit(&self) -> usize {
+        if self.max_candidates > 0 {
+            self.max_candidates
+        } else {
+            self.page_size.max(1) * 4
+        }
     }
 
     /// Get a config value.

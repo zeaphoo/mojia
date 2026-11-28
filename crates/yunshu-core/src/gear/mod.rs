@@ -86,7 +86,7 @@ pub use long_word_filter::LongWordFilter;
 pub use lunar_translator::LunarTranslator;
 pub use pin_cand_filter::PinCandidateFilter;
 pub use reduce_english_filter::ReduceEnglishFilter;
-pub use simplifier::{Simplifier, TipsLevel};
+pub use simplifier::{Converter, Simplifier, SimplifierOptions, TipsLevel};
 pub use shape::ShapeFormatter;
 pub use shape::ShapeProcessor;
 pub use charset_filter::CharsetFilter;

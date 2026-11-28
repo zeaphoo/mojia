@@ -231,13 +231,8 @@ impl PinyinEngine {
                         ),
                     ) as Arc<dyn Filter>);
                 }
-                if klass == "simplifier" {
-                    if let Some(opencc) = crate::resource::shared_opencc() {
-                        return Some(Arc::new(crate::gear::Simplifier::from_shared(
-                            ticket,
-                            Some(opencc),
-                        )) as Arc<dyn Filter>);
-                    }
+                if klass == "simplifier" || klass == "emoji" {
+                    return Some(conversion_filter(&schema, &klass, &ns, ticket));
                 }
                 reg.create_filter(&klass, ticket)
                     .map(|filter| Arc::from(filter) as Arc<dyn Filter>)
@@ -336,6 +331,7 @@ impl PinyinEngine {
             let mut menu = Menu::new();
             let input = self.ctx.input.clone();
             menu.set_input(&input);
+            menu.set_options(self.ctx.options().clone());
 
             for translator in &self.translators {
                 if let Some(translation) = translator.query(&input, &segment) {
@@ -347,7 +343,9 @@ impl PinyinEngine {
             // OpenCC dictionaries and correction tables; rebuilding them for
             // every keystroke made typing visibly slow.
             for filter in &self.filters {
-                menu.add_filter(Arc::clone(filter));
+                if filter.applies_to_segment(&segment) {
+                    menu.add_filter(Arc::clone(filter));
+                }
             }
 
             // Attach menu to segment
@@ -370,48 +368,77 @@ impl PinyinEngine {
     }
 
     fn extract_candidates_from_pipeline(&mut self) {
-        let mut candidates: Vec<Arc<DictEntry>> = Vec::new();
-        let mut candidate_texts: Vec<String> = Vec::new();
-        let mut preedit = self.input.clone();
+        self.candidates.clear();
+        self.candidate_texts.clear();
+        self.preedit_display = self.input.clone();
+        self.caret = self.preedit_display.len() as i32;
 
-        // Find the first segment with a menu
+        let Some(snapshot) = self.collect_menu_candidates() else {
+            return;
+        };
+        self.candidates = snapshot.candidates;
+        self.candidate_texts = snapshot.texts;
+        if let Some(preedit) = snapshot.preedit {
+            self.preedit_display = preedit;
+            self.caret = self.preedit_display.len() as i32;
+        }
+    }
+
+    /// Re-read the current menu after a navigation key.
+    ///
+    /// `PageDown` makes the selector ask the menu for more candidates; the
+    /// engine's snapshot has to follow, otherwise the panel keeps showing the
+    /// window that was materialised for the last typed key. The preedit is
+    /// left alone: navigation does not change it, and recomputing it would
+    /// disturb the highlighted candidate.
+    fn refresh_candidates_from_menu(&mut self) {
+        if let Some(snapshot) = self.collect_menu_candidates() {
+            self.candidates = snapshot.candidates;
+            self.candidate_texts = snapshot.texts;
+        }
+    }
+
+    /// Materialise candidates from the first non-confirmed segment's menu.
+    ///
+    /// The menu is shared with the composition (the selector pages through the
+    /// same one), so `prepare` only does work the first time a page is reached.
+    fn collect_menu_candidates(&self) -> Option<CandidateSnapshot> {
         let segments = self.ctx.composition.segments().segments().to_vec();
-        for seg in &segments {
-            if let Some(menu_ref) = &seg.menu {
-                let mut menu = menu_ref.write();
-                let count = menu.prepare(20);
-                if let Some(page) = menu.create_page(count, 0) {
-                    for cand in &page.candidates {
-                        candidate_texts.push(cand.text.clone());
-                        candidates.push(Arc::new(DictEntry {
-                            text: cand.text.clone(),
-                            comment: cand.comment.clone(),
-                            preedit: cand.preedit.clone(),
-                            code: crate::syllable_id::Code::default(),
-                            custom_code: String::new(),
-                            weight: cand.quality,
-                            quality_len: 0.0,
-                            commit_count: 0,
-                            remaining_code_length: 0,
-                            matching_code_size: 0,
-                        }));
-                    }
-                    if !candidate_texts.is_empty() {
-                        if let Some(first) = page.candidates.first() {
-                            if !first.preedit.is_empty() {
-                                preedit = first.preedit.clone();
-                            }
-                        }
-                    }
-                }
-                break;
-            }
+        let segment = segments.iter().find(|segment| segment.menu.is_some())?;
+        let menu_ref = segment.menu.as_ref()?;
+
+        let mut menu = menu_ref.write();
+        menu.prepare(self.schema.candidate_limit());
+        let materialised = menu.candidates().to_vec();
+
+        let mut candidates = Vec::with_capacity(materialised.len());
+        let mut texts = Vec::with_capacity(materialised.len());
+        for cand in &materialised {
+            texts.push(cand.text.clone());
+            candidates.push(Arc::new(DictEntry {
+                text: cand.text.clone(),
+                comment: cand.comment.clone(),
+                preedit: cand.preedit.clone(),
+                code: crate::syllable_id::Code::default(),
+                custom_code: String::new(),
+                weight: cand.quality,
+                quality_len: 0.0,
+                commit_count: 0,
+                remaining_code_length: 0,
+                matching_code_size: 0,
+            }));
         }
 
-        self.candidates = candidates;
-        self.candidate_texts = candidate_texts;
-        self.preedit_display = preedit;
-        self.caret = self.preedit_display.len() as i32;
+        let preedit = materialised
+            .first()
+            .map(|candidate| candidate.preedit.clone())
+            .filter(|preedit| !preedit.is_empty());
+
+        Some(CandidateSnapshot {
+            candidates,
+            texts,
+            preedit,
+        })
     }
 
     /// Fallback direct lookup (used when pipeline components aren't registered).
@@ -666,6 +693,51 @@ impl PinyinEngine {
     }
 }
 
+/// Build a conversion filter (emoji or traditionalization).
+///
+/// Both are the same component with a different table set; yunshu names the
+/// two instances `emoji` and `simplifier`, so `simplifier@emoji` and rime-ice's
+/// `simplifier@traditionalize` both map onto them instead of needing a schema
+/// section of their own.
+fn conversion_filter(
+    schema: &Schema,
+    klass: &str,
+    name_space: &str,
+    ticket: Ticket,
+) -> Arc<dyn Filter> {
+    let emoji = klass == "emoji" || name_space == "emoji";
+    let section = if emoji { "emoji" } else { "simplifier" };
+
+    let mut defaults = crate::gear::SimplifierOptions::default();
+    if emoji {
+        defaults.option_name = "emoji".to_string();
+        defaults.type_label = "emoji".to_string();
+        defaults.inherit_comment = false;
+    }
+    let options = crate::gear::SimplifierOptions::from_schema(Some(schema), section, defaults);
+
+    let preset = schema
+        .get(&format!("{section}/opencc_config"))
+        .map(|value| value.trim().trim_end_matches(".json").to_string())
+        .unwrap_or_else(|| {
+            if emoji {
+                "emoji".to_string()
+            } else {
+                "s2t".to_string()
+            }
+        });
+    let opencc = crate::resource::shared_opencc_preset(&preset);
+    Arc::new(crate::gear::Simplifier::with_options(ticket, opencc, options))
+}
+
+/// Candidates read out of one segment's menu.
+struct CandidateSnapshot {
+    candidates: Vec<Arc<DictEntry>>,
+    texts: Vec<String>,
+    /// Preedit suggested by the translator, if any.
+    preedit: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ComposeSnapshot {
     pub preedit: String,
@@ -835,6 +907,10 @@ impl PinyinEngine {
                     // the input. Recomputing would reset the highlighted
                     // candidate, so just refresh the UI from the current menu.
                     if self.input == self.ctx.input && !self.candidates.is_empty() {
+                        // The selector may have paged past the window that was
+                        // materialised for the last typed key; follow it so the
+                        // panel can keep going beyond `candidate_limit()`.
+                        self.refresh_candidates_from_menu();
                         let preedit = self.ctx.get_preedit();
                         self.preedit_display = preedit.text;
                         self.caret = preedit.caret_pos as i32;
@@ -1231,5 +1307,104 @@ use std::sync::{Arc, RwLock};
         assert!(!engine.processors.is_empty(), "should have processors");
         assert!(!engine.segmentors.is_empty(), "should have segmentors");
         assert!(!engine.translators.is_empty(), "should have translators");
+    }
+
+    /// `count` distinct single characters, all read as `ni`.
+    ///
+    /// The schema mirrors the shipped configuration (no `echo_translator`, no
+    /// `single_char_filter`), so the candidate list is what a user sees.
+    fn homophone_engine(count: usize, page_size: usize, max_candidates: usize) -> PinyinEngine {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // Tests run in parallel; a shared directory would be deleted under
+        // whichever test started second.
+        static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "yunshu_homophones_{count}_{page_size}_{max_candidates}_{}",
+            NEXT_DIR.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let dict_path = tmp_dir.join("homophones.dict.yaml");
+
+        let mut file = std::fs::File::create(&dict_path).unwrap();
+        write!(file, "---\nname: homophones\nversion: \"1.0\"\n...\n").unwrap();
+        for index in 0..count {
+            let ch = char::from_u32(0x4e00 + index as u32).unwrap();
+            write!(file, "{ch}\tni\t{}\n", 1000 - index).unwrap();
+        }
+        file.flush().unwrap();
+
+        let compiled = crate::dict_compiler::compile_dict(&dict_path, &tmp_dir)
+            .expect("compile_dict should succeed");
+        let dictionary = Dictionary::from_compiled(&compiled);
+
+        let mut schema = Schema::default_pinyin();
+        schema.page_size = page_size;
+        schema.max_candidates = max_candidates;
+        schema.engine_translators = vec!["script_translator".to_string()];
+        schema.engine_filters = vec!["uniquifier".to_string()];
+        let mut engine = PinyinEngine::with_schema(Some(dictionary), schema);
+        for ch in "ni".chars() {
+            engine.process_key(ch as u32, 0, true);
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        engine
+    }
+
+    #[test]
+    fn one_keystroke_materialises_four_pages() {
+        let engine = homophone_engine(40, 7, 0);
+        assert_eq!(engine.candidate_texts.len(), 28);
+
+        // An explicit cap wins over the derived one.
+        let engine = homophone_engine(40, 7, 14);
+        assert_eq!(engine.candidate_texts.len(), 14);
+    }
+
+    #[test]
+    fn paging_extends_the_candidate_window() {
+        use crate::key_event::keys;
+
+        let mut engine = homophone_engine(40, 7, 0);
+        assert_eq!(engine.candidate_texts.len(), 28);
+
+        // Four pages fit in the prepared window; paging to the fifth must ask
+        // the menu for more and refresh the engine's snapshot.
+        for _ in 0..4 {
+            assert!(matches!(
+                engine.process_key(keys::NEXT, 0, true),
+                KeyAction::Update { .. }
+            ));
+        }
+        assert_eq!(engine.selected_candidate_index(), 28);
+        assert_eq!(engine.candidate_texts.len(), 35);
+
+        for _ in 0..3 {
+            engine.process_key(keys::NEXT, 0, true);
+        }
+        assert_eq!(engine.selected_candidate_index(), 35);
+        assert_eq!(
+            engine.candidate_texts.len(),
+            40,
+            "the whole dictionary is reachable"
+        );
+
+        // Back up: the previous page keeps working at the tail.
+        engine.process_key(keys::PRIOR, 0, true);
+        assert_eq!(engine.selected_candidate_index(), 28);
+    }
+
+    #[test]
+    fn arrows_move_the_highlight() {
+        use crate::key_event::keys;
+
+        let mut engine = homophone_engine(40, 7, 0);
+        engine.process_key(keys::DOWN, 0, true);
+        assert_eq!(engine.selected_candidate_index(), 1);
+        engine.process_key(keys::UP, 0, true);
+        assert_eq!(engine.selected_candidate_index(), 0);
     }
 }

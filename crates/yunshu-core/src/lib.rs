@@ -38,7 +38,7 @@ mod schema;
 mod switches;
 mod processor;
 mod segmentor;
-mod filter;
+pub mod filter;
 mod translator;
 
 // ── Top-level service & language ─────────────────────────────────────
@@ -112,6 +112,7 @@ pub use ticket::Ticket;
 pub use schema::Schema;
 pub use switches::Switches;
 pub use processor::{Processor, ProcessResult, Segmentor, Translator, Filter};
+pub use filter::FilterEnv;
 pub use service::{Service, SessionId, INVALID_SESSION_ID, Session};
 pub use language::Language;
 pub use resource::{ResourceResolver, ResourceType, BasicResourceResolver, FallbackResourceResolver};

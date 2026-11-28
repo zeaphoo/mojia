@@ -79,6 +79,14 @@ fn caret_chars(text: &str, byte_pos: usize) -> u32 {
     text[..end].chars().count() as u32
 }
 
+fn bool_str(value: bool) -> &'static str {
+    if value {
+        "true"
+    } else {
+        "false"
+    }
+}
+
 /// Project the core state onto the panel's model.
 ///
 /// The page is derived from the highlighted candidate, which the core's
@@ -187,17 +195,20 @@ fn apply_context_options(engine: &mut PinyinEngine, config: &Config) {
     ctx.set_option("full_shape", config.switches.full_shape);
     ctx.set_option("ascii_punct", config.switches.ascii_punct);
     ctx.set_option("traditionalization", config.switches.traditionalization);
+    // librime's own name for the same switch; kept so a config that uses
+    // `option_name: simplification` keeps working.
     ctx.set_option("simplification", config.switches.traditionalization);
     ctx.set_option("emoji", config.switches.emoji);
 }
 
 /// Translate Yunshu's own configuration into the core's component schema.
-fn schema_from_config(config: &Config) -> yunshu_core::Schema {
+pub fn schema_from_config(config: &Config) -> yunshu_core::Schema {
     use yunshu_core::gear::TranslatorOptions;
 
     let mut schema = yunshu_core::Schema::new("pinyin");
     schema.schema_name = "拼音".to_string();
     schema.page_size = config.menu.page_size;
+    schema.max_candidates = config.menu.max_candidates;
     schema.select_keys = config.menu.select_keys.clone();
     schema.engine_processors = config.engine.processors.clone();
     schema.engine_segmentors = config.engine.segmentors.clone();
@@ -221,6 +232,37 @@ fn schema_from_config(config: &Config) -> yunshu_core::Schema {
     schema.pin_candidates = config.pin_candidate.pins.clone();
     schema.reduce_english_index = config.reduce_english.index;
     schema.reduce_english_words = config.reduce_english.words.clone();
+    // Conversion filters read `<instance>/<key>`; the instance names are the
+    // same ones rime-ice uses (`simplifier`, `emoji`).
+    for (instance, conversion) in [
+        ("simplifier", &config.simplifier),
+        ("emoji", &config.emoji),
+    ] {
+        schema.set(
+            &format!("{instance}/opencc_config"),
+            &conversion.opencc_config,
+        );
+        schema.set(&format!("{instance}/option_name"), &conversion.option_name);
+        schema.set(&format!("{instance}/tips"), &conversion.tips);
+        schema.set(
+            &format!("{instance}/show_in_comment"),
+            bool_str(conversion.show_in_comment),
+        );
+        schema.set(
+            &format!("{instance}/inherit_comment"),
+            bool_str(conversion.inherit_comment),
+        );
+        schema.set(&format!("{instance}/random"), bool_str(conversion.random));
+        if !conversion.tags.is_empty() {
+            schema.set(&format!("{instance}/tags"), &conversion.tags.join(" "));
+        }
+        if !conversion.excluded_types.is_empty() {
+            schema.set(
+                &format!("{instance}/excluded_types"),
+                &conversion.excluded_types.join(" "),
+            );
+        }
+    }
     schema.translator_options = TranslatorOptions {
         enable_completion: config.script_translator.enable_completion,
         enable_sentence: config.script_translator.enable_sentence,

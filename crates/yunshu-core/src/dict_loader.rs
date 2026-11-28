@@ -26,6 +26,21 @@ pub struct Dictionary {
     name: String,
 }
 
+/// Work budget of one candidate lookup, per graph vertex.
+///
+/// These are not user-facing knobs: they bound how many dictionary entries a
+/// single keystroke may materialise. The values were chosen by benchmarking
+/// against rime-ice (librime 1.10): `2 / 8` produced 8 candidates where rime
+/// shows 28 (`ni`) and 34 where rime shows 57 (`shurufa`); `4 / 64` reproduces
+/// rime's candidate counts while staying under ~0.6 ms per keystroke for short
+/// input and ~3 ms for twenty-syllable stress input (see
+/// `crates/yunshu-engine/tests/deployed.rs`).
+///
+/// The sentence builder deliberately uses stricter limits, see
+/// [`Dictionary::lookup_with_limits`].
+pub const DEFAULT_MAX_ACCESSORS_PER_END: usize = 4;
+pub const DEFAULT_MAX_ENTRIES_PER_CHUNK: usize = 64;
+
 impl Dictionary {
     /// Create a new dictionary from a prism and one table.
     pub fn new(prism: Prism, table: Table) -> Self {
@@ -102,7 +117,12 @@ impl Dictionary {
     /// Each entry in the result maps an end position to an iterator of
     /// candidate DictEntry items that span from start_pos to end_pos.
     pub fn lookup(&self, graph: &SyllableGraph, start_pos: usize) -> DictEntryCollector {
-        self.lookup_with_limits(graph, start_pos, 2, 8)
+        self.lookup_with_limits(
+            graph,
+            start_pos,
+            DEFAULT_MAX_ACCESSORS_PER_END,
+            DEFAULT_MAX_ENTRIES_PER_CHUNK,
+        )
     }
 
     /// Look up with explicit work limits. Sentence building uses stricter

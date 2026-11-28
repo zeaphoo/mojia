@@ -218,7 +218,6 @@ mod tests {
     }
 }
 
-
 /// Best-effort OpenCC data directory used by the engine.
 ///
 /// The frontend sets `YUNSHU_DATA_DIR`; when absent we fall back to the
@@ -242,12 +241,22 @@ pub fn data_opencc_dir() -> std::path::PathBuf {
 ///
 /// Building the OpenCC dictionaries is expensive; doing it for each input
 /// context caused a noticeable first-key delay when opening a new app.
-pub fn shared_opencc() -> Option<std::sync::Arc<crate::gear::Opencc>> {
-    use std::sync::OnceLock;
-    static OPENCC: OnceLock<Option<std::sync::Arc<crate::gear::Opencc>>> = OnceLock::new();
-    OPENCC
-        .get_or_init(|| {
-            let opencc = crate::gear::Opencc::with_system(&data_opencc_dir(), "s2t");
+///
+/// Each preset (rime's `opencc_config`: `s2t.json`, `emoji.json`, ...) is one
+/// table set and is loaded once. Sharing a single merged table between
+/// emoji and traditionalization would leak emoji into simplified candidates.
+pub fn shared_opencc_preset(preset: &str) -> Option<std::sync::Arc<crate::gear::Opencc>> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    static OPENCC: OnceLock<Mutex<HashMap<String, Option<std::sync::Arc<crate::gear::Opencc>>>>> =
+        OnceLock::new();
+    let cache = OPENCC.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut cache = cache.lock().unwrap_or_else(|error| error.into_inner());
+    cache
+        .entry(preset.to_string())
+        .or_insert_with(|| {
+            let opencc = crate::gear::Opencc::for_preset(&data_opencc_dir(), preset);
             if opencc.is_empty() {
                 None
             } else {
@@ -255,4 +264,9 @@ pub fn shared_opencc() -> Option<std::sync::Arc<crate::gear::Opencc>> {
             }
         })
         .clone()
+}
+
+/// Traditional ↔ simplified conversion (`s2t`), the default preset.
+pub fn shared_opencc() -> Option<std::sync::Arc<crate::gear::Opencc>> {
+    shared_opencc_preset("s2t")
 }
