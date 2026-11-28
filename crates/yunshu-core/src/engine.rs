@@ -428,7 +428,13 @@ impl PinyinEngine {
         let menu_ref = segment.menu.as_ref()?;
 
         let mut menu = menu_ref.write();
-        menu.prepare(self.schema.candidate_limit());
+        // Keep one page of slack beyond the highlighted page: the panel's
+        // "next page" button is only usable while it knows there is another
+        // page, so the window has to grow ahead of the cursor.
+        let wanted = self.schema.candidate_limit().max(
+            segment.selected_index + self.schema.page_size.max(1) * 2,
+        );
+        menu.prepare(wanted);
         let materialised = menu.candidates().to_vec();
 
         let mut candidates = Vec::with_capacity(materialised.len());
@@ -1507,7 +1513,9 @@ use std::sync::{Arc, RwLock};
             ));
         }
         assert_eq!(engine.selected_candidate_index(), 28);
-        assert_eq!(engine.candidate_texts.len(), 35);
+        // The window keeps a page of slack ahead of the cursor so the panel
+        // still has a "next page" to offer; with 40 entries that is all of them.
+        assert_eq!(engine.candidate_texts.len(), 40);
 
         for _ in 0..3 {
             engine.process_key(keys::NEXT, 0, true);

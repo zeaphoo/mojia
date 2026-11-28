@@ -351,9 +351,12 @@ mmap 后引擎常驻内存约 16 MB。
 - **按键/UI 解耦**：`yunshu-core` 只认自己的 `KeyEvent`/`KeyAction`；
   keyval、修饰键、IBus 信号全部在 `yunshu-engine/src/ibus` 里转换。
 - **候选分页**：一次按键物化 `page_size × 4` 条候选（`menu.max_candidates`
-  可覆盖），面板只渲染当前页。`PageUp/PageDown`、`Up/Down` 由 selector
-  处理；翻到已物化窗口之外时，menu 会按页继续 `prepare`，引擎随后刷新快照，
-  因此候选总量不再被写死的上限截断。
+  可覆盖）。引擎把**整份候选表**发给面板：GNOME Shell 的候选窗自己按
+  `page_size` 切页（`nPages = ceil(candidates / page_size)`），并且只有
+  `nPages ≥ 2` 时才画 ↑/↓ 翻页按钮——只发一页会让面板把翻页行藏起来。
+  `PageUp/PageDown` / `Up/Down` / `-`（上页）/ `=`（下页，rime-ice 的默认
+  绑定）都由 selector 处理；翻到已物化窗口之外时 menu 会按页继续 `prepare`，
+  并始终领先光标一页，面板的“下一页”按钮才不会提前变灰。
 - **查询预算**：单次词典查询每个音节位最多取 4 条路径 × 64 个同音词
   （`dict_loader`），与 rime-ice 的候选总量对齐；组句用更严格的预算。
 

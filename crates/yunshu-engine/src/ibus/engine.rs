@@ -97,8 +97,7 @@ fn bool_str(value: bool) -> &'static str {
 /// The page is derived from the highlighted candidate, which the core's
 /// selector keeps inside the current page, so the adapter needs no paging
 /// state of its own.
-fn render(engine: &PinyinEngine, page_size: usize) -> Rendered {
-    let page_size = page_size.max(1);
+fn render(engine: &PinyinEngine) -> Rendered {
     let ctx = engine.context();
     let preedit = ctx.get_preedit();
     let (text, caret_bytes) = if preedit.text.is_empty() {
@@ -119,15 +118,16 @@ fn render(engine: &PinyinEngine, page_size: usize) -> Rendered {
     } else {
         highlighted.min(candidates.len() - 1)
     };
-    let page_start = if candidates.is_empty() {
-        0
-    } else {
-        (highlighted / page_size) * page_size
-    };
-    let page_end = (page_start + page_size).min(candidates.len());
-    let items: Vec<String> = (page_start..page_end)
-        .map(|index| {
-            let text = &candidates[index];
+
+    // GNOME Shell's panel wants the whole candidate list, not just the current
+    // page: it computes `nPages = ceil(candidates / page_size)`, slices the
+    // page it shows itself and draws its page-up/down buttons only when that
+    // is at least two (`updateButtons`, libshell). Sending a single page made
+    // the panel hide its pager even though the engine could page.
+    let items: Vec<String> = candidates
+        .iter()
+        .enumerate()
+        .map(|(index, text)| {
             let comment = comments.get(index).map(String::as_str).unwrap_or("");
             if comment.is_empty() || comment == text {
                 text.clone()
@@ -141,7 +141,7 @@ fn render(engine: &PinyinEngine, page_size: usize) -> Rendered {
         caret: caret_chars(&text, caret_bytes),
         preedit: text,
         preedit_visible: true,
-        cursor: highlighted.saturating_sub(page_start) as u32,
+        cursor: highlighted as u32,
         lookup_visible: !items.is_empty(),
         items,
     }
@@ -633,17 +633,17 @@ impl YunshuEngine {
     /// The baseline is only advanced when the signals could be written, so a
     /// transient bus error cannot leave the panel permanently stale.
     async fn sync_ui(&self, emitter: &SignalEmitter<'_>) {
+        let page_size = self.page_size() as u32;
         let next = {
-            let page_size = self.page_size();
             let engine = self.engine();
-            render(&engine, page_size)
+            render(&engine)
         };
         let previous = self
             .rendered
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        if let Err(err) = Self::emit_delta(emitter.clone(), &previous, &next).await {
+        if let Err(err) = Self::emit_delta(emitter.clone(), &previous, &next, page_size).await {
             tracing::warn!(error = %err, "failed to emit IBus signals");
             return;
         }
@@ -655,6 +655,7 @@ impl YunshuEngine {
         emitter: SignalEmitter<'_>,
         previous: &Rendered,
         next: &Rendered,
+        page_size: u32,
     ) -> zbus::Result<()> {
         let preedit_changed = previous.preedit != next.preedit
             || previous.preedit_visible != next.preedit_visible
@@ -680,14 +681,12 @@ impl YunshuEngine {
             || previous.lookup_visible != next.lookup_visible;
         if lookup_changed {
             if next.lookup_visible {
-                let page_size = next.items.len().min(40) as u32;
-                let cursor = next.cursor.min(page_size.saturating_sub(1));
                 Self::update_lookup_table(
                     emitter,
                     wire::lookup_table(
                         &next.items,
-                        cursor,
-                        page_size,
+                        next.cursor,
+                        page_size.max(1),
                         ORIENTATION_VERTICAL,
                     ),
                     true,
@@ -1104,16 +1103,16 @@ mod tests {
         guard.process_key(keyval, 0, true)
     }
 
-    fn render_now(engine: &YunshuEngine, page_size: usize) -> Rendered {
+    fn render_now(engine: &YunshuEngine) -> Rendered {
         let guard = engine.engine();
-        render(&guard, page_size)
+        render(&guard)
     }
 
     #[test]
     fn render_projects_preedit_and_candidates() {
         let engine = test_engine(None);
         type_str(&engine, "nihao");
-        let rendered = render_now(&engine, 7);
+        let rendered = render_now(&engine);
         assert_eq!(rendered.preedit, "nihao");
         assert!(rendered.preedit_visible);
         assert_eq!(rendered.caret, 5);
@@ -1127,27 +1126,23 @@ mod tests {
         let engine = test_engine(None);
         type_str(&engine, "nihao");
         engine.engine().reset();
-        assert_eq!(render_now(&engine, 7), Rendered::default());
+        assert_eq!(render_now(&engine), Rendered::default());
     }
 
     #[test]
-    fn render_pages_by_highlighted_candidate() {
+    fn render_sends_the_whole_list_with_a_global_cursor() {
+        // GNOME Shell's panel slices pages itself and only draws its pager when
+        // the table holds more than one page, so the engine must not pre-slice.
         let engine = test_engine(None);
-        // "nihao" yields 你好 and 你 in the mini dictionary: with a page size
-        // of one they land on different pages.
         type_str(&engine, "nihao");
-        let all = render_now(&engine, 50);
-        assert_eq!(all.items.len(), 2, "mini dictionary has 你好 and 你");
-
-        let first = render_now(&engine, 1);
-        assert_eq!(first.cursor, 0, "first page starts at the highlight");
-        assert_eq!(first.items.len(), 1);
+        let rendered = render_now(&engine);
+        assert_eq!(rendered.items.len(), 2, "mini dictionary has 你好 and 你");
+        assert_eq!(rendered.cursor, 0);
 
         assert!(engine.engine().highlight_candidate(1));
-        let second = render_now(&engine, 1);
-        assert_eq!(second.cursor, 0, "highlight moved to the second page");
-        assert_eq!(second.items.len(), 1);
-        assert_ne!(first.items, second.items);
+        let moved = render_now(&engine);
+        assert_eq!(moved.cursor, 1, "the cursor indexes the whole list");
+        assert_eq!(moved.items, rendered.items);
     }
 
     #[test]
@@ -1185,7 +1180,7 @@ mod tests {
         ));
 
         type_str(&context_b, "nihao");
-        let rendered = render_now(&context_b, 7);
+        let rendered = render_now(&context_b);
         assert_eq!(
             rendered.items.first().map(String::as_str),
             Some("你好"),
@@ -1199,7 +1194,7 @@ mod tests {
         assert!(!engine.is_sensitive());
 
         type_str(&engine, "nihao");
-        assert!(!render_now(&engine, 7).preedit.is_empty());
+        assert!(!render_now(&engine).preedit.is_empty());
 
         // GTK/Qt report IBUS_INPUT_PURPOSE_PASSWORD for password entries.
         assert!(engine.update_content_type(INPUT_PURPOSE_PASSWORD, 0));
