@@ -187,6 +187,41 @@ async fn async_main() -> Result<()> {
         bail!("no candidate 你好 observed; monitor saw:\n{seen}");
     }
 
+    // ── Paging ────────────────────────────────────────────────────────
+    // The panel pages by calling the engine's PageDown/PageUp, which arrive as
+    // Page_Down/Page_Up key values; the table it receives must change.
+    let before = monitor
+        .snapshot()
+        .into_iter()
+        .filter(|line| line.contains("UpdateLookupTable"))
+        .last()
+        .unwrap_or_default();
+    if !context.process_key_event(0xff56, 0, 0).await? {
+        bail!("engine did not consume Page_Down");
+    }
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut after = before.clone();
+    while Instant::now() < deadline {
+        after = monitor
+            .snapshot()
+            .into_iter()
+            .filter(|line| line.contains("UpdateLookupTable"))
+            .last()
+            .unwrap_or_default();
+        if after != before {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    if after == before {
+        bail!("Page_Down did not change the candidate table; panel saw:\n{before}");
+    }
+    // Back to the first page so the next step selects 你好.
+    if !context.process_key_event(0xff55, 0, 0).await? {
+        bail!("engine did not consume Page_Up");
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
     // Space selects the first candidate.
     if !context.process_key_event(0x20, 0, 0).await? {
         bail!("engine did not consume space");

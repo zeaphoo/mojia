@@ -1459,6 +1459,17 @@ use std::sync::{Arc, RwLock};
         let mut schema = Schema::default_pinyin();
         schema.page_size = page_size;
         schema.max_candidates = max_candidates;
+        // The shipped processor list, so the punctuator is in the way of the
+        // `-` / `=` paging keys exactly as it is for a user.
+        schema.engine_processors = vec![
+            "ascii_composer".to_string(),
+            "recognizer".to_string(),
+            "key_binder".to_string(),
+            "speller".to_string(),
+            "punctuator".to_string(),
+            "selector".to_string(),
+            "navigator".to_string(),
+        ];
         schema.engine_translators = vec!["script_translator".to_string()];
         schema.engine_filters = vec!["uniquifier".to_string()];
         let mut engine = PinyinEngine::with_schema(Some(dictionary), schema);
@@ -1511,6 +1522,34 @@ use std::sync::{Arc, RwLock};
         // Back up: the previous page keeps working at the tail.
         engine.process_key(keys::PRIOR, 0, true);
         assert_eq!(engine.selected_candidate_index(), 28);
+    }
+
+    #[test]
+    fn rime_ice_paging_keys_page_the_menu() {
+        let mut engine = homophone_engine(40, 7, 0);
+        assert_eq!(engine.selected_candidate_index(), 0);
+
+        // `=` pages down, `-` pages up (rime-ice's key_binder defaults), and
+        // the punctuator must not commit them as punctuation.
+        assert!(matches!(
+            engine.process_key(0x3d, 0, true),
+            KeyAction::Update { .. }
+        ));
+        assert_eq!(engine.selected_candidate_index(), 7);
+        assert!(matches!(
+            engine.process_key(0x2d, 0, true),
+            KeyAction::Update { .. }
+        ));
+        assert_eq!(engine.selected_candidate_index(), 0);
+
+        // Without a menu they are ordinary punctuation and reach the app /
+        // the punctuator instead of the selector.
+        engine.reset();
+        assert!(matches!(
+            engine.process_key(0x3d, 0, true),
+            KeyAction::Forward | KeyAction::Commit(_)
+        ));
+
     }
 
     #[test]

@@ -271,6 +271,10 @@ impl Processor for Selector {
             crate::key_event::keys::NEXT => self.next_page(ctx),
             crate::key_event::keys::UP => self.previous_candidate(ctx),
             crate::key_event::keys::DOWN => self.next_candidate(ctx),
+            // rime-ice's default paging keys (`key_binder`, `when: has_menu`).
+            // The punctuator leaves them alone while the menu is open.
+            0x2d /* - */ => self.previous_page(ctx),
+            0x3d /* = */ => self.next_page(ctx),
             _ => false,
         };
         if consumed {

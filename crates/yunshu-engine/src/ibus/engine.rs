@@ -36,8 +36,13 @@ use zvariant::Value;
 
 use super::wire;
 
-/// Horizontal candidate layout, matching the ibus-rime default.
-const ORIENTATION_HORIZONTAL: i32 = 0;
+/// Vertical candidate list (`horizontal: false` in rime's `ibus_rime.yaml`).
+///
+/// GNOME Shell's candidate popup draws its page-up/page-down pager only for
+/// the vertical orientation; with the horizontal flag it renders the list but
+/// no pager, which is why paging looked impossible in the panel even though
+/// the engine handled `Page_Down` and the arrow keys.
+const ORIENTATION_VERTICAL: i32 = 1;
 
 // `IBusInputPurpose` / `IBusInputHints` values we care about (ibus 1.5).
 const INPUT_PURPOSE_PASSWORD: u32 = 8;
@@ -683,7 +688,7 @@ impl YunshuEngine {
                         &next.items,
                         cursor,
                         page_size,
-                        ORIENTATION_HORIZONTAL,
+                        ORIENTATION_VERTICAL,
                     ),
                     true,
                 )
@@ -691,7 +696,7 @@ impl YunshuEngine {
             } else {
                 Self::update_lookup_table(
                     emitter,
-                    wire::lookup_table(&[], 0, 1, ORIENTATION_HORIZONTAL),
+                    wire::lookup_table(&[], 0, 1, ORIENTATION_VERTICAL),
                     false,
                 )
                 .await?;

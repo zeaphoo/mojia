@@ -562,6 +562,13 @@ impl Processor for Punctuator {
             return ProcessResult::Noop;
         }
 
+        // rime-ice binds `-` and `=` to page up / down while the menu is open
+        // (`key_binder: { when: has_menu, accept: minus, send: Page_Up }`).
+        // Leave them to the selector instead of committing punctuation.
+        if ctx.has_menu() && matches!(ch, 0x2d /* - */ | 0x3d /* = */) {
+            return ProcessResult::Noop;
+        }
+
         // Handle digit/space after digit separator
         if let Some(c) = char::from_u32(ch) {
             if (c.is_ascii_digit() || ch == get_keycode_by_name("space")) && is_after_digit_separator(ctx) {
