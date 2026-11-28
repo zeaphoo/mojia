@@ -214,6 +214,7 @@ impl Translator for ScriptTranslator {
             segment.start,
             segment_text.len(),
             self.max_sentences(),
+            self.options.word_penalty,
             syllabifier,
         );
         translation.evaluate(
@@ -441,6 +442,8 @@ struct ScriptTranslation {
 
     /// Max sentences to produce.
     max_sentences: usize,
+    /// Cost of one more word when composing a sentence.
+    word_penalty: f64,
     /// Maximum correction candidates.
     max_corrections: usize,
     correction_count: usize,
@@ -457,6 +460,7 @@ impl ScriptTranslation {
         start: usize,
         full_code_length: usize,
         max_sentences: usize,
+        word_penalty: f64,
         syllabifier: Arc<dyn PhraseSyllabifier>,
     ) -> Self {
         ScriptTranslation {
@@ -472,6 +476,7 @@ impl ScriptTranslation {
             start,
             full_code_length,
             max_sentences,
+            word_penalty,
             max_corrections: 4,
             correction_count: 0,
             enable_correction: false,
@@ -498,7 +503,8 @@ impl ScriptTranslation {
 
         if self.max_sentences > 0 && !has_full_phrase {
             if let Some(graph) = word_graph {
-                let poet = Poet::new(Poet::compare_weight);
+                let poet =
+                    Poet::new(Poet::compare_weight).with_penalty(self.word_penalty);
                 let mut sentences = poet.make_sentences(
                     &graph,
                     self.full_code_length,

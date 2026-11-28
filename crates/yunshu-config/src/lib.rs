@@ -231,6 +231,14 @@ pub struct ScriptTranslatorConfig {
     pub enable_user_dict: bool,
     /// Base score added to every system phrase.
     pub initial_quality: f64,
+    /// Cost of one more word when composing a sentence out of the dictionary.
+    ///
+    /// The score is `Σ ln(weight) − word_penalty × words`. Since `ln(weight)`
+    /// is not a probability, more words would otherwise score higher; the
+    /// penalty also stands in for the `ln(total weight)` a normalised unigram
+    /// model subtracts. `50` keeps rime-ice's sentences (lower values make the
+    /// composer split into single characters).
+    pub word_penalty: f64,
     /// Number of spelling hints shown in candidate comments.
     pub spelling_hints: i32,
     /// Maximum sentence candidates.
@@ -245,6 +253,7 @@ impl Default for ScriptTranslatorConfig {
             enable_sentence: true,
             enable_user_dict: true,
             initial_quality: 1.2,
+            word_penalty: 50.0,
             spelling_hints: 8,
             max_sentences: 1,
         }
@@ -725,6 +734,14 @@ impl Config {
                 "script_translator.initial_quality must be finite".into(),
             ));
         }
+        if !self.script_translator.word_penalty.is_finite()
+            || self.script_translator.word_penalty < 0.0
+        {
+            return Err(ConfigError::Invalid(format!(
+                "script_translator.word_penalty must be a finite number >= 0, got {}",
+                self.script_translator.word_penalty
+            )));
+        }
 
         if !(1..=20).contains(&self.menu.page_size) {
             return Err(ConfigError::Invalid(format!(
@@ -1174,6 +1191,22 @@ pin_candidate:
         // Saving writes version 2.
         let saved = Config::default().to_yaml_string().unwrap();
         assert!(saved.contains(&format!("version: {CONFIG_VERSION}")), "{saved}");
+    }
+
+    #[test]
+    fn word_penalty_is_validated() {
+        let config = Config::default();
+        assert_eq!(config.script_translator.word_penalty, 50.0);
+
+        let mut config = Config::default();
+        config.script_translator.word_penalty = 0.0;
+        config.validate().unwrap();
+
+        config.script_translator.word_penalty = -1.0;
+        assert!(config.validate().is_err());
+
+        config.script_translator.word_penalty = f64::NAN;
+        assert!(config.validate().is_err());
     }
 
     #[test]

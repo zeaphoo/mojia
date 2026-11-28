@@ -187,6 +187,10 @@ script_translator:
   enable_sentence: true
   enable_user_dict: true
   initial_quality: 1.2
+  # 组句时每个词的代价：score = Σ ln(weight) − word_penalty × 词数。
+  # ln(weight) 不是概率，词越多和越大，所以每个词要付这个代价；
+  # 它同时吸收了归一化本该减掉的 ln(总权重)。调小会让长句切成单字。
+  word_penalty: 50
 
 # 额外词典：每个实例绑定一份编译好的词典和它自己的权重。
 # `table_translator@melt_eng` → 这里的 melt_eng 段。
@@ -339,6 +343,22 @@ rime 把每个 translator 实例绑到**一部词典**上，因为它们的码�
 英文词（`melt_eng`）和 v 模式符号的候选自带 preedit，直接用它；其余情况由引擎
 用词典的 prism 切出音节，再用 `speller.delimiter` 的第一个字符连接，未解析的
 尾巴按原样附在后面。光标位置会跟着插入的分隔符一起后移。
+
+### 组句打分
+
+长输入没有整词条目时，引擎在词图上找一条路径当候选（`gear/poet.rs`），打分是：
+
+```
+score = Σ ln(weight)　−　word_penalty × 词数
+```
+
+- `ln(weight)` 来自词库，`word_penalty` 来自 `script_translator.word_penalty`（默认 50）。
+- 这个代价不是凑出来的数字：`ln(weight)` 不是概率，切得越碎和越大，所以每个词
+  要付一份代价；它同时顶替了「减去 `ln(总权重)`」这一步归一化，所以量级在几十
+  而不是个位数。实测把它调到 14，`nihaozaishanghai` 会变成「你哈哦在上还」。
+- 句子组合的回归基线在 `crates/yunshu-engine/tests/sentences.rs`：19 句里 15 句是
+  rime-ice 也给对的答案，4 句是它同样出错的句子（标了 `known error`），
+  接语言模型（C1）时要逐条看是不是变好。
 
 ### 候选转换（emoji / 简繁）
 

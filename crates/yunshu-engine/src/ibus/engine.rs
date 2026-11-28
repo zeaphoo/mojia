@@ -292,6 +292,7 @@ pub fn schema_from_config(config: &Config) -> yunshu_core::Schema {
         enable_sentence: config.script_translator.enable_sentence,
         enable_user_dict: config.script_translator.enable_user_dict,
         initial_quality: config.script_translator.initial_quality,
+        word_penalty: config.script_translator.word_penalty,
         spelling_hints: config.script_translator.spelling_hints,
         algebra: config.speller.algebra.clone(),
         delimiters: config.speller.delimiter.clone(),

@@ -255,6 +255,16 @@ pub struct TranslatorOptions {
     pub enable_user_dict: bool,
     pub enable_correction: bool,
     pub initial_quality: f64,
+    /// Cost of one more word when composing a sentence.
+    ///
+    /// Sentence scores sum `ln(weight)` per word, which is not a probability:
+    /// splitting a sentence into more (frequent) words raises the sum, so each
+    /// word has to pay for itself. The penalty also absorbs the constant
+    /// `ln(total weight)` a proper unigram model would subtract, which is why
+    /// it is in the tens rather than around zero. Lowering it makes the
+    /// composer split more aggressively (measured: 14 produces 「你哈哦在上还」
+    /// for nihaozaishanghai, 50 gives 「你好在上海」).
+    pub word_penalty: f64,
     pub user_dict_quality: f64,
     /// Delimiter characters between syllables.
     pub delimiters: String,
@@ -287,6 +297,7 @@ impl Default for TranslatorOptions {
             enable_user_dict: true,
             enable_correction: false,
             initial_quality: 0.0,
+            word_penalty: 50.0,
             user_dict_quality: 10.0,
             delimiters: String::from("' "),
             strict_spelling: false,

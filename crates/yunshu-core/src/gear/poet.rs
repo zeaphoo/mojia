@@ -12,10 +12,13 @@ use crate::dict_entry::{DictEntry, DictEntryList};
 use crate::gear::grammar::{self, Grammar};
 use crate::gear::translator_commons::Sentence;
 
-/// Extra penalty per word in multi-sentence output. This keeps the poet from
-/// composing a sentence out of many high-frequency single characters when a
-/// good multi-character phrase covers the same span.
-const SENTENCE_WORD_PENALTY: f64 = 50.0;
+/// Default cost of one more word in a sentence (see
+/// [`TranslatorOptions::word_penalty`](crate::gear::TranslatorOptions)).
+///
+/// Sized so that the composer keeps rime-ice's sentences; it is configurable
+/// through `script_translator.word_penalty` for experiments and for a future
+/// language model, whose scores are added on the same scale.
+pub const DEFAULT_WORD_PENALTY: f64 = 50.0;
 
 /// Word graph: maps start position → (end position → entry list)
 pub type WordGraph = HashMap<usize, HashMap<usize, DictEntryList>>;
@@ -112,6 +115,8 @@ pub type LineCompare = fn(&Line, &Line) -> bool;
 pub struct Poet {
     compare: LineCompare,
     grammar: Option<Box<dyn Grammar>>,
+    /// Subtracted once per word when building sentences.
+    word_penalty: f64,
 }
 
 impl Poet {
@@ -138,6 +143,7 @@ impl Poet {
         Poet {
             compare,
             grammar: None,
+            word_penalty: DEFAULT_WORD_PENALTY,
         }
     }
 
@@ -145,7 +151,14 @@ impl Poet {
         Poet {
             compare,
             grammar: Some(grammar),
+            word_penalty: DEFAULT_WORD_PENALTY,
         }
+    }
+
+    /// Override the per-word cost (see [`DEFAULT_WORD_PENALTY`]).
+    pub fn with_penalty(mut self, penalty: f64) -> Self {
+        self.word_penalty = penalty.max(0.0);
+        self
     }
 
     /// Make a single sentence from the word graph using dynamic programming.
@@ -263,7 +276,7 @@ impl Poet {
                                 entry.weight.max(1.0).ln(),
                                 is_rear,
                             )
-                            - SENTENCE_WORD_PENALTY;
+                            - self.word_penalty;
 
                         let new_line = source.extend(entry.clone(), end, weight);
 
@@ -363,6 +376,37 @@ mod tests {
         // Best path should use high-weight entries
         assert!(!s.phrase.candidate.text.is_empty());
         assert!(s.phrase.candidate.text.contains("我"));
+    }
+
+    #[test]
+    fn word_penalty_decides_between_fewer_and_more_words() {
+        // The same input covered by two words (`甲乙` + `丙`) or three (`甲` +
+        // `乙` + `丙`), all equally frequent. Summing `ln(weight)` prefers the
+        // three-word split (one more term); the per-word cost is what makes
+        // the composer keep the longer phrase.
+        let mut graph: WordGraph = HashMap::new();
+        graph.entry(0).or_default().insert(2, vec![make_entry("甲乙", 1e6)]);
+        graph.entry(0).or_default().insert(1, vec![make_entry("甲", 1e6)]);
+        graph.entry(1).or_default().insert(2, vec![make_entry("乙", 1e6)]);
+        graph.entry(2).or_default().insert(3, vec![make_entry("丙", 1e6)]);
+
+        let cheap = Poet::new(Poet::compare_weight).with_penalty(0.0);
+        let sentences = cheap.make_sentences(&graph, 3, "", 1, f64::MAX);
+        let texts: Vec<&str> = sentences[0]
+            .components
+            .iter()
+            .map(|phrase| phrase.candidate.text.as_str())
+            .collect();
+        assert_eq!(texts, vec!["甲", "乙", "丙"], "no penalty: three words");
+
+        let expensive = Poet::new(Poet::compare_weight).with_penalty(50.0);
+        let sentences = expensive.make_sentences(&graph, 3, "", 1, f64::MAX);
+        let texts: Vec<&str> = sentences[0]
+            .components
+            .iter()
+            .map(|phrase| phrase.candidate.text.as_str())
+            .collect();
+        assert_eq!(texts, vec!["甲乙", "丙"], "penalty: two words");
     }
 
     #[test]
