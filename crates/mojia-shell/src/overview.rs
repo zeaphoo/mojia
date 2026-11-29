@@ -101,8 +101,12 @@ impl Overview {
             }
         });
 
-        // Esc 关闭
+        // Esc 关闭 / 回车启动。
+        //
+        // **捕获阶段**：气泡阶段轮不到我们 —— GtkSearchEntry 自己会把 Esc（清空搜索框）
+        // 和回车消费掉，控制器的回调永远不来（同一个坑在锁屏的按键日志上也踩过）。
         let controller = gtk::EventControllerKey::new();
+        controller.set_propagation_phase(gtk::PropagationPhase::Capture);
         let client = this.client.clone();
         let weak = Rc::downgrade(this);
         controller.connect_key_pressed(move |_, key, _, _| {
