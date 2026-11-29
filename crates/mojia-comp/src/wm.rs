@@ -111,6 +111,17 @@ impl Mojia {
         });
         self.space.map_element(window.clone(), loc, true);
         self.focus_stack.focus(id);
+
+        // 打开动画：从 0.92 缩放到 1.0（用场景渲染的缩放路径）
+        self.window_anims.insert(
+            id,
+            crate::state::WindowAnim {
+                start: std::time::Instant::now(),
+                duration: std::time::Duration::from_millis(160),
+                from: 0.92,
+                to: 1.0,
+            },
+        );
         self.normalize_workspaces();
         self.focus_window(Some(window));
     }
@@ -717,6 +728,26 @@ impl Mojia {
     pub fn cancel_switcher(&mut self) {
         if self.switcher.take().is_some() {
             self.publish_switcher();
+        }
+    }
+
+    /// 清理已经结束的动画；返回是否还有动画在跑
+    pub fn tick_animations(&mut self, now: std::time::Instant) -> bool {
+        self.window_anims
+            .retain(|_, anim| !anim.finished(now));
+        !self.window_anims.is_empty()
+    }
+
+    /// 某个窗口当前的变换（没有动画就是原样）
+    pub fn window_transform(&self, window: &Window, now: std::time::Instant) -> crate::scene::WindowTransform {
+        let Some(id) = self.id_of(window) else {
+            return crate::scene::WindowTransform::IDENTITY;
+        };
+        match self.window_anims.get(&id) {
+            Some(anim) => crate::scene::WindowTransform {
+                scale: anim.scale_at(now),
+            },
+            None => crate::scene::WindowTransform::IDENTITY,
         }
     }
 

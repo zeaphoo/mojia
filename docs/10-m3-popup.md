@@ -213,6 +213,31 @@ Ctrl+Tab   → 打开窗口切换器 len=2 selected=1
 用 `RescaleRenderElement` 把窗口纹理缩到缩略图尺寸。这一步同时能解锁窗口尺寸动画和
 Dock/切换器里的真缩略图，是 M3 剩下的最后一块硬骨头。
 
+## 第八个交付：自定义场景渲染 + 窗口打开动画
+
+![open animation](images/m3-scene.png)
+
+这是 M3 剩下的关键基建。之前整屏交给 `space::render_output`，现在自己拼元素列表
+（`scene.rs`）：
+
+```
+背景层 → 底部层 → 普通窗口（可带每窗口变换）→ 顶部层 → 覆盖层 → 光标/吸附预览
+```
+
+- 每窗口变换用 `RescaleRenderElement`，**以窗口中心为原点**缩放，
+  `loc' = center + (loc - center) * f`，不需要额外的 relocate
+- 交给 `OutputDamageTracker::render_output` 做 damage 跟踪
+- 动画期间每帧都请求下一帧；动画结束（`tick_animations` 清理）后立刻回到"空闲 0 帧"
+
+第一个使用者是**窗口打开动画**：新窗口从 0.92 缩放到 1.0，160ms、三次缓出。
+日志里能看到 9 帧"窗口缩放渲染"，对应 160ms @ 60Hz。
+
+**为什么必须自己做渲染**：窗口一旦只是"一组可变换的元素"，后面就能直接复用——
+Overview 的工作区缩略图、Dock 悬停预览、吸附/最大化的尺寸动画，都是同一个缩放原语。
+
+回归验证：吸附（`Mod+←` → `left-half`）、面板、Dock、Alt-Tab、Overview 全部正常；
+z 序（Dock 在窗口之上）也正确。
+
 ## 下一步（M3 剩余部分）
 
 1. **panel items**：托盘（StatusNotifierItem）、输入法指示（fcitx5/IBus D-Bus）、Vitals、磁盘菜单、农历时钟。

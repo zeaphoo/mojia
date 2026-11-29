@@ -182,6 +182,16 @@ pub fn init(
 
                 let size = backend.borrow().window_size();
                 let scale = Scale::from(output_for_events.current_scale().fractional_scale());
+
+                // 动画推进：结束的动画要移除；还有动画就保证下一帧继续画
+                let now = std::time::Instant::now();
+                let animating = state.tick_animations(now);
+                let output_geo = state
+                    .space
+                    .output_geometry(&output_for_events)
+                    .unwrap_or_else(|| {
+                        smithay::utils::Rectangle::from_size(smithay::utils::Size::from((1, 1)))
+                    });
                 let cursor_pos = state
                     .seat
                     .get_pointer()
@@ -225,23 +235,26 @@ pub fn init(
                                 ),
                             );
 
-                            smithay::desktop::space::render_output::<
-                                _,
-                                CustomRenderElements<GlesRenderer>,
-                                _,
-                                _,
-                            >(
-                                &output_for_events,
+                            // 自定义场景渲染：自己拼元素，支持每窗口缩放
+                            let elements = crate::scene::scene_elements(
                                 renderer,
-                                &mut framebuffer,
-                                1.0,
-                                0,
-                                [&state.space],
-                                &custom,
-                                &mut damage_tracker,
-                                CLEAR_COLOR,
-                            )
-                            .is_ok()
+                                &output_for_events,
+                                output_geo,
+                                scale,
+                                &state.space,
+                                |window| state.window_transform(window, now),
+                                custom,
+                            );
+
+                            damage_tracker
+                                .render_output(
+                                    renderer,
+                                    &mut framebuffer,
+                                    0,
+                                    &elements,
+                                    CLEAR_COLOR,
+                                )
+                                .is_ok()
                         }
                         Err(err) => {
                             tracing::error!(%err, "绑定渲染器失败");
@@ -283,6 +296,15 @@ pub fn init(
 
                 state.space.refresh();
                 state.popups.cleanup();
+
+                // 动画还在跑就排下一帧（否则这里就彻底闲下来了）
+                if animating {
+                    state.needs_redraw = true;
+                    if let Ok(backend_ref) = backend.try_borrow() {
+                        backend_ref.window().request_redraw();
+                    }
+                }
+
                 let _ = display_handle.flush_clients();
             }
             WinitEvent::Focus(focused) => {

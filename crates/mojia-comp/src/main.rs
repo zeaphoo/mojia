@@ -12,6 +12,7 @@ mod grabs;
 mod handlers;
 mod input;
 mod ipc;
+mod scene;
 mod state;
 mod wm;
 

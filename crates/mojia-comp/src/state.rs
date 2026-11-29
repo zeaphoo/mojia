@@ -1,4 +1,10 @@
-use std::{ffi::OsString, rc::Rc, sync::Arc, time::Instant};
+use std::{
+    collections::HashMap,
+    ffi::OsString,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use smithay::{
     desktop::{PopupManager, Space, Window, WindowSurfaceType},
@@ -114,6 +120,8 @@ pub struct Mojia {
     pub switcher: Option<SwitcherState>,
     /// Overview（应用网格/搜索）是否打开
     pub overview_open: bool,
+    /// 窗口打开动画（按窗口 id）
+    pub window_anims: HashMap<WindowId, WindowAnim>,
     pub dmabuf_global: Option<DmabufGlobal>,
     pub dmabuf_feedback: Option<DmabufFeedback>,
 
@@ -160,6 +168,33 @@ pub enum Hit {
         /// layer surface 是否可以拿键盘焦点（menu/Exclusive/OnDemand）
         keyboard_interactive: bool,
     },
+}
+
+/// 窗口打开动画：以窗口中心为原点从 `from` 缩放到 `to`
+#[derive(Debug, Clone, Copy)]
+pub struct WindowAnim {
+    pub start: Instant,
+    pub duration: Duration,
+    pub from: f64,
+    pub to: f64,
+}
+
+impl WindowAnim {
+    /// 线性进度 0..=1（三次缓出，起手快、收尾稳）
+    pub fn progress(&self, now: Instant) -> f64 {
+        let elapsed = now.saturating_duration_since(self.start).as_secs_f64();
+        let total = self.duration.as_secs_f64().max(0.001);
+        let t = (elapsed / total).clamp(0.0, 1.0);
+        1.0 - (1.0 - t).powi(3)
+    }
+
+    pub fn scale_at(&self, now: Instant) -> f64 {
+        self.from + (self.to - self.from) * self.progress(now)
+    }
+
+    pub fn finished(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.start) >= self.duration
+    }
 }
 
 /// Alt-Tab 切换器：按 MRU 顺序列出当前工作区的窗口
@@ -219,6 +254,7 @@ impl Mojia {
             active_popup: None,
             switcher: None,
             overview_open: false,
+            window_anims: HashMap::new(),
             dmabuf_global: None,
             dmabuf_feedback: None,
             cursor_status: CursorImageStatus::default_named(),
