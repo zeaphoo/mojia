@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 // ---- 与 mojia-comp/src/ipc.rs 保持一致的消息定义 ----
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowInfo {
     pub id: u64,
     #[serde(default)]
@@ -27,7 +27,7 @@ pub struct WindowInfo {
     pub snapped: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     #[serde(default)]
     pub windows: Vec<WindowInfo>,
@@ -51,6 +51,8 @@ pub enum Request {
     Lock,
     /// PAM 认证通过后请求解锁（锁定状态的权威在合成器）
     Unlock,
+    /// 空闲多少秒自动锁定（0 = 关闭）。Shell 读 gsettings 后下发。
+    SetIdleTimeout { seconds: u32 },
     Ping,
 }
 

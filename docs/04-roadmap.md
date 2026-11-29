@@ -98,7 +98,18 @@ UI 是 overlay 层右上角的卡片，5 秒自动消失、点一下立即关。
 > 为什么不用 `ext-session-lock-v1`：它的客户端实现同样要靠 `gtk4-layer-shell` 那套
 > libwayland 劫持（DR-11），所以按等价语义自己实现：**锁定状态归合成器，Shell 只画像素**。
 >
-> 待补：多显示器（每个输出一个锁屏表面）、idle 自动锁、崩溃后回到锁屏。
+> 待补：多显示器（每个输出一个锁屏表面）、崩溃后回到锁屏。
+
+**进展（第二/三项）Shell 完善**：通知中心（历史 + 未读角标 + 勿扰）、
+Dock 右键菜单（切窗口 / 新建窗口 / 固定或移除，写回 `dock.conf`）、
+**空闲自动锁**（Shell 读 `org.gnome.desktop.session idle-delay` → 控制面下发 →
+合成器 1 秒心跳判定，和 `Mod+L` 走同一条锁屏路径）。详见
+[12-m4-shell-polish.md](12-m4-shell-polish.md)。
+
+> 这一轮还修掉两个隐蔽 bug：① 组件从不发 `xdg_toplevel` 的 `activated`，
+> 导致 GTK 静默丢弃按键（概览搜索框/锁屏密码框打不进字）；② `focus_window`
+> 每次点击都 `publish_state()`，Shell 重建 Dock/面板控件，正在按的那颗按钮被销毁
+> —— 表现是"右键菜单永远不弹"。
 
 **进展（第四项）会话入口 `mojia-session`**：决定 socket 名、设置会话环境
 （`XDG_CURRENT_DESKTOP=mojia:GNOME` 的 `:GNOME` 后缀很关键，很多应用靠它选 adwaita 行为）、

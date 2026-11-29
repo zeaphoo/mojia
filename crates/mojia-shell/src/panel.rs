@@ -10,6 +10,7 @@ use gtk::prelude::*;
 
 use crate::client::{Client, Request, Snapshot};
 use crate::drives::Drives;
+use crate::notifications::{NotificationStore, StoredNotification};
 use crate::tray::Tray;
 use crate::vitals::Vitals;
 
@@ -30,12 +31,22 @@ pub struct Panel {
     _tray: Rc<Tray>,
     /// 磁盘菜单（只有打开时才查 UDisks2）
     _drives: Rc<Drives>,
+    /// 通知中心（历史 + 勿扰）
+    notification_list: gtk::Box,
+    notification_popover: gtk::Popover,
+    store: NotificationStore,
+    /// 面板上看过的通知条数（角标 = 总数 - 看过的）
+    seen: std::cell::Cell<usize>,
     client: Client,
     latest: Rc<RefCell<Snapshot>>,
 }
 
 impl Panel {
-    pub fn new(app: &gtk::Application, client: Client) -> Rc<Self> {
+    pub fn new(
+        app: &gtk::Application,
+        client: Client,
+        store: NotificationStore,
+    ) -> Rc<Self> {
         // 面板 = 标题里声明角色的普通窗口，合成器负责贴顶 + 独占 34px
         let window = crate::surface::role_window(app, crate::surface::Role::Panel, "mojia-panel");
 
@@ -70,9 +81,69 @@ impl Panel {
         let tray = Tray::new();
         let drives = Drives::new();
         let vitals = Vitals::new();
+        // ---- 通知中心：铃铛 + 未读角标 + 历史列表 + 勿扰 ----
+        let notification_list = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        notification_list.add_css_class("notification-center-list");
+
+        let notification_popover = gtk::Popover::new();
+        notification_popover.add_css_class("notification-center");
+
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let heading = gtk::Label::new(Some("通知"));
+        heading.add_css_class("popover-title");
+        heading.set_hexpand(true);
+        heading.set_xalign(0.0);
+        header.append(&heading);
+
+        let dnd_label = gtk::Label::new(Some("勿扰"));
+        dnd_label.add_css_class("dim-label");
+        header.append(&dnd_label);
+        let dnd_switch = gtk::Switch::new();
+        dnd_switch.set_active(store.dnd());
+        dnd_switch.set_valign(gtk::Align::Center);
+        dnd_switch.set_tooltip_text(Some("勿扰：不再弹气泡，只记历史"));
+        header.append(&dnd_switch);
+
+        let clear = gtk::Button::from_icon_name("edit-clear-all-symbolic");
+        clear.add_css_class("flat");
+        clear.set_tooltip_text(Some("清空通知"));
+        header.append(&clear);
+
+        let scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .max_content_height(360)
+            .child(&notification_list)
+            .build();
+
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        content.append(&header);
+        content.append(&scroller);
+        notification_popover.set_child(Some(&content));
+
+        let badge = gtk::Label::new(None);
+        badge.add_css_class("notification-badge");
+        badge.set_visible(false);
+        badge.set_halign(gtk::Align::End);
+        badge.set_valign(gtk::Align::Start);
+
+        let bell = gtk::Image::from_icon_name("preferences-system-notifications-symbolic");
+        let bell_overlay = gtk::Overlay::new();
+        bell_overlay.set_child(Some(&bell));
+        bell_overlay.add_overlay(&badge);
+
+        let notification_button = gtk::MenuButton::builder()
+            .popover(&notification_popover)
+            .child(&bell_overlay)
+            .tooltip_text("通知")
+            .build();
+        notification_button.add_css_class("panel-button");
+        notification_button.set_valign(gtk::Align::Center);
+
         items.append(tray.widget());
         items.append(vitals.widget());
         items.append(drives.widget());
+        items.append(&notification_button);
         items.append(&windows_button);
 
         center.set_start_widget(Some(&workspaces));
@@ -91,13 +162,155 @@ impl Panel {
             _vitals: vitals,
             _tray: tray,
             _drives: drives,
+            notification_list,
+            notification_popover,
+            store: store.clone(),
+            seen: std::cell::Cell::new(0),
             client,
             latest: Rc::new(RefCell::new(Snapshot::default())),
         });
 
         panel.update_clock();
         Panel::install_clock_timer(&panel);
+        Panel::install_notification_center(&panel, &badge, &dnd_switch, &clear);
         panel
+    }
+
+    /// 通知中心的交互与刷新
+    fn install_notification_center(
+        this: &Rc<Self>,
+        badge: &gtk::Label,
+        dnd_switch: &gtk::Switch,
+        clear: &gtk::Button,
+    ) {
+        // 勿扰开关 ↔ store
+        let store = this.store.clone();
+        dnd_switch.connect_state_set(move |_, active| {
+            store.set_dnd(active);
+            glib::Propagation::Proceed
+        });
+
+        let store = this.store.clone();
+        clear.connect_clicked(move |_| store.clear());
+
+        // 打开 popover：重建列表 + 清掉角标
+        {
+            let weak = Rc::downgrade(this);
+            let badge = badge.clone();
+            this.notification_popover.connect_show(move |_| {
+                if let Some(panel) = weak.upgrade() {
+                    panel.rebuild_notifications();
+                    panel.seen.set(panel.store.list().len());
+                    badge.set_visible(false);
+                }
+            });
+        }
+
+        // 历史/勿扰变化：popover 开着就立刻刷新，否则更新角标
+        {
+            let weak = Rc::downgrade(this);
+            let badge = badge.clone();
+            this.store.connect_changed(Rc::new(move || {
+                let Some(panel) = weak.upgrade() else {
+                    return;
+                };
+                if panel.notification_popover.is_visible() {
+                    panel.rebuild_notifications();
+                    panel.seen.set(panel.store.list().len());
+                    badge.set_visible(false);
+                } else {
+                    panel.update_badge(&badge);
+                }
+            }));
+        }
+    }
+
+    fn update_badge(&self, badge: &gtk::Label) {
+        let total = self.store.list().len();
+        let unseen = total.saturating_sub(self.seen.get());
+        if unseen == 0 {
+            badge.set_visible(false);
+            return;
+        }
+        badge.set_text(&if unseen > 9 {
+            "9+".to_string()
+        } else {
+            unseen.to_string()
+        });
+        badge.set_visible(true);
+    }
+
+    fn rebuild_notifications(&self) {
+        while let Some(child) = self.notification_list.first_child() {
+            self.notification_list.remove(&child);
+        }
+
+        let items = self.store.list();
+        if items.is_empty() {
+            let empty = gtk::Label::new(Some("没有通知"));
+            empty.add_css_class("dim-label");
+            empty.set_margin_top(12);
+            empty.set_margin_bottom(12);
+            self.notification_list.append(&empty);
+            return;
+        }
+
+        for (index, stored) in items.iter().enumerate() {
+            let card = self.notification_card(index, stored);
+            self.notification_list.append(&card);
+        }
+    }
+
+    fn notification_card(&self, index: usize, stored: &StoredNotification) -> gtk::Widget {
+        let notification = &stored.notification;
+
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        card.add_css_class("notification-center-card");
+
+        // 第一行：应用名 · 相对时间 · 关闭
+        let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let app_name = if notification.app_name.is_empty() {
+            "通知".to_string()
+        } else {
+            notification.app_name.clone()
+        };
+        let app = gtk::Label::new(Some(&app_name));
+        app.add_css_class("notification-app");
+        app.set_xalign(0.0);
+        app.set_hexpand(true);
+        top.append(&app);
+
+        let time = gtk::Label::new(Some(&relative_time(stored.received)));
+        time.add_css_class("notification-time");
+        top.append(&time);
+
+        let store = self.store.clone();
+        let close = gtk::Button::from_icon_name("window-close-symbolic");
+        close.add_css_class("flat");
+        close.add_css_class("small-button");
+        close.set_tooltip_text(Some("移除这条"));
+        close.connect_clicked(move |_| store.remove(index));
+        top.append(&close);
+
+        card.append(&top);
+
+        let summary = gtk::Label::new(Some(&notification.summary));
+        summary.add_css_class("notification-summary");
+        summary.set_xalign(0.0);
+        summary.set_wrap(true);
+        summary.set_max_width_chars(36);
+        card.append(&summary);
+
+        if !notification.body.is_empty() {
+            let body = gtk::Label::new(Some(&notification.body));
+            body.add_css_class("notification-body");
+            body.set_xalign(0.0);
+            body.set_wrap(true);
+            body.set_max_width_chars(36);
+            card.append(&body);
+        }
+
+        card.upcast()
     }
 
     pub fn present(&self) {
@@ -241,5 +454,21 @@ impl Panel {
                 None => glib::ControlFlow::Break,
             }
         });
+    }
+}
+
+/// "刚刚 / 3 分钟前 / 14:05"
+fn relative_time(received: i64) -> String {
+    let now = glib::DateTime::now_local().map(|dt| dt.to_unix()).unwrap_or(0);
+    let delta = now - received;
+    match delta {
+        d if d < 60 => "刚刚".to_string(),
+        d if d < 3600 => format!("{} 分钟前", d / 60),
+        d if d < 6 * 3600 => format!("{} 小时前", d / 3600),
+        _ => glib::DateTime::from_unix_local(received)
+            .ok()
+            .and_then(|dt| dt.format("%H:%M").ok())
+            .map(|s| s.to_string())
+            .unwrap_or_default(),
     }
 }

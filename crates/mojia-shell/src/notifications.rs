@@ -9,15 +9,114 @@
 //! - UI 是 overlay 层的一个 layer surface：右上角竖排气泡，5 秒自动消失，点一下立即关
 
 use std::{
+    cell::RefCell,
     collections::HashMap,
     rc::Rc,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        Arc,
+    },
     time::Duration,
 };
 
 use gtk::prelude::*;
 use tracing::{debug, info, warn};
 use zbus::OwnedVariant;
+
+/// 通知历史里的一條（带到达时间）
+#[derive(Debug, Clone)]
+pub struct StoredNotification {
+    pub notification: Notification,
+    /// 到达时间（unix 秒），通知中心显示"3 分钟前"
+    pub received: i64,
+}
+
+/// 通知的历史 + 勿扰状态。
+///
+/// 全部在 GTK 主线程上使用（`Rc<RefCell<_>>`），D-Bus 线程只碰 `dnd: AtomicBool`。
+#[derive(Clone)]
+pub struct NotificationStore {
+    history: Rc<RefCell<Vec<StoredNotification>>>,
+    listeners: Rc<RefCell<Vec<Rc<dyn Fn()>>>>,
+    dnd: Arc<AtomicBool>,
+    /// 历史上限：超过就丢最旧的（防止挂着几天把内存吃掉）
+    limit: usize,
+}
+
+impl NotificationStore {
+    pub fn new() -> Self {
+        NotificationStore {
+            history: Rc::new(RefCell::new(Vec::new())),
+            listeners: Rc::new(RefCell::new(Vec::new())),
+            dnd: Arc::new(AtomicBool::new(false)),
+            limit: 100,
+        }
+    }
+
+    pub fn dnd(&self) -> bool {
+        self.dnd.load(Ordering::Relaxed)
+    }
+
+    pub fn set_dnd(&self, enabled: bool) {
+        self.dnd.store(enabled, Ordering::Relaxed);
+        tracing::info!(enabled, "勿扰模式");
+        self.notify();
+    }
+
+    pub fn push(&self, notification: Notification) {
+        let received = glib::DateTime::now_local()
+            .map(|dt| dt.to_unix())
+            .unwrap_or(0);
+        {
+            let mut history = self.history.borrow_mut();
+            history.push(StoredNotification {
+                notification,
+                received,
+            });
+            if history.len() > self.limit {
+                history.remove(0);
+            }
+        }
+        self.notify();
+    }
+
+    /// 最新的在前
+    pub fn list(&self) -> Vec<StoredNotification> {
+        let mut items = self.history.borrow().clone();
+        items.reverse();
+        items
+    }
+
+    pub fn clear(&self) {
+        self.history.borrow_mut().clear();
+        self.notify();
+    }
+
+    pub fn remove(&self, index_from_newest: usize) {
+        let len = self.history.borrow().len();
+        if index_from_newest < len {
+            self.history.borrow_mut().remove(len - 1 - index_from_newest);
+            self.notify();
+        }
+    }
+
+    /// 注册"历史/勿扰变了"的回调（面板更新角标用）
+    pub fn connect_changed(&self, callback: Rc<dyn Fn()>) {
+        self.listeners.borrow_mut().push(callback);
+    }
+
+    fn notify(&self) {
+        for listener in self.listeners.borrow().iter() {
+            listener();
+        }
+    }
+}
+
+impl Default for NotificationStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// 一条通知（UI 需要的字段）
 #[derive(Debug, Clone)]
@@ -135,10 +234,11 @@ pub fn spawn_service() -> async_channel::Receiver<Notification> {
 pub struct NotificationCenter {
     window: gtk::Window,
     list: gtk::Box,
+    store: NotificationStore,
 }
 
 impl NotificationCenter {
-    pub fn new(app: &gtk::Application) -> Rc<Self> {
+    pub fn new(app: &gtk::Application, store: NotificationStore) -> Rc<Self> {
         // 通知 = 右上角覆盖层（合成器负责定位）
         let window = crate::surface::role_window(
             app,
@@ -151,10 +251,24 @@ impl NotificationCenter {
         window.set_child(Some(&list));
         window.present();
 
-        Rc::new(NotificationCenter { window, list })
+        Rc::new(NotificationCenter {
+            window,
+            list,
+            store,
+        })
     }
 
+    /// 新通知：**先进历史**，然后（非勿扰时）弹气泡
     pub fn push(&self, notification: Notification) {
+        self.store.push(notification.clone());
+        if self.store.dnd() {
+            tracing::debug!("勿扰模式：只记历史，不弹气泡");
+            return;
+        }
+        self.push_bubble(notification);
+    }
+
+    fn push_bubble(&self, notification: Notification) {
         let card = gtk::Box::new(gtk::Orientation::Vertical, 4);
         card.add_css_class("notification-card");
         card.set_size_request(280, -1);

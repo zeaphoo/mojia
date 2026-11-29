@@ -27,6 +27,7 @@
 | [docs/09-m2-notes.md](docs/09-m2-notes.md) | **M2 实现记录**：layer-shell、工作区、Shell 控制面、顶栏与 Dock |
 | [docs/10-m3-popup.md](docs/10-m3-popup.md) | **M3（一）**：打通 `xdg_popup`（面板菜单、grab、Esc） |
 | [docs/11-m4-lock.md](docs/11-m4-lock.md) | **M4（三）锁屏**：合成器权威的锁定状态、自研协议、PAM 认证与踩坑 |
+| [docs/12-m4-shell-polish.md](docs/12-m4-shell-polish.md) | **M4（四）Shell 完善**：通知中心、Dock 右键菜单、空闲自动锁，以及两个隐蔽 bug |
 
 ## 当前状态
 
@@ -39,6 +40,8 @@
   **Overview（应用网格 + 搜索 + 窗口缩略图 + 跨工作区拖拽）**、**窗口尺寸/打开动画**
 - **XWayland**（X11 应用）+ **通知守护**（`org.freedesktop.Notifications`）
 - **锁屏**（`Mod+L`，PAM `login` 服务认证，锁定后快捷键与点击全部屏蔽）
+- **通知中心**（历史 + 未读角标 + 勿扰）、**空闲自动锁**（读 gsettings `idle-delay`）、
+  **Dock 右键菜单**（切窗口 / 新建窗口 / 固定或移除）
 - 两者通过 unix socket 控制面交换窗口列表与工作区状态
 - 空闲 CPU = 0，30 个单元测试，clippy 干净
 

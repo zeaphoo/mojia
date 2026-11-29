@@ -371,3 +371,70 @@ popover > arrow {
 .lock-unlock:hover {
   background-color: rgba(110, 158, 250, 1.0);
 }
+
+/* ---------------- 通知中心（面板铃铛 + popover） ---------------- */
+
+.notification-center {
+  padding: 2px;
+}
+
+.notification-badge {
+  font-size: 9px;
+  font-weight: 700;
+  color: #ffffff;
+  background-color: #e0483e;
+  border-radius: 7px;
+  padding: 0 4px;
+  min-width: 10px;
+  min-height: 12px;
+  margin-top: 1px;
+  margin-right: 1px;
+}
+
+.popover-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(240, 242, 248, 0.9);
+}
+
+.notification-center-list {
+  min-width: 300px;
+}
+
+.notification-center-card {
+  background-color: rgba(255, 255, 255, 0.055);
+  border-radius: 8px;
+  padding: 7px 9px;
+}
+
+.notification-time {
+  font-size: 10px;
+  color: rgba(230, 232, 239, 0.5);
+}
+
+/* ---------------- Dock 右键菜单 ---------------- */
+
+.dock-menu {
+  padding: 2px;
+}
+
+.dock-menu-content {
+  min-width: 220px;
+  padding: 2px;
+}
+
+.dock-menu-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(240, 242, 248, 0.75);
+  padding: 2px 6px 4px 6px;
+}
+
+.dock-menu-item {
+  border-radius: 6px;
+  padding: 2px 6px;
+}
+
+.dock-menu-row {
+  min-width: 200px;
+}

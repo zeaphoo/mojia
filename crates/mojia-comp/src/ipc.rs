@@ -20,7 +20,7 @@ use smithay::reexports::calloop;
 use tracing::{debug, warn};
 
 /// 一个窗口对外暴露的信息（够 Dock / Alt-Tab / 任务栏用）
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowInfo {
     pub id: u64,
     pub app_id: String,
@@ -32,7 +32,7 @@ pub struct WindowInfo {
 }
 
 /// 合成器状态的快照（每次变化推一份，简单但足够）
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub windows: Vec<WindowInfo>,
     pub workspace: usize,
@@ -56,6 +56,9 @@ pub enum Request {
     /// Shell 认证通过后请求解锁。安全边界在合成器：只有控制面能发这个请求，
     /// 而控制面是 `$XDG_RUNTIME_DIR` 下 0700 目录里的 socket，别的用户进不来。
     Unlock,
+    /// 设置空闲多久自动锁定（秒；0 = 关闭）。由 Shell 读 `org.gnome.desktop.session`
+    /// 的 `idle-delay` 后下发 —— 配置的唯一真相在 gsettings（DR-4）。
+    SetIdleTimeout { seconds: u32 },
     /// 调试/自检
     Ping,
 }

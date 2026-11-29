@@ -6,6 +6,7 @@
 mod client;
 mod desktop_entry;
 mod dock;
+mod idle;
 mod lock;
 mod drives;
 mod notifications;
@@ -61,13 +62,17 @@ fn main() {
             }
         };
 
-        let panel = panel::Panel::new(app, shell_client.clone());
+        // 通知：一份历史 + 勿扰状态，气泡与面板通知中心共用（必须先于 Panel 创建）
+        let notification_store = notifications::NotificationStore::new();
+        let panel = panel::Panel::new(app, shell_client.clone(), notification_store.clone());
         let dock = dock::Dock::new(app, shell_client.clone());
         let switcher = switcher::Switcher::new(app);
         let overview = overview::Overview::new(app, shell_client.clone());
-        let notifications = notifications::NotificationCenter::new(app);
+        let notifications =
+            notifications::NotificationCenter::new(app, notification_store.clone());
         let lock_screen = lock::LockScreen::new(app, shell_client.clone());
         portal::spawn_service();
+        idle::watch_idle_delay(shell_client.clone());
         let notification_rx = notifications::spawn_service();
         panel.present();
         dock.present();

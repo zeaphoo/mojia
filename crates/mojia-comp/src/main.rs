@@ -57,6 +57,30 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         })?;
 
+    // ---- 空闲检测心跳（1 秒一次）----
+    //
+    // 为什么不用 calloop 的 Timer：calloop 0.13 的 `Timer` 是一次性的
+    // （`from_duration` 触发了就清空 deadline），想周期触发要么每次重新插入
+    // （注册只增不减），要么在回调里拿不到可变的 Timer 本身。
+    // 一个每秒醒一次的线程 + channel 最直白，代价可以忽略（每秒几微秒）。
+    let (tick_tx, tick_rx) = smithay::reexports::calloop::channel::channel::<()>();
+    std::thread::Builder::new()
+        .name("mojia-idle-tick".into())
+        .spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            if tick_tx.send(()).is_err() {
+                break;
+            }
+        })
+        .ok();
+    event_loop
+        .handle()
+        .insert_source(tick_rx, |event, _, state: &mut Mojia| {
+            if let smithay::reexports::calloop::channel::Event::Msg(()) = event {
+                state.check_idle();
+            }
+        })?;
+
     // ---- XWayland（X11 应用）：按需启动 ----
     xwayland::start(&mut event_loop, &mut state)?;
 

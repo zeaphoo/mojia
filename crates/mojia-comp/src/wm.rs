@@ -706,9 +706,35 @@ impl Mojia {
                     self.toggle_overview();
                 }
             }
+            ipc::Request::SetIdleTimeout { seconds } => {
+                self.idle_timeout = if seconds == 0 {
+                    None
+                } else {
+                    Some(std::time::Duration::from_secs(seconds as u64))
+                };
+                tracing::info!(seconds, "空闲自动锁定时间已设置");
+            }
             ipc::Request::Lock => self.set_locked(true),
             ipc::Request::Unlock => self.set_locked(false),
             ipc::Request::Ping => {}
+        }
+    }
+
+    /// 空闲检测（由 main 里的 1 秒心跳调用）。
+    ///
+    /// 注意：**锁屏时不重新锁**，而且把计时基准推开 —— 否则用户在锁屏界面
+    /// 输密码输到一半，超时到了会再"锁"一次（看起来像闪一下）。
+    pub fn check_idle(&mut self) {
+        let Some(timeout) = self.idle_timeout else {
+            return;
+        };
+        if self.locked {
+            self.last_activity = std::time::Instant::now();
+            return;
+        }
+        if self.last_activity.elapsed() >= timeout {
+            tracing::info!(?timeout, "空闲超时，自动锁定");
+            self.set_locked(true);
         }
     }
 

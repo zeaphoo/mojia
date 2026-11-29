@@ -58,7 +58,7 @@ impl CompositorHandler for Mojia {
                 } else if self.is_component(&window) {
                     // 组件自己提交了新尺寸（Dock/切换器/通知是自适应的）→ 重新排版
                     self.layout_components();
-                    // 概览/锁屏：把键盘焦点重新按一次（见 refocus_component_keyboard）
+                    // 组件：重新确认 activated（+ 键盘型组件重新确认焦点）
                     self.refocus_component_keyboard(&window);
                 } else {
                     // 浮动窗口的尺寸由客户端决定，这里跟上

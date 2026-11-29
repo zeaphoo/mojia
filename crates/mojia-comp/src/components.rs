@@ -79,6 +79,15 @@ impl ShellRole {
     pub fn wants_keyboard(self) -> bool {
         matches!(self, ShellRole::Overview | ShellRole::Lock)
     }
+
+    /// 需要 `xdg_toplevel` 的 activated 状态
+    ///
+    /// 面板/Dock 不抢键盘焦点，但它们的按钮要弹 **popover** —— GTK 只在窗口
+    /// "已激活"时才真正创建 `xdg_popup`（否则 `popup()` 静默失败，
+    /// 表现就是"点了没反应"）。这和键盘收不到按键是同一个根因的不同表现。
+    pub fn wants_activated(self) -> bool {
+        !matches!(self, ShellRole::Lock)
+    }
 }
 
 /// 面板高度（和 Shell 的 CSS min-height 对齐）
@@ -268,8 +277,10 @@ impl Mojia {
             component.mapped = true;
         }
         if let Some(role) = self.component_for(window).map(|c| c.role) {
-            if role.wants_keyboard() {
+            if role.wants_activated() {
                 self.set_component_activated(role, true);
+            }
+            if role.wants_keyboard() {
                 if let Some(surface) = window.toplevel().map(|t| t.wl_surface().clone()) {
                     self.focus_layer_surface(surface);
                 }
@@ -323,12 +334,13 @@ impl Mojia {
         let Some(role) = self.component_for(window).map(|c| c.role) else {
             return;
         };
-        if !role.wants_keyboard() {
-            return;
+        if role.wants_activated() {
+            self.set_component_activated(role, true);
         }
-        self.set_component_activated(role, true);
-        if let Some(surface) = window.toplevel().map(|t| t.wl_surface().clone()) {
-            self.focus_layer_surface(surface);
+        if role.wants_keyboard() {
+            if let Some(surface) = window.toplevel().map(|t| t.wl_surface().clone()) {
+                self.focus_layer_surface(surface);
+            }
         }
     }
 

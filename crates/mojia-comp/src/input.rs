@@ -28,6 +28,8 @@ const BTN_RIGHT: u32 = 0x111;
 
 impl Mojia {
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
+        // 任何输入都重置空闲计时（包括锁定期间的输入：锁屏里动鼠标不该算"我走了"）
+        self.last_activity = std::time::Instant::now();
         match event {
             InputEvent::Keyboard { event, .. } => self.on_keyboard::<I>(&event),
             InputEvent::PointerMotionAbsolute { event, .. } => {
@@ -202,7 +204,7 @@ impl Mojia {
             .map(|keyboard| keyboard.modifier_state())
             .unwrap_or_default();
 
-        tracing::debug!(grabbed = pointer.is_grabbed(), ?button_state, "指针按键");
+        tracing::debug!(grabbed = pointer.is_grabbed(), ?button_state, button, "指针按键");
         // ---- Overview 里的缩略图拖拽 ----
         if self.overview_open && !pointer.is_grabbed() {
             let location: Point<f64, Logical> = pointer.current_location();
@@ -243,6 +245,16 @@ impl Mojia {
         if button_state == ButtonState::Pressed && !pointer.is_grabbed() {
             let location: Point<f64, Logical> = pointer.current_location();
             let mod_active = self.mod_key.is_active(&modifiers);
+            tracing::debug!(
+                ?location,
+                mod_active,
+                under = ?self.hit_test(location).map(|hit| match hit {
+                    crate::state::Hit::Window { .. } => "window",
+                    crate::state::Hit::Layer { .. } => "layer",
+                }),
+                pointer_focus = ?pointer.current_focus().map(|s| format!("{s:?}")),
+                "按下：命中测试"
+            );
 
             match self.window_under(location) {
                 Some((window, _render_location)) => {

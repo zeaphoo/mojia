@@ -126,6 +126,10 @@ pub struct Mojia {
     pub switcher: Option<SwitcherState>,
     /// Overview（应用网格/搜索）是否打开
     pub overview_open: bool,
+    /// 空闲超时自动锁定的时长（None = 不自动锁）
+    pub idle_timeout: Option<std::time::Duration>,
+    /// 最后一次收到输入的时间（空闲检测用）
+    pub last_activity: Instant,
     /// 是否锁定。**合成器是唯一权威**：锁屏窗口只是"画锁屏界面"的组件，
     /// 它不在（崩了/被杀了）也依然是锁定状态 —— 宁可变黑屏也不能露出窗口。
     pub locked: bool,
@@ -299,6 +303,8 @@ impl Mojia {
             active_popup: None,
             switcher: None,
             overview_open: false,
+            idle_timeout: None,
+            last_activity: Instant::now(),
             locked: false,
             shell_token: String::new(),
             components: Vec::new(),
@@ -484,6 +490,7 @@ impl Mojia {
     /// 其它工作区上的窗口已被移出 `space`，同样需要被置为非激活。
     pub fn focus_window(&mut self, window: Option<Window>) {
         let serial = SERIAL_COUNTER.next_serial();
+        let before = self.focused_id();
         let keyboard = self.seat.get_keyboard().unwrap();
 
         if let Some(window) = window.as_ref() {
@@ -513,7 +520,13 @@ impl Mojia {
         // 焦点变化要同步给 Shell（Dock 的"当前窗口"高亮、窗口列表都依赖它）。
         // 注意：Wayland 窗口恰好还能靠首次 commit 的标题变化触发一次 publish，
         // X11 窗口没有 commit，漏了这句就永远不出现在 Dock 里。
-        self.publish_state();
+        //
+        // 但**焦点没变就别发**：Shell 收到快照会重建 Dock/面板的控件，
+        // 正在按下的那个按钮会被销毁 —— 表现就是"右键菜单永远不弹"
+        // （点击组件时会 focus 它，于是每次点 Dock 都触发一次重建）。
+        if before != self.focused_id() {
+            self.publish_state();
+        }
     }
 
     pub fn focused_window(&self) -> Option<Window> {
