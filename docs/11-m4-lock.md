@@ -107,6 +107,39 @@ pam_end(handle, status)
 `GtkImage` 加 padding 后宽高不相等，`50%` 圆角就画成了椭圆。
 改成固定 `104x104` 的 `GtkBox` 当底、圆角写死 `52px`。
 
+### 坑：密码框打不进字（M4 组件化回归，影响所有 Shell 组件）
+
+现象：锁屏界面完整显示、密码框有光标，但**敲键盘毫无反应**；概览的搜索框同样打不进字。
+（用户实际就是撞到这个：无法输入密码，所以没法验证解锁。）
+
+排查过程（值得记，because 第一版判断全错）：
+
+| 步骤 | 结论 |
+|---|---|
+| 合成器日志 | 按键确实"转发给锁屏"了 —— 但这只说明合成器认为焦点在那个表面上 |
+| `WAYLAND_DEBUG=client` | 客户端**收到了** `wl_keyboard.enter` 和后续 `wl_keyboard.key` |
+| GTK 侧捕获阶段控制器 | 收到按键了（气泡阶段看不到，是被 GtkText 消费掉了，别被骗） |
+| 查 `is_active()` | **false** —— 根因在这 |
+
+根因：组件是普通 `xdg_toplevel`，我们只调了 `keyboard.set_focus` 而**从没发过
+`activated` 状态**。GTK/GDK 对"未激活的 toplevel"会丢弃按键（也画不出焦点环）。
+
+修法（三条，缺一不可）：
+
+```rust
+// 1) 焦点 + 激活一起发
+toplevel.with_pending_state(|s| s.states.set(xdg_toplevel::State::Activated));
+toplevel.send_pending_configure();
+keyboard.set_focus(self, Some(surface), serial);
+
+// 2) present() 之后再 grab_focus（在 map 信号里）
+window.connect_map(|_| prompt.grab_focus());
+
+// 3) 每次 commit 重新确认一次（GTK 内部会重排焦点控件）
+```
+
+改完之后概览搜索、锁屏密码框都正常了（`fire` 能过滤应用网格，`ab`+退格+`xyz` 能打进密码框）。
+
 ### 坑：显隐只信合成器
 
 认证通过后**不立刻隐藏界面**，而是等合成器的 `{"event":"lock","locked":false}`。

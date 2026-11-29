@@ -29,6 +29,7 @@ use mojia_core::Rect;
 use smithay::{
     desktop::Window,
     utils::{Logical, Size},
+    reexports::wayland_protocols::xdg::shell::server::xdg_toplevel,
 };
 use tracing::debug;
 
@@ -268,6 +269,7 @@ impl Mojia {
         }
         if let Some(role) = self.component_for(window).map(|c| c.role) {
             if role.wants_keyboard() {
+                self.set_component_activated(role, true);
                 if let Some(surface) = window.toplevel().map(|t| t.wl_surface().clone()) {
                     self.focus_layer_surface(surface);
                 }
@@ -282,6 +284,51 @@ impl Mojia {
                 state.size = Some(crate::convert::size_from_mj(rect.size()));
             });
             toplevel.send_pending_configure();
+        }
+    }
+
+    /// 给组件发 activated 状态。
+    ///
+    /// **这一步不能省**：光调 `keyboard.set_focus` 只让客户端收到 `wl_keyboard.enter`，
+    /// GTK 却会因为 `xdg_toplevel` 没有 `activated` 而把窗口当成"未激活"，
+    /// 于是既不给初始焦点、也**直接丢弃按键事件**（实测：能看到 focus 落在密码框上，
+    /// 但按什么都没反应）。概览的搜索框、锁屏的密码框都踩过这个坑。
+    pub fn set_component_activated(&mut self, role: ShellRole, activated: bool) {
+        let windows: Vec<Window> = self
+            .components
+            .iter()
+            .filter(|c| c.role == role)
+            .map(|c| c.window.clone())
+            .collect();
+        for window in windows {
+            if let Some(toplevel) = window.toplevel() {
+                toplevel.with_pending_state(|state| {
+                    if activated {
+                        state.states.set(xdg_toplevel::State::Activated);
+                    } else {
+                        state.states.unset(xdg_toplevel::State::Activated);
+                    }
+                });
+                toplevel.send_pending_configure();
+            }
+        }
+    }
+
+    /// 键盘型组件（概览/锁屏）每次提交都重新确认一遍焦点。
+    ///
+    /// 只在"提升"时设一次焦点不够：客户端内部重排（GTK 换焦点控件、重建表面）
+    /// 之后，`xdg_toplevel` 的 activated 状态或键盘 enter 可能已经不被 GTK 认账，
+    /// 表现就是"界面在、但敲键盘没反应"。这里多花一次 configure 换确定性。
+    pub fn refocus_component_keyboard(&mut self, window: &Window) {
+        let Some(role) = self.component_for(window).map(|c| c.role) else {
+            return;
+        };
+        if !role.wants_keyboard() {
+            return;
+        }
+        self.set_component_activated(role, true);
+        if let Some(surface) = window.toplevel().map(|t| t.wl_surface().clone()) {
+            self.focus_layer_surface(surface);
         }
     }
 

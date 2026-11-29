@@ -101,6 +101,15 @@ impl LockScreen {
             user,
         });
 
+        // 窗口真正映射出来之后再抓焦点：
+        // `present()` 是异步的，立刻 grab_focus 可能作用在还没映射的控件上而失效。
+        {
+            let prompt = screen.prompt.clone();
+            screen.window.connect_map(move |_| {
+                prompt.grab_focus();
+            });
+        }
+
         // 回车 = 解锁（PasswordEntry 的 activate 信号）
         let submit = Rc::clone(&screen);
         screen.prompt.connect_activate(move |_| submit.try_unlock());

@@ -735,6 +735,7 @@ impl Mojia {
             // 键盘焦点交给锁屏表面（它会自己 grab 焦点）；先清掉窗口焦点
             self.focus_window(None);
         } else {
+            self.set_component_activated(crate::components::ShellRole::Lock, false);
             // 解锁后按 MRU 把焦点还给窗口
             let next = self.mru_windows().first().copied();
             if let Some(window) = next.and_then(|id| self.window_of(id)) {
@@ -1135,6 +1136,7 @@ impl Mojia {
             self.apply_overview_visibility();
             self.animate_overview(true);
         } else {
+            self.set_component_activated(crate::components::ShellRole::Overview, false);
             self.overview_drag = None;
             self.animate_overview(false);
             // 非当前工作区的窗口立即收回

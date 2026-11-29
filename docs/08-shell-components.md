@@ -90,6 +90,26 @@ lunar = true               # 农历/节气
 | 窗口缩略图 | Dock 悬停预览、Alt-Tab | M3：`ext-image-copy-capture`（合成器渲染 → dmabuf → Shell 显示） |
 | `ext-data-control-v1` | 剪贴板历史 | M3，自研协议实现 |
 
+### 4.1 组件化之后的"键盘焦点"三条铁律（踩过坑）
+
+去掉 `gtk4-layer-shell` 之后，组件是普通 `xdg_toplevel`，**键盘焦点要自己管**。
+概览搜索框、锁屏密码框都在这上面栽过一次（界面画得好好的，但敲键盘毫无反应）：
+
+1. **只调 `keyboard.set_focus` 不够**：客户端只会收到 `wl_keyboard.enter`，
+   但 GTK 会因为 `xdg_toplevel` 没有 `activated` 状态而把窗口当"未激活"，
+   按键被静默丢弃（GDK 里能查到 `wl_keyboard.key` 已经送到，GTK 就是不处理）。
+   所以必须同时 `xdg_toplevel.with_pending_state(|s| s.states.set(Activated))` +
+   `send_pending_configure()`。
+2. **`present()` 是异步的**：紧接着 `grab_focus()` 可能落在还没映射的控件上而失效，
+   要在窗口的 `map` 信号里再抓一次。
+3. **焦点要在每次提交后重新确认**：GTK 内部会重排焦点控件（换表面、重建子控件），
+   只在"提升为组件"的那一刻设一次焦点，过一会儿可能就失效了。
+   `refocus_component_keyboard()` 在每个 commit 上重发一次 activated + enter。
+
+> 调试这类问题的正确姿势：`WAYLAND_DEBUG=client` 看客户端到底收到 `wl_keyboard.key`
+> 没有；收到了就是 GTK 侧问题（激活状态/焦点控件），没收到才是合成器的焦点问题。
+> 只在合成器里打日志会被"转发成功"骗过去。
+
 ## 5. 为什么不做扩展系统（DR-10 补充理由）
 
 GNOME 需要上面那 12 个扩展，是因为：
