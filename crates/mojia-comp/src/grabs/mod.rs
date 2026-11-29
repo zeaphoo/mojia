@@ -2,6 +2,8 @@
 
 mod move_grab;
 pub mod resize_grab;
+mod x11_resize_grab;
 
 pub use move_grab::MoveWindowGrab;
 pub use resize_grab::ResizeWindowGrab;
+pub use x11_resize_grab::X11ResizeGrab;

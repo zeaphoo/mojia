@@ -39,6 +39,12 @@ use smithay::{
 
 /// 标题栏高度（逻辑像素）
 pub const HEADER_HEIGHT: i32 = 26;
+/// 窗口边框宽度（视觉 + 缩放命中）
+pub const BORDER_WIDTH: i32 = 1;
+/// 缩放命中带（从边框往里算多少像素算"抓到边了"）
+pub const RESIZE_BAND: i32 = 6;
+/// 边框颜色（比标题栏亮一点，给出"有边"的视觉暗示）
+const BORDER_COLOR: [f32; 4] = [0.22, 0.24, 0.30, 1.0];
 /// 按钮宽度
 pub const BUTTON_WIDTH: i32 = 32;
 
@@ -117,8 +123,13 @@ fn title_fonts() -> Option<&'static TitleFonts> {
 /// 为什么预乘：smithay 的 memory render element 按预乘处理 alpha，
 /// 不预乘的话边缘会发灰。
 fn rasterize_title(text: &str, max_w: i32) -> Option<(Vec<u8>, i32, i32)> {
+    rasterize(text, max_w, TITLE_COLOR, TITLE_PX)
+}
+
+/// 光栅化一段文字（指定颜色与字号）成预乘 alpha 的 ARGB8888 位图
+fn rasterize(text: &str, max_w: i32, color: [u8; 3], px: f32) -> Option<(Vec<u8>, i32, i32)> {
     let fonts = title_fonts()?;
-    let scale = PxScale::from(TITLE_PX);
+    let scale = PxScale::from(px);
 
     // 逐字选字体：主字体有字形就用主字体，否则用 CJK 回退
     let pick = |ch: char| -> (&FontVec, u16) {
@@ -139,7 +150,7 @@ fn rasterize_title(text: &str, max_w: i32) -> Option<(Vec<u8>, i32, i32)> {
     }
 
     // 按可用宽度截断（粗略：按平均字宽估算，超出加省略号）
-    let max_chars = ((max_w - TITLE_PAD * 2) as f32 / (TITLE_PX * 0.55)).max(1.0) as usize;
+    let max_chars = ((max_w - TITLE_PAD * 2) as f32 / (px * 0.55)).max(1.0) as usize;
     let mut shown: String = text.chars().take(max_chars).collect();
     if shown.chars().count() < text.chars().count() {
         shown.pop();
@@ -158,7 +169,7 @@ fn rasterize_title(text: &str, max_w: i32) -> Option<(Vec<u8>, i32, i32)> {
         .sum::<f32>()
         .ceil() as i32)
         .max(1);
-    let height = TITLE_PX.ceil() as i32 + 4;
+    let height = px.ceil() as i32 + 4;
 
     let mut pixels = vec![0u8; (width * height * 4) as usize];
     let mut caret = 0.0f32;
@@ -179,10 +190,9 @@ fn rasterize_title(text: &str, max_w: i32) -> Option<(Vec<u8>, i32, i32)> {
                 let alpha = (coverage * 255.0) as u8;
                 let index = ((py * width + px) * 4) as usize;
                 // 预乘：rgb 都乘上 alpha
-                let value = (TITLE_COLOR[0] as u16 * alpha as u16 / 255) as u8;
-                pixels[index] = value;
-                pixels[index + 1] = (TITLE_COLOR[1] as u16 * alpha as u16 / 255) as u8;
-                pixels[index + 2] = (TITLE_COLOR[2] as u16 * alpha as u16 / 255) as u8;
+                pixels[index] = (color[0] as u16 * alpha as u16 / 255) as u8;
+                pixels[index + 1] = (color[1] as u16 * alpha as u16 / 255) as u8;
+                pixels[index + 2] = (color[2] as u16 * alpha as u16 / 255) as u8;
                 pixels[index + 3] = alpha;
             });
         }
@@ -202,6 +212,12 @@ pub struct X11Frame {
     title: String,
     title_buffer: Option<MemoryRenderBuffer>,
     title_size: Size<i32, Logical>,
+    /// 左/右/下三条边框
+    border_left: SolidColorBuffer,
+    border_right: SolidColorBuffer,
+    border_bottom: SolidColorBuffer,
+    /// 按钮图标（× / □ / ⧉），按"是否最大化"缓存
+    icons: Option<(bool, Vec<MemoryRenderBuffer>)>,
 }
 
 impl Default for X11Frame {
@@ -215,6 +231,10 @@ impl Default for X11Frame {
             title: String::new(),
             title_buffer: None,
             title_size: Size::from((0, 0)),
+            border_left: SolidColorBuffer::default(),
+            border_right: SolidColorBuffer::default(),
+            border_bottom: SolidColorBuffer::default(),
+            icons: None,
         }
     }
 }
@@ -235,6 +255,50 @@ impl X11Frame {
     /// 标题栏矩形：客户区左上角往上一条
     pub fn header_rect(client: mojia_core::Rect) -> mojia_core::Rect {
         mojia_core::Rect::new(client.x, client.y - HEADER_HEIGHT, client.w, HEADER_HEIGHT)
+    }
+
+    /// 整个外框（标题栏 + 客户区 + 边框）
+    pub fn frame_rect(client: mojia_core::Rect) -> mojia_core::Rect {
+        mojia_core::Rect::new(
+            client.x - BORDER_WIDTH,
+            client.y - HEADER_HEIGHT - BORDER_WIDTH,
+            client.w + BORDER_WIDTH * 2,
+            client.h + HEADER_HEIGHT + BORDER_WIDTH * 2,
+        )
+    }
+
+    /// 指针是不是抓在边框上（返回应该往哪个方向缩放）
+    ///
+    /// 注意：标题栏里的**按钮**优先于缩放（关闭按钮就贴着右上角，
+    /// 让 6px 的缩放带抢走它就没法点关闭了），所以调用方要先看按钮。
+    pub fn resize_hit(
+        client: mojia_core::Rect,
+        pos: mojia_core::Point,
+    ) -> Option<crate::grabs::resize_grab::ResizeEdge> {
+        use crate::grabs::resize_grab::ResizeEdge;
+
+        let frame = Self::frame_rect(client);
+        if !frame.contains(pos) {
+            return None;
+        }
+
+        let mut edge = ResizeEdge::empty();
+        if pos.x - frame.x < RESIZE_BAND {
+            edge |= ResizeEdge::LEFT;
+        } else if frame.x + frame.w - pos.x <= RESIZE_BAND {
+            edge |= ResizeEdge::RIGHT;
+        }
+        if pos.y - frame.y < RESIZE_BAND {
+            edge |= ResizeEdge::TOP;
+        } else if frame.y + frame.h - pos.y <= RESIZE_BAND {
+            edge |= ResizeEdge::BOTTOM;
+        }
+
+        if edge.is_empty() {
+            None
+        } else {
+            Some(edge)
+        }
     }
 
     /// 标题栏里命中哪个部位
@@ -265,19 +329,22 @@ impl X11Frame {
     }
 
     /// 重建 buffer 并返回渲染元素（位置是**物理**坐标）
+    /// 一帧要用的几何/状态（参数太多就打包一下）
     pub fn render(
         &mut self,
         renderer: &mut GlesRenderer,
-        width: i32,
+        client: (i32, i32),
         title: &str,
+        maximized: bool,
         location: Point<i32, smithay::utils::Physical>,
         scale: Scale<f64>,
     ) -> (
         Vec<SolidColorRenderElement>,
-        Option<MemoryRenderBufferRenderElement<GlesRenderer>>,
+        Vec<MemoryRenderBufferRenderElement<GlesRenderer>>,
     ) {
-        if width <= 0 {
-            return (Vec::new(), None);
+        let (width, height) = client;
+        if width <= 0 || height <= 0 {
+            return (Vec::new(), Vec::new());
         }
 
         if self.width != width {
@@ -295,6 +362,11 @@ impl X11Frame {
             };
             self.close.update((BUTTON_WIDTH, HEADER_HEIGHT), close_color);
             self.maximize.update((BUTTON_WIDTH, HEADER_HEIGHT), max_color);
+            self.border_left
+                .update((BORDER_WIDTH, height + HEADER_HEIGHT), BORDER_COLOR);
+            self.border_right
+                .update((BORDER_WIDTH, height + HEADER_HEIGHT), BORDER_COLOR);
+            self.border_bottom.update((width, BORDER_WIDTH), BORDER_COLOR);
         }
 
         // 标题文字：标题变了才重新光栅化
@@ -311,6 +383,61 @@ impl X11Frame {
                     None,
                 )
             });
+        }
+
+        // 按钮图标：× / □（最大化时是"还原"的 ⧉）
+        if self.icons.as_ref().map(|(max, _)| *max) != Some(maximized) {
+            let glyph_color = [0xf0, 0xf2, 0xf8];
+            let mut buffers = Vec::new();
+            if let Some((pixels, w, h)) = rasterize("×", BUTTON_WIDTH, glyph_color, 13.0) {
+                buffers.push(MemoryRenderBuffer::from_slice(
+                    &pixels,
+                    Fourcc::Argb8888,
+                    (w, h),
+                    scale.x.max(1.0) as i32,
+                    Transform::Normal,
+                    None,
+                ));
+            }
+            let glyph = if maximized { "⧉" } else { "□" };
+            if let Some((pixels, w, h)) = rasterize(glyph, BUTTON_WIDTH, glyph_color, 12.0) {
+                buffers.push(MemoryRenderBuffer::from_slice(
+                    &pixels,
+                    Fourcc::Argb8888,
+                    (w, h),
+                    scale.x.max(1.0) as i32,
+                    Transform::Normal,
+                    None,
+                ));
+            }
+            self.icons = Some((maximized, buffers));
+        }
+
+        let mut icons = Vec::new();
+        if let Some((_, buffers)) = self.icons.as_ref() {
+            // 顺序与 pushed 的 solids 对应：第一个是关闭（最右），第二个是最大化
+            let slots = [
+                Point::<i32, Logical>::from((width - BUTTON_WIDTH, (HEADER_HEIGHT - 16) / 2)),
+                Point::<i32, Logical>::from((
+                    width - BUTTON_WIDTH * 2 + (BUTTON_WIDTH - 16) / 2,
+                    (HEADER_HEIGHT - 16) / 2,
+                )),
+            ];
+            for (buffer, slot) in buffers.iter().zip(slots) {
+                let offset: Point<i32, smithay::utils::Physical> =
+                    slot.to_physical_precise_round(scale);
+                if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
+                    renderer,
+                    location.to_f64() + offset.to_f64(),
+                    buffer,
+                    None,
+                    None,
+                    None,
+                    Kind::Unspecified,
+                ) {
+                    icons.push(element);
+                }
+            }
         }
 
         let title_element = self.title_buffer.as_ref().and_then(|buffer| {
@@ -334,7 +461,35 @@ impl X11Frame {
         let close_offset = Point::<i32, Logical>::from((width - BUTTON_WIDTH, 0));
         let max_offset = Point::<i32, Logical>::from((width - BUTTON_WIDTH * 2, 0));
 
+        let side_offset = Point::<i32, Logical>::from((-BORDER_WIDTH, -HEADER_HEIGHT))
+            .to_physical_precise_round(scale);
+        let right_offset = Point::<i32, Logical>::from((width, -HEADER_HEIGHT))
+            .to_physical_precise_round(scale);
+        let bottom_offset = Point::<i32, Logical>::from((0, height))
+            .to_physical_precise_round(scale);
+
         let solids = vec![
+            SolidColorRenderElement::from_buffer(
+                &self.border_left,
+                location + side_offset,
+                scale,
+                1.0,
+                Kind::Unspecified,
+            ),
+            SolidColorRenderElement::from_buffer(
+                &self.border_right,
+                location + right_offset,
+                scale,
+                1.0,
+                Kind::Unspecified,
+            ),
+            SolidColorRenderElement::from_buffer(
+                &self.border_bottom,
+                location + bottom_offset,
+                scale,
+                1.0,
+                Kind::Unspecified,
+            ),
             SolidColorRenderElement::from_buffer(
                 &self.background,
                 location,
@@ -357,7 +512,10 @@ impl X11Frame {
                 Kind::Unspecified,
             ),
         ];
-        (solids, title_element)
+        if let Some(element) = title_element {
+            icons.push(element);
+        }
+        (solids, icons)
     }
 }
 

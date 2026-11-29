@@ -259,9 +259,26 @@ impl Mojia {
         if button_state == ButtonState::Pressed && !pointer.is_grabbed() && !self.locked {
             let location: Point<f64, Logical> = pointer.current_location();
             let pos = convert::point_to_mj(location.to_i32_round());
-            if let Some((window, hit)) = self.header_under(pos) {
-                self.handle_header_click(&window, hit, button, location, serial);
-                return;
+            match self.decoration_under(pos) {
+                Some(crate::wm::DecorationHit::Button(window, hit)) => {
+                    self.handle_header_click(&window, hit, button, location, serial);
+                    return;
+                }
+                Some(crate::wm::DecorationHit::Resize(window, edge)) => {
+                    self.start_x11_resize(&window, edge, button, location, serial);
+                    return;
+                }
+                Some(crate::wm::DecorationHit::Drag(window)) => {
+                    self.handle_header_click(
+                        &window,
+                        crate::decorations::HeaderHit::Titlebar,
+                        button,
+                        location,
+                        serial,
+                    );
+                    return;
+                }
+                None => {}
             }
         }
 

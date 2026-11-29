@@ -129,19 +129,26 @@ where
                 crate::decorations::X11Frame::header_rect(header_client).loc(),
             ) - origin;
             let header_loc = header_loc.to_physical_precise_round(scale);
-            let title = components
-                .id_of(window)
-                .and_then(|id| components.entry(id))
-                .map(|entry| entry.title.clone())
-                .unwrap_or_default();
+            let entry = components.id_of(window).and_then(|id| components.entry(id));
+            let title = entry.as_ref().map(|entry| entry.title.clone()).unwrap_or_default();
+            let maximized = entry
+                .as_ref()
+                .map(|entry| {
+                    entry.managed.kind
+                        == mojia_wm::WindowKind::Snapped(mojia_wm::SnapZone::Maximized)
+                })
+                .unwrap_or(false);
             let mut frame = crate::decorations::X11Frame::of(window);
-            let (solids, title_element) = frame.render(renderer, actual.w, &title, header_loc, scale);
+            let (solids, memory) =
+                frame.render(renderer, (actual.w, actual.h), &title, maximized, header_loc, scale);
 
-            // 文字先压进去、纯色块后压：这个列表的绘制顺序与压入顺序相反
+            // 文字/图标先压进去、纯色块后压：这个列表的绘制顺序与压入顺序相反
             // （实测背景压在按钮之上就会把按钮盖住，反着来才对）
-            if let Some(element) = title_element {
-                elements.push(SceneElement::Custom(CustomRenderElements::Memory(element)));
-            }
+            elements.extend(
+                memory
+                    .into_iter()
+                    .map(|element| SceneElement::Custom(CustomRenderElements::Memory(element))),
+            );
             elements.extend(
                 solids
                     .into_iter()

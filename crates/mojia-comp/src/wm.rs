@@ -218,13 +218,18 @@ impl Mojia {
 
     // ---------------------------------------------------------------- 几何
 
-    fn configure_size(&mut self, window: &Window, rect: MjRect) {
+    pub fn configure_size(&mut self, window: &Window, rect: MjRect) {
         if let Some(toplevel) = window.toplevel() {
             let size = convert::size_from_mj(rect.size());
             toplevel.with_pending_state(|state| {
                 state.size = Some(size);
             });
             toplevel.send_pending_configure();
+        } else if let Some(surface) = window.x11_surface() {
+            // X11 的尺寸/位置都得显式下发（rootless 模式下没有别的途径）
+            if let Err(err) = surface.configure(Some(convert::rect_from_mj(rect))) {
+                tracing::warn!(%err, "配置 X11 窗口失败");
+            }
         }
     }
 
@@ -237,7 +242,8 @@ impl Mojia {
             return;
         };
 
-        if kind != WindowKind::Floating {
+        // X11 窗口（浮动）也要下发 configure：位置是我们决定的
+        if kind != WindowKind::Floating || window.x11_surface().is_some() {
             self.configure_size(&window, rect);
         }
         self.space
@@ -785,6 +791,44 @@ impl Mojia {
         None
     }
 
+    /// 指针下的 X11 装饰：按钮 / 边框缩放 / 标题栏拖动。
+    ///
+    /// 优先级：**按钮 > 边框 > 拖动**。关闭按钮贴着右上角，如果让 6px 的缩放带
+    /// 先命中，那它就永远点不到。
+    pub fn decoration_under(&self, pos: MjPoint) -> Option<DecorationHit> {
+        use crate::decorations::{HeaderHit, X11Frame};
+
+        for window in self.space.elements().rev() {
+            if !crate::decorations::needs_decoration(self, window) {
+                continue;
+            }
+            let Some(location) = self.space.element_location(window) else {
+                continue;
+            };
+            let client = MjRect::new(
+                location.x,
+                location.y,
+                window.geometry().size.w.max(1),
+                window.geometry().size.h.max(1),
+            );
+            if !X11Frame::frame_rect(client).contains(pos) {
+                continue;
+            }
+            if let Some(hit) = X11Frame::hit(client, pos) {
+                if matches!(hit, HeaderHit::Close | HeaderHit::Maximize) {
+                    return Some(DecorationHit::Button(window.clone(), hit));
+                }
+            }
+            if let Some(edge) = X11Frame::resize_hit(client, pos) {
+                return Some(DecorationHit::Resize(window.clone(), edge));
+            }
+            if X11Frame::hit(client, pos).is_some() {
+                return Some(DecorationHit::Drag(window.clone()));
+            }
+        }
+        None
+    }
+
     /// 鼠标悬停到标题栏时更新高亮（返回是否需要重绘）
     pub fn update_header_hover(&mut self, pos: MjPoint) -> bool {
         let hovered = self.header_under(pos);
@@ -806,6 +850,45 @@ impl Mojia {
             changed |= crate::decorations::X11Frame::of(&window).set_hover(hit);
         }
         changed
+    }
+
+    /// 边框被拖动：开始缩放（X11 走自己的 grab，Wayland 的 resize grab 用不了）
+    pub fn start_x11_resize(
+        &mut self,
+        window: &Window,
+        edge: crate::grabs::resize_grab::ResizeEdge,
+        button: u32,
+        start_location: smithay::utils::Point<f64, smithay::utils::Logical>,
+        serial: smithay::utils::Serial,
+    ) {
+        let Some(rect) = self
+            .id_of(window)
+            .and_then(|id| self.entry(id))
+            .map(|entry| entry.managed.rect)
+        else {
+            return;
+        };
+        tracing::debug!(?edge, ?rect, "开始 X11 边框缩放");
+        self.focus_window(Some(window.clone()));
+        let start_data = smithay::input::pointer::GrabStartData {
+            focus: None,
+            button,
+            location: start_location,
+        };
+        if let Some(pointer) = self.seat.get_pointer() {
+            pointer.set_grab(
+                self,
+                crate::grabs::X11ResizeGrab::start(
+                    start_data,
+                    window.clone(),
+                    edge,
+                    convert::rect_from_mj(rect),
+                ),
+                serial,
+                smithay::input::pointer::Focus::Clear,
+            );
+        }
+        self.mark_dirty();
     }
 
     /// 标题栏被点击：关闭 / 最大化切换 / 开始拖动
@@ -1474,4 +1557,15 @@ fn output_w_or(state: &Mojia) -> i32 {
 /// 两个矩形是否相交（完全包含也算）
 fn intersects(a: MjRect, b: MjRect) -> bool {
     a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+/// 指针命中的 X11 装饰部位
+#[derive(Debug, Clone)]
+pub enum DecorationHit {
+    /// 关闭 / 最大化按钮
+    Button(Window, crate::decorations::HeaderHit),
+    /// 边框缩放
+    Resize(Window, crate::grabs::resize_grab::ResizeEdge),
+    /// 标题栏空白：拖动窗口
+    Drag(Window),
 }
