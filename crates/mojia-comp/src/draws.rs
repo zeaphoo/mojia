@@ -57,6 +57,8 @@ render_elements! {
     Surface=WaylandSurfaceRenderElement<R>,
     /// 吸附预览：纯色半透明矩形
     Solid=SolidColorRenderElement,
+    /// 内存位图（X11 标题栏文字）
+    Memory=MemoryRenderBufferRenderElement<R>,
 }
 
 render_elements! {

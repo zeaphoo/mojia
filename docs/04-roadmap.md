@@ -64,7 +64,8 @@ popup grab 让"外面点一下只关菜单、不穿透"，Esc 由合成器兜底
 - `mojia-settingsd`：主题/字体/缩放/夜间模式/快捷键注册。
 - `mojia-portal`：Appearance / Screenshot / ScreenCast / Lockdown。**没有它 Flatpak 应用基本不可用。**
 - ~~XWayland 按需启动~~（已完成：rootless + XWM；X11 窗口的键盘焦点/关闭已打通，
-  SSD 装饰仍未做）。
+  SSD 装饰已实现：自绘标题栏 + 标题文字 + 关闭/最大化 + 拖动，见
+  [14-m4-ssd.md](14-m4-ssd.md)）。
 - 通知（`org.freedesktop.Notifications` + 通知中心）、OSD（音量/亮度）。
 - 输入法：`text-input-v3` + `input-method-v2`，与 fcitx5 实测。
 

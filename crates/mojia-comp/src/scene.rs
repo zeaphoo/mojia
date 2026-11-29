@@ -122,6 +122,33 @@ where
             window.geometry().size.h.max(1),
         );
 
+        // X11 窗口的服务端装饰：先画标题栏，再画窗口本身
+        if crate::decorations::needs_decoration(components, window) {
+            let header_client = actual;
+            let header_loc = crate::convert::point_from_mj(
+                crate::decorations::X11Frame::header_rect(header_client).loc(),
+            ) - origin;
+            let header_loc = header_loc.to_physical_precise_round(scale);
+            let title = components
+                .id_of(window)
+                .and_then(|id| components.entry(id))
+                .map(|entry| entry.title.clone())
+                .unwrap_or_default();
+            let mut frame = crate::decorations::X11Frame::of(window);
+            let (solids, title_element) = frame.render(renderer, actual.w, &title, header_loc, scale);
+
+            // 文字先压进去、纯色块后压：这个列表的绘制顺序与压入顺序相反
+            // （实测背景压在按钮之上就会把按钮盖住，反着来才对）
+            if let Some(element) = title_element {
+                elements.push(SceneElement::Custom(CustomRenderElements::Memory(element)));
+            }
+            elements.extend(
+                solids
+                    .into_iter()
+                    .map(|element| SceneElement::Custom(CustomRenderElements::Solid(element))),
+            );
+        }
+
         let target = window_transform.target.filter(|target| *target != actual);
 
         match target {

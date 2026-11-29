@@ -79,6 +79,49 @@ impl XwmHandler for Mojia {
     }
 
     fn new_window(&mut self, _xwm: XwmId, _window: X11Surface) {}
+
+    /// X11 窗口的标题/类名等属性变化：标题栏要跟着更新（不然标题永远是映射那一刻的）
+    fn property_notify(
+        &mut self,
+        _xwm: XwmId,
+        window: X11Surface,
+        property: smithay::xwayland::xwm::WmWindowProperty,
+    ) {
+        use smithay::xwayland::xwm::WmWindowProperty;
+
+        if !matches!(property, WmWindowProperty::Title | WmWindowProperty::Class) {
+            return;
+        }
+        let title = window.title();
+        let class = window.class();
+        let Some(wrapped) = self
+            .space
+            .elements()
+            .find(|element| {
+                element
+                    .x11_surface()
+                    .map(|candidate| candidate == &window)
+                    .unwrap_or(false)
+            })
+            .cloned()
+        else {
+            return;
+        };
+        let Some(id) = self.id_of(&wrapped) else {
+            return;
+        };
+        let changed = self.entry_mut(id).map(|entry| {
+            let changed = entry.title != title || entry.app_id != class;
+            entry.title = title;
+            entry.app_id = class;
+            changed
+        });
+        if changed == Some(true) {
+            tracing::debug!(id, "X11 窗口标题/类名变化");
+            self.publish_state();
+            self.mark_dirty();
+        }
+    }
     fn new_override_redirect_window(&mut self, _xwm: XwmId, _window: X11Surface) {}
 
     fn map_window_request(&mut self, _xwm: XwmId, window: X11Surface) {

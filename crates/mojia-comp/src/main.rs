@@ -7,6 +7,7 @@
 mod backend;
 mod components;
 mod convert;
+mod decorations;
 mod cursor;
 mod draws;
 mod grabs;

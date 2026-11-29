@@ -249,7 +249,18 @@ impl Mojia {
 
     pub fn snap_window(&mut self, id: WindowId, zone: SnapZone) {
         // 用工作区（扣掉面板/Dock 的独占区）而不是整个输出
-        let output = self.work_area();
+        let mut output = self.work_area();
+
+        // X11 窗口的标题栏是我们画的（在客户区上方）：吸附时给它留出这一条，
+        // 否则最大化后标题栏会跑到工作区外面、看不见也点不到。
+        let is_x11 = self
+            .entry(id)
+            .map(|entry| entry.window.x11_surface().is_some())
+            .unwrap_or(false);
+        if is_x11 {
+            output.y += crate::decorations::HEADER_HEIGHT;
+            output.h = (output.h - crate::decorations::HEADER_HEIGHT).max(1);
+        }
 
         let from = {
             let Some(entry) = self.entry_mut(id) else {
@@ -729,6 +740,135 @@ impl Mojia {
             ipc::Request::Unlock => self.set_locked(false),
             ipc::Request::Ping => {}
         }
+    }
+
+    /// 指针下的 X11 标题栏（顶层的优先），以及命中的部位。
+    ///
+    /// 标题栏不是任何客户端表面，`space.element_under` 找不到它，
+    /// 所以命中测试要自己做：按叠放顺序从上往下，逐个窗口看它的标题栏矩形。
+    pub fn header_under(
+        &self,
+        pos: MjPoint,
+    ) -> Option<(Window, crate::decorations::HeaderHit)> {
+        let active = self.workspaces.active();
+        for window in self.space.elements().rev() {
+            let Some(id) = self.id_of(window) else {
+                continue;
+            };
+            let Some(entry) = self.entry(id) else {
+                continue;
+            };
+            if entry.managed.workspace != active
+                || !entry.managed.is_floating()
+                    && entry.managed.workspace != active
+            {
+                // 只为当前工作区服务（别的区本来就不显示）
+            }
+            if !crate::decorations::needs_decoration(self, window) {
+                continue;
+            }
+            let Some(location) = self.space.element_location(window) else {
+                continue;
+            };
+            let client = MjRect::new(
+                location.x,
+                location.y,
+                window.geometry().size.w.max(1),
+                window.geometry().size.h.max(1),
+            );
+            tracing::debug!(?pos, ?client, header = ?crate::decorations::X11Frame::header_rect(client), "标题栏命中测试");
+            if let Some(hit) = crate::decorations::X11Frame::hit(client, pos) {
+                tracing::debug!(?hit, "命中标题栏");
+                return Some((window.clone(), hit));
+            }
+        }
+        None
+    }
+
+    /// 鼠标悬停到标题栏时更新高亮（返回是否需要重绘）
+    pub fn update_header_hover(&mut self, pos: MjPoint) -> bool {
+        let hovered = self.header_under(pos);
+        let mut changed = false;
+        let windows: Vec<Window> = self.space.elements().cloned().collect();
+        for window in windows {
+            let hit = hovered
+                .as_ref()
+                .filter(|(target, _)| target == &window)
+                .map(|(_, hit)| *hit);
+            // 没有标题栏的窗口不会有这个 user_data，直接跳过
+            if window
+                .user_data()
+                .get::<std::cell::RefCell<crate::decorations::X11Frame>>()
+                .is_none()
+            {
+                continue;
+            }
+            changed |= crate::decorations::X11Frame::of(&window).set_hover(hit);
+        }
+        changed
+    }
+
+    /// 标题栏被点击：关闭 / 最大化切换 / 开始拖动
+    pub fn handle_header_click(
+        &mut self,
+        window: &Window,
+        hit: crate::decorations::HeaderHit,
+        button: u32,
+        start_location: smithay::utils::Point<f64, smithay::utils::Logical>,
+        serial: smithay::utils::Serial,
+    ) {
+        use crate::decorations::HeaderHit;
+
+        tracing::debug!(?hit, "标题栏被点击");
+        self.focus_window(Some(window.clone()));
+        match hit {
+            HeaderHit::Close => crate::state::close_window(window),
+            HeaderHit::Maximize => {
+                let Some(id) = self.id_of(window) else {
+                    return;
+                };
+                let maximized = self
+                    .entry(id)
+                    .map(|entry| entry.managed.kind == mojia_wm::WindowKind::Snapped(mojia_wm::SnapZone::Maximized))
+                    .unwrap_or(false);
+                if maximized {
+                    self.unsnap_window(id);
+                } else {
+                    self.snap_window(id, mojia_wm::SnapZone::Maximized);
+                }
+            }
+            HeaderHit::Titlebar => {
+                let Some(id) = self.id_of(window) else {
+                    return;
+                };
+                let Some(location) = self.space.element_location(window) else {
+                    return;
+                };
+                let cursor = convert::point_to_mj(start_location.to_i32_round());
+                let initial = self
+                    .begin_window_move(window, cursor)
+                    .unwrap_or(convert::point_to_mj(location));
+                let start_data = smithay::input::pointer::GrabStartData {
+                    focus: None,
+                    button,
+                    location: start_location,
+                };
+                if let Some(pointer) = self.seat.get_pointer() {
+                    pointer.set_grab(
+                        self,
+                        crate::grabs::MoveWindowGrab {
+                            start_data,
+                            window: window.clone(),
+                            initial_window_location: convert::point_from_mj(initial),
+                        },
+                        serial,
+                        smithay::input::pointer::Focus::Clear,
+                    );
+                }
+                let _ = id;
+            }
+        }
+        self.mark_dirty();
     }
 
     /// 按策略决定 Dock 该不该隐藏。

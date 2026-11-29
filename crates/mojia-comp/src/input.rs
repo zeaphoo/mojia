@@ -171,6 +171,13 @@ impl Mojia {
 
         let location = event.position_transformed(output_geo.size) + output_geo.loc.to_f64();
 
+        // X11 标题栏悬停高亮（关闭/最大化按钮变色）
+        if !self.locked
+            && self.update_header_hover(convert::point_to_mj(location.to_i32_round()))
+        {
+            self.mark_dirty();
+        }
+
         // Dock 自动隐藏：贴到下边缘就唤出，离开就按策略收起
         if self.reveal_dock_if_needed(convert::point_to_mj(location.to_i32_round())) {
             // 唤出这一次移动不再往下传（否则会把焦点从 Dock 上抢走）
@@ -246,6 +253,16 @@ impl Mojia {
             pointer.frame(self);
             self.mark_dirty();
             return;
+        }
+
+        // ---- X11 标题栏：关闭 / 最大化 / 拖动（不是客户端表面，要自己命中测试）----
+        if button_state == ButtonState::Pressed && !pointer.is_grabbed() && !self.locked {
+            let location: Point<f64, Logical> = pointer.current_location();
+            let pos = convert::point_to_mj(location.to_i32_round());
+            if let Some((window, hit)) = self.header_under(pos) {
+                self.handle_header_click(&window, hit, button, location, serial);
+                return;
+            }
         }
 
         if button_state == ButtonState::Pressed && !pointer.is_grabbed() {
