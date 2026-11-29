@@ -6,9 +6,11 @@
 mod client;
 mod desktop_entry;
 mod dock;
+mod lock;
 mod drives;
 mod notifications;
 mod overview;
+mod pam;
 mod panel;
 mod portal;
 mod surface;
@@ -64,6 +66,7 @@ fn main() {
         let switcher = switcher::Switcher::new(app);
         let overview = overview::Overview::new(app, shell_client.clone());
         let notifications = notifications::NotificationCenter::new(app);
+        let lock_screen = lock::LockScreen::new(app, shell_client.clone());
         portal::spawn_service();
         let notification_rx = notifications::spawn_service();
         panel.present();
@@ -81,6 +84,7 @@ fn main() {
         let dock_update = Rc::clone(&dock);
         let switcher_update = Rc::clone(&switcher);
         let overview_update = Rc::clone(&overview);
+        let lock_update = Rc::clone(&lock_screen);
         glib::spawn_future_local(async move {
             while let Ok(message) = snapshots.recv().await {
                 match message {
@@ -96,6 +100,9 @@ fn main() {
                     ShellMessage::Overview { open } => {
                         tracing::debug!(open, "收到 Overview 状态");
                         overview_update.set_open(open);
+                    }
+                    ShellMessage::Lock { locked } => {
+                        lock_update.set_locked(locked);
                     }
                 }
             }

@@ -51,6 +51,11 @@ pub enum Request {
     CycleWindow { forward: bool },
     /// Shell 关闭 Overview（Esc / 点击空白处）
     CloseOverview,
+    /// Shell 请求锁定（面板菜单里的"锁定"项）
+    Lock,
+    /// Shell 认证通过后请求解锁。安全边界在合成器：只有控制面能发这个请求，
+    /// 而控制面是 `$XDG_RUNTIME_DIR` 下 0700 目录里的 socket，别的用户进不来。
+    Unlock,
     /// 调试/自检
     Ping,
 }
@@ -69,6 +74,8 @@ pub enum ServerMessage {
     },
     /// Overview（应用网格/搜索）开关
     Overview { open: bool },
+    /// 锁定状态变化
+    Lock { locked: bool },
 }
 
 /// 每个连接的写端
@@ -166,6 +173,14 @@ impl ControlServer {
         match serde_json::to_string(&ServerMessage::Overview { open }) {
             Ok(message) => self.broadcast(message),
             Err(err) => warn!(%err, "序列化 overview 状态失败"),
+        }
+    }
+
+    /// 推送锁定状态
+    pub fn publish_lock(&self, locked: bool) {
+        match serde_json::to_string(&ServerMessage::Lock { locked }) {
+            Ok(message) => self.broadcast(message),
+            Err(err) => warn!(%err, "序列化锁定状态失败"),
         }
     }
 

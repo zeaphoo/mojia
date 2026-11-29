@@ -26,6 +26,7 @@
 | [docs/08-shell-components.md](docs/08-shell-components.md) | **Shell 组件全景**：顶栏/Dock/桌面图标/托盘/剪贴板…以及"为什么不做扩展系统" |
 | [docs/09-m2-notes.md](docs/09-m2-notes.md) | **M2 实现记录**：layer-shell、工作区、Shell 控制面、顶栏与 Dock |
 | [docs/10-m3-popup.md](docs/10-m3-popup.md) | **M3（一）**：打通 `xdg_popup`（面板菜单、grab、Esc） |
+| [docs/11-m4-lock.md](docs/11-m4-lock.md) | **M4（三）锁屏**：合成器权威的锁定状态、自研协议、PAM 认证与踩坑 |
 
 ## 当前状态
 
@@ -37,6 +38,7 @@
   底部 Dock（pinned + 运行中的应用）、**Alt-Tab 切换器**、
   **Overview（应用网格 + 搜索 + 窗口缩略图 + 跨工作区拖拽）**、**窗口尺寸/打开动画**
 - **XWayland**（X11 应用）+ **通知守护**（`org.freedesktop.Notifications`）
+- **锁屏**（`Mod+L`，PAM `login` 服务认证，锁定后快捷键与点击全部屏蔽）
 - 两者通过 unix socket 控制面交换窗口列表与工作区状态
 - 空闲 CPU = 0，30 个单元测试，clippy 干净
 

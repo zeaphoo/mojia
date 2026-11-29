@@ -47,6 +47,10 @@ pub enum Request {
     SwitchWorkspace { index: usize },
     CycleWindow { forward: bool },
     CloseOverview,
+    /// 请求锁定
+    Lock,
+    /// PAM 认证通过后请求解锁（锁定状态的权威在合成器）
+    Unlock,
     Ping,
 }
 
@@ -64,6 +68,9 @@ enum ServerMessage {
         #[serde(default)]
         open: bool,
     },
+    Lock {
+        locked: bool,
+    },
 }
 
 /// 从合成器收到的消息
@@ -76,6 +83,9 @@ pub enum ShellMessage {
     },
     Overview {
         open: bool,
+    },
+    Lock {
+        locked: bool,
     },
 }
 
@@ -118,6 +128,11 @@ impl Client {
                                 }
                                 Ok(ServerMessage::Overview { open }) => {
                                     if sender.send_blocking(ShellMessage::Overview { open }).is_err() {
+                                        break;
+                                    }
+                                }
+                                Ok(ServerMessage::Lock { locked }) => {
+                                    if sender.send_blocking(ShellMessage::Lock { locked }).is_err() {
                                         break;
                                     }
                                 }

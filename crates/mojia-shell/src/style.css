@@ -301,3 +301,73 @@ popover > arrow {
   font-size: 12px;
   color: rgba(230, 232, 239, 0.8);
 }
+
+/* ---------------- 锁屏 ----------------
+   GNOME 的锁屏是"壁纸 + 暗色遮罩 + 居中头像/时钟/密码框"。
+   这里不画壁纸（合成器锁定时只渲染锁屏组件，壁纸层被跳过），
+   用一层深色渐变代替，视觉上等价且不依赖任何图片资源。 */
+
+.mojia-lock {
+  background-image: linear-gradient(160deg, #1a1c22 0%, #101218 60%, #0b0d12 100%);
+}
+
+.lock-panel {
+  padding: 36px 48px;
+}
+
+.lock-avatar {
+  border-radius: 52px;
+  background-color: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.lock-clock {
+  font-size: 56px;
+  font-weight: 300;
+  color: #f2f4f8;
+  margin-top: 4px;
+}
+
+.lock-user {
+  font-size: 15px;
+  color: rgba(240, 242, 248, 0.75);
+  margin-bottom: 6px;
+}
+
+.lock-prompt {
+  min-height: 38px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background-color: rgba(255, 255, 255, 0.08);
+  color: #f2f4f8;
+  padding: 2px 12px;
+}
+
+.lock-prompt:focus-within {
+  border-color: rgba(120, 170, 255, 0.85);
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
+.lock-status {
+  font-size: 12px;
+  color: rgba(240, 242, 248, 0.7);
+  min-height: 16px;
+}
+
+.lock-status.error {
+  color: #ff9898;
+}
+
+.lock-unlock {
+  min-height: 34px;
+  border-radius: 9px;
+  padding: 2px 22px;
+  background-color: rgba(90, 140, 240, 0.9);
+  color: #ffffff;
+  border: none;
+  font-weight: 600;
+}
+
+.lock-unlock:hover {
+  background-color: rgba(110, 158, 250, 1.0);
+}

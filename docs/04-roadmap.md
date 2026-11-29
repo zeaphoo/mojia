@@ -59,7 +59,8 @@ popup grab 让"外面点一下只关菜单、不穿透"，Esc 由合成器兜底
 
 ### M4 · 真实会话 🔶 进行中（XWayland 已起步）
 - DRM/KMS + libinput + libseat 后端，logind 集成，多 GPU。
-- `mojia-session`（systemd user target）、`mojia-greeter`（greetd + gtk4-layer-shell）、锁屏（`ext-session-lock-v1` + `gtk4-session-lock`）。
+- `mojia-session`（systemd user target）、`mojia-greeter`（greetd + gtk4-layer-shell）。
+  ~~锁屏（`ext-session-lock-v1` + `gtk4-session-lock`）~~ → **改成自研**（见下）。
 - `mojia-settingsd`：主题/字体/缩放/夜间模式/快捷键注册。
 - `mojia-portal`：Appearance / Screenshot / ScreenCast / Lockdown。**没有它 Flatpak 应用基本不可用。**
 - XWayland 按需启动 + XWM SSD 装饰。
@@ -88,6 +89,16 @@ UI 是 overlay 层右上角的卡片，5 秒自动消失、点一下立即关。
 >
 > 实测：面板贴顶独占 34px、Dock 底部居中、Overview 全屏覆盖层、应用网格全部正常；
 > `ldd mojia-shell` 里已经没有 `libgtk4-layer-shell`。
+
+**进展（第二项）锁屏**：`Mod+L` 锁定 —— 合成器 `Mojia.locked` 是唯一权威（Shell 挂了也
+保持锁定、黑屏），锁屏界面是普通的 `lock` 角色组件，密码走 PAM `login` 服务
+（手写 FFI，无第三方 crate），认证通过才由控制面回 `unlock`。锁定期间合成器快捷键
+与"点哪聚焦哪"全部屏蔽。详见 [11-m4-lock.md](11-m4-lock.md)。
+
+> 为什么不用 `ext-session-lock-v1`：它的客户端实现同样要靠 `gtk4-layer-shell` 那套
+> libwayland 劫持（DR-11），所以按等价语义自己实现：**锁定状态归合成器，Shell 只画像素**。
+>
+> 待补：多显示器（每个输出一个锁屏表面）、idle 自动锁、崩溃后回到锁屏。
 
 **进展（第四项）会话入口 `mojia-session`**：决定 socket 名、设置会话环境
 （`XDG_CURRENT_DESKTOP=mojia:GNOME` 的 `:GNOME` 后缀很关键，很多应用靠它选 adwaita 行为）、

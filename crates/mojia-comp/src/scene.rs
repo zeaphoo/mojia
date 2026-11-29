@@ -79,14 +79,17 @@ where
     let space = &state.space;
     let components = state;
 
-    // ---- 0) 锁屏：只画锁屏组件，其它（窗口/面板/Dock/光标以外）一概不画 ----
-    if let Some(lock) = components.lock_component() {
-        let location = crate::convert::point_from_mj(lock.rect.loc())
-            - origin
-            ;
-        let location = location.to_physical_precise_round(scale);
-        let rendered: Vec<_> = lock.window.render_elements(renderer, location, scale, 1.0);
-        elements.extend(rendered.into_iter().map(SceneElement::Surface));
+    // ---- 0) 锁屏：只画锁屏界面，别的一概不画 ----
+    //
+    // 判据是 `state.locked`（合成器权威）而不是"有没有锁屏窗口"：锁屏进程崩了
+    // 也必须保持锁定，此时什么都不画 = 黑屏，绝不能让下面的窗口露出来。
+    if components.locked {
+        if let Some(lock) = components.lock_component() {
+            let location = crate::convert::point_from_mj(lock.rect.loc()) - origin;
+            let location = location.to_physical_precise_round(scale);
+            let rendered: Vec<_> = lock.window.render_elements(renderer, location, scale, 1.0);
+            elements.extend(rendered.into_iter().map(SceneElement::Surface));
+        }
         elements.extend(custom.into_iter().map(SceneElement::Custom));
         return elements;
     }

@@ -128,13 +128,6 @@ impl Mojia {
         self.component_for(window).is_some()
     }
 
-    /// 锁屏中（存在 lock 组件且已映射）
-    pub fn locked(&self) -> bool {
-        self.components
-            .iter()
-            .any(|c| c.role == ShellRole::Lock && c.mapped)
-    }
-
     /// 组件应该占的矩形（`None` = 等客户端先提交尺寸）
     pub fn component_rect(&self, role: ShellRole, client: Size<i32, Logical>) -> Option<Rect> {
         let output = self.output_rect();

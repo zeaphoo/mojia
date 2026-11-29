@@ -706,8 +706,46 @@ impl Mojia {
                     self.toggle_overview();
                 }
             }
+            ipc::Request::Lock => self.set_locked(true),
+            ipc::Request::Unlock => self.set_locked(false),
             ipc::Request::Ping => {}
         }
+    }
+
+    /// 锁定 / 解锁。
+    ///
+    /// 锁定时只做三件事：收掉瞬态的 UI（Overview / 切换器 / 菜单 / 拖拽）、
+    /// 不让键盘焦点留在普通窗口上、通知 Shell 显示锁屏界面。
+    /// **窗口不 unmapped** —— 它们继续在下面渲染不到的位置待着（scene 会跳过），
+    /// 解锁后原样回来，应用也不会因为失焦/重排而重新布局。
+    pub fn set_locked(&mut self, locked: bool) {
+        if self.locked == locked {
+            return;
+        }
+        self.locked = locked;
+        tracing::info!(locked, "锁定状态变化");
+
+        if locked {
+            self.dismiss_active_popup();
+            if self.overview_open {
+                self.toggle_overview();
+            }
+            self.cancel_switcher();
+            self.overview_drag = None;
+            // 键盘焦点交给锁屏表面（它会自己 grab 焦点）；先清掉窗口焦点
+            self.focus_window(None);
+        } else {
+            // 解锁后按 MRU 把焦点还给窗口
+            let next = self.mru_windows().first().copied();
+            if let Some(window) = next.and_then(|id| self.window_of(id)) {
+                self.focus_window(Some(window));
+            }
+        }
+
+        if let Some(control) = &self.control {
+            control.publish_lock(locked);
+        }
+        self.mark_dirty();
     }
 }
 
@@ -964,6 +1002,7 @@ impl Mojia {
             id,
             grab_offset: convert::point_from_mj(offset),
             current: smithay::utils::Point::<f64, smithay::utils::Logical>::from((pos.x as f64, pos.y as f64)),
+            start: smithay::utils::Point::<f64, smithay::utils::Logical>::from((pos.x as f64, pos.y as f64)),
             from_workspace,
         });
         // 拖拽期间不要有其它动画抢这个窗口
@@ -987,6 +1026,20 @@ impl Mojia {
             return;
         };
         let target = self.overview_workspace_at(pos);
+
+        // 没怎么动 = 这是"点一下缩略图"，不是拖拽：切到那个窗口并收起 Overview
+        let moved = (pos.x as f64 - drag.start.x).abs() > 4.0
+            || (pos.y as f64 - drag.start.y).abs() > 4.0;
+        if !moved {
+            tracing::debug!(id = drag.id, "点选缩略图：激活窗口");
+            if let Some(window) = self.window_of(drag.id) {
+                if self.overview_open {
+                    self.toggle_overview();
+                }
+                self.focus_window(Some(window));
+            }
+            return;
+        }
 
         match target {
             Some(workspace) if workspace != drag.from_workspace => {

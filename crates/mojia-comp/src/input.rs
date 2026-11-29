@@ -56,6 +56,14 @@ impl Mojia {
         keyboard.input::<(), _>(self, keycode, key_state, serial, time, |state, modifiers, key| {
             let sym = key.raw_latin_sym_or_raw_current_sym();
 
+            // ---- 锁定期间：合成器快捷键全部失效，按键只喂给锁屏界面 ----
+            // 注意这里是**空过滤**而不是拦截：密码要能打进密码框。
+            // 也不特批"退出"快捷键 —— 锁屏能被键盘绕过的锁屏没有意义。
+            if state.locked {
+                tracing::debug!(?sym, ?key_state, "锁定中：按键转发给锁屏");
+                return FilterResult::Forward;
+            }
+
             // ---- 窗口切换器打开期间：键盘由合成器独占 ----
             if state.switcher.is_some() {
                 if let Some(sym) = sym {
@@ -124,6 +132,7 @@ impl Mojia {
             keysyms::KEY_q => self.close_focused(),
             keysyms::KEY_Tab => self.open_or_advance_switcher(!shift),
             keysyms::KEY_a => self.toggle_overview(),
+            keysyms::KEY_l => self.set_locked(true),
             keysyms::KEY_Escape => {
                 tracing::info!("收到退出快捷键，合成器退出");
                 self.loop_signal.stop();
@@ -211,6 +220,24 @@ impl Mojia {
                     }
                 }
             }
+        }
+
+        // ---- 锁定期间：指针只转给锁屏表面 ----
+        // 不做"点哪聚焦哪"——锁屏下面的窗口还在 Space 里（只是不渲染），
+        // 让它抢到焦点就等于绕过了锁屏。
+        if self.locked {
+            pointer.button(
+                self,
+                &ButtonEvent {
+                    button,
+                    state: button_state,
+                    serial,
+                    time,
+                },
+            );
+            pointer.frame(self);
+            self.mark_dirty();
+            return;
         }
 
         if button_state == ButtonState::Pressed && !pointer.is_grabbed() {

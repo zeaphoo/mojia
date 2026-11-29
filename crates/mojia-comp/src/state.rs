@@ -126,6 +126,9 @@ pub struct Mojia {
     pub switcher: Option<SwitcherState>,
     /// Overview（应用网格/搜索）是否打开
     pub overview_open: bool,
+    /// 是否锁定。**合成器是唯一权威**：锁屏窗口只是"画锁屏界面"的组件，
+    /// 它不在（崩了/被杀了）也依然是锁定状态 —— 宁可变黑屏也不能露出窗口。
+    pub locked: bool,
     /// 交给 Shell 的 token（标题里用来声明组件角色）
     pub shell_token: String,
     /// 已提升为 Shell 组件的窗口（面板/Dock/覆盖层/锁屏）
@@ -230,6 +233,8 @@ pub struct OverviewDrag {
     pub grab_offset: Point<i32, Logical>,
     /// 指针当前位置（逻辑坐标）
     pub current: Point<f64, Logical>,
+    /// 按下时的位置（用来区分"点一下"和"拖走"）
+    pub start: Point<f64, Logical>,
     /// 拖动开始前所在的工作区
     pub from_workspace: usize,
 }
@@ -294,6 +299,7 @@ impl Mojia {
             active_popup: None,
             switcher: None,
             overview_open: false,
+            locked: false,
             shell_token: String::new(),
             components: Vec::new(),
             window_anims: HashMap::new(),
@@ -449,6 +455,7 @@ impl Mojia {
 
     /// 把键盘焦点交给一个 layer surface（点面板/菜单时用）
     pub fn focus_layer_surface(&mut self, surface: WlSurface) {
+        tracing::debug!(?surface, "键盘焦点交给表面");
         let serial = SERIAL_COUNTER.next_serial();
         if let Some(keyboard) = self.seat.get_keyboard() {
             keyboard.set_focus(self, Some(surface), serial);
