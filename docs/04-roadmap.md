@@ -72,7 +72,10 @@ popup grab 让"外面点一下只关菜单、不穿透"，Esc 由合成器兜底
 `XWaylandEvent::Ready` 后创建内置 `X11Wm`，X11 窗口走 `XwmHandler`
 （map/configure/unmap/destroy）并复用同一套 `register_window`。
 实测：XWayland 就绪（display :0）、`xclock`/`xeyes` 的窗口能被 XWM 接管并"已映射"。
-**遗留**：X11 窗口没能出现在控制面快照里（Dock/窗口列表看不到它），待查。
+**已修**：X11 窗口现在能出现在控制面快照里（`focus_window()` 末尾漏了 `publish_state()`——
+Wayland 窗口侥幸靠"首次 commit 标题变化"补了一次 publish，X11 窗口没有 commit，所以永远不出现）。
+另外 `window_title_and_app_id()` 补上 X11 分支（`WM_CLASS` → app_id，`title()` → 标题）。
+实测：`xclock` 渲染在合成器里，窗口列表显示 `XClock / xclock`。
 
 ### M5 · 第二布局引擎（Tiling 可选）
 - `Scroller` 与 `Master` 两个 tiling 引擎，per-output 切换，配置持久化。

@@ -495,6 +495,10 @@ impl Mojia {
         }
 
         self.mark_dirty();
+        // 焦点变化要同步给 Shell（Dock 的"当前窗口"高亮、窗口列表都依赖它）。
+        // 注意：Wayland 窗口恰好还能靠首次 commit 的标题变化触发一次 publish，
+        // X11 窗口没有 commit，漏了这句就永远不出现在 Dock 里。
+        self.publish_state();
     }
 
     pub fn focused_window(&self) -> Option<Window> {

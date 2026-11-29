@@ -11,9 +11,15 @@ use tracing::debug;
 
 use crate::{convert, ipc, state::Mojia};
 
-/// 从 xdg_toplevel 读标题与 app_id（客户端在 commit 时设置）
+/// 读窗口标题与 app_id：Wayland 走 xdg_toplevel 的 user data，X11 走 XWM 的 class/title
 pub fn window_title_and_app_id(window: &Window) -> (String, String) {
     use smithay::wayland::{compositor, shell::xdg::XdgToplevelSurfaceData};
+
+    if let Some(surface) = window.x11_surface() {
+        // X11 的 WM_CLASS 就相当于 Wayland 的 app_id
+        return (surface.title(), surface.class());
+    }
+
     let Some(toplevel) = window.toplevel() else {
         return (String::new(), String::new());
     };
@@ -620,6 +626,7 @@ impl Mojia {
 
     pub fn publish_state(&mut self) {
         let snapshot = self.snapshot();
+        tracing::debug!(windows = snapshot.windows.len(), "publish_state");
         if let Some(control) = &self.control {
             control.publish(&snapshot);
         }
