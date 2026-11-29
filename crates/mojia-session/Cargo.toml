@@ -1,0 +1,14 @@
+[package]
+name = "mojia-session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Mojia 的会话管理：环境变量、组件启动顺序、退出清理"
+
+[[bin]]
+name = "mojia-session"
+path = "src/main.rs"
+
+[dependencies]
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

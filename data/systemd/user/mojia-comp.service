@@ -1,0 +1,13 @@
+[Unit]
+Description=Mojia Wayland compositor (DRM backend, M4.x)
+# 只有 DRM 后端可用后才启用；nested 模式请直接用 mojia-session
+ConditionPathExists=/dev/dri
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/mojia-comp --drm
+Restart=on-failure
+RestartSec=1
+
+[Install]
+WantedBy=mojia-session.target

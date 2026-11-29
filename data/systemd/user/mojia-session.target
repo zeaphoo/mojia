@@ -1,0 +1,5 @@
+[Unit]
+Description=Mojia desktop session
+Documentation=https://github.com/zeaphoo/mojia
+# 会话目标：登录后由 mojia-session 启动，compositor / shell 等作为它的 Wants
+# 注意：DRM 后端落地后，mojia-comp.service 才应该挂在下面（当前只支持 nested）

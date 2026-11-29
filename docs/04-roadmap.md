@@ -78,6 +78,15 @@ UI 是 overlay 层右上角的卡片，5 秒自动消失、点一下立即关。
 > **私有 D-Bus 会话**，`scripts/private-bus.sh` 封装了这件事（**故意不配 servicedir**：
 > 否则 D-Bus 激活会把宿主真实的 `xdg-desktop-portal` 拉起来抢总线名，我第一次就是这么被坑的）。
 
+**进展（第四项）会话入口 `mojia-session`**：决定 socket 名、设置会话环境
+（`XDG_CURRENT_DESKTOP=mojia:GNOME` 的 `:GNOME` 后缀很关键，很多应用靠它选 adwaita 行为）、
+把变量导入 **D-Bus 激活环境**与 **systemd user manager**（否则 GApplication/portal 起来的
+进程看不到 `WAYLAND_DISPLAY`），然后拉起 compositor + Shell 并等它退出。
+
+坑：会话里一旦设了 `WAYLAND_DISPLAY=mojia-0`，nested 模式的合成器（本身是 Wayland 客户端）
+会去连这个还没建好的 socket → 起不来。所以 spawn 合成器时要把它**换回宿主的**
+`WAYLAND_DISPLAY`（宿主是 X11 就直接删掉这个变量）。
+
 **进展（第三项）portal Settings**：`org.freedesktop.portal.Settings` 也由 `mojia-shell` 提供，
 后端读 gsettings（`org.gnome.desktop.interface`），这样 GNOME 生态的键值就是唯一真相：
 

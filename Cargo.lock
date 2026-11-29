@@ -1202,6 +1202,14 @@ name = "mojia-core"
 version = "0.1.0"
 
 [[package]]
+name = "mojia-session"
+version = "0.1.0"
+dependencies = [
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "mojia-shell"
 version = "0.1.0"
 dependencies = [

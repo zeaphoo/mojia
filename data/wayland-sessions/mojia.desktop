@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Mojia
+Comment=Mojia desktop (Rust + GTK4)
+Exec=mojia-session
+TryExec=mojia-session
+Type=Application
+DesktopNames=mojia
