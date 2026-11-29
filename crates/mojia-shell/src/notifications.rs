@@ -31,13 +31,16 @@ pub struct StoredNotification {
     pub received: i64,
 }
 
+/// 历史变化时的回调（面板更新角标/列表）
+type ChangeListener = Rc<dyn Fn()>;
+
 /// 通知的历史 + 勿扰状态。
 ///
 /// 全部在 GTK 主线程上使用（`Rc<RefCell<_>>`），D-Bus 线程只碰 `dnd: AtomicBool`。
 #[derive(Clone)]
 pub struct NotificationStore {
     history: Rc<RefCell<Vec<StoredNotification>>>,
-    listeners: Rc<RefCell<Vec<Rc<dyn Fn()>>>>,
+    listeners: Rc<RefCell<Vec<ChangeListener>>>,
     dnd: Arc<AtomicBool>,
     /// 历史上限：超过就丢最旧的（防止挂着几天把内存吃掉）
     limit: usize,
@@ -101,7 +104,7 @@ impl NotificationStore {
     }
 
     /// 注册"历史/勿扰变了"的回调（面板更新角标用）
-    pub fn connect_changed(&self, callback: Rc<dyn Fn()>) {
+    pub fn connect_changed(&self, callback: ChangeListener) {
         self.listeners.borrow_mut().push(callback);
     }
 
