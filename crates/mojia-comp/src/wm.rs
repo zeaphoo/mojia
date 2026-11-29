@@ -636,6 +636,11 @@ impl Mojia {
             }
             ipc::Request::SwitchWorkspace { index } => self.switch_workspace(index),
             ipc::Request::CycleWindow { forward } => self.focus_mru(forward),
+            ipc::Request::CloseOverview => {
+                if self.overview_open {
+                    self.toggle_overview();
+                }
+            }
             ipc::Request::Ping => {}
         }
     }
@@ -712,6 +717,59 @@ impl Mojia {
     pub fn cancel_switcher(&mut self) {
         if self.switcher.take().is_some() {
             self.publish_switcher();
+        }
+    }
+
+    /// 开关 Overview（应用网格/搜索）。打开时把键盘焦点交给 overlay surface。
+    pub fn toggle_overview(&mut self) {
+        self.overview_open = !self.overview_open;
+        tracing::debug!(open = self.overview_open, "切换 Overview");
+
+        if self.overview_open {
+            // 立刻尝试聚焦（如果 overlay 已经映射好了）；否则等它 commit 时再聚焦
+            self.focus_overview_surface();
+        } else {
+            // 关掉后把焦点还给 MRU 窗口
+            let active = self.workspaces.active();
+            let visible = self.visible_on(active);
+            let target = self
+                .focus_stack
+                .most_recent_where(|id| visible.contains(&id))
+                .and_then(|id| self.window_of(id));
+            self.focus_window(target);
+        }
+
+        if let Some(control) = self.control.as_ref() {
+            control.publish_overview(self.overview_open);
+        }
+    }
+
+    /// 找到 mojia-overview 这个 layer surface 并聚焦
+    pub fn focus_overview_surface(&mut self) -> bool {
+        use smithay::desktop::{layer_map_for_output, WindowSurfaceType};
+
+        let Some(output) = self.space.outputs().next().cloned() else {
+            return false;
+        };
+
+        let mut surface = None;
+        {
+            let map = layer_map_for_output(&output);
+            for layer in map.layers() {
+                if layer.namespace() == "mojia-overview" && layer.can_receive_keyboard_focus() {
+                    surface = Some(layer.wl_surface().clone());
+                    break;
+                }
+            }
+        }
+
+        match surface {
+            Some(surface) => {
+                self.focus_layer_surface(surface);
+                let _ = WindowSurfaceType::TOPLEVEL;
+                true
+            }
+            None => false,
         }
     }
 

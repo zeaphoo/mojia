@@ -191,6 +191,28 @@ Ctrl+Tab   → 打开窗口切换器 len=2 selected=1
 踩到的坑：**XTEST 注入的按键要求嵌套窗口先拿到 X 输入焦点**。不先点一下窗口，
 按键会全部落到宿主窗口上，表现就是"按 Ctrl+Tab 毫无反应"，很容易误判成功能没实现。
 
+## 第七个交付：Overview 的应用网格 + 搜索（前半）
+
+![appgrid](images/m3-overview-appgrid.png)
+
+`Mod+A` 打开全屏 overlay：搜索框 + 全部应用图标（`desktop_entry::scan_all()`，本机 121 个），
+输入即时过滤，回车启动第一个匹配项，点击图标直接启动，Esc 关闭。
+
+实现要点：
+
+- overlay 用 `KeyboardMode::Exclusive`，合成器在它 commit 之后把键盘焦点交给它，
+  所以搜索框能直接打字（这也是为什么"开关状态"必须由合成器掌握）
+- 开关消息走控制面：`{"event":"overview","open":bool}`；Shell 关的时候发回
+  `{"request":"close_overview"}`
+- 每次打开都重新扫一遍 `.desktop`（应用可能刚装上）
+
+实测：`Ctrl+A` → 网格 121 个应用；输入 `calc` → 过滤；回车 → 启动 Calculator 并关闭 Overview。
+
+**注意**：这是 Overview 的前半。后半（工作区缩放 + 窗口缩略图 + 把窗口拖到别的工作区）
+需要"自定义场景渲染"——不再把整屏交给 `space::render_output`，而是自己拼元素列表，
+用 `RescaleRenderElement` 把窗口纹理缩到缩略图尺寸。这一步同时能解锁窗口尺寸动画和
+Dock/切换器里的真缩略图，是 M3 剩下的最后一块硬骨头。
+
 ## 下一步（M3 剩余部分）
 
 1. **panel items**：托盘（StatusNotifierItem）、输入法指示（fcitx5/IBus D-Bus）、Vitals、磁盘菜单、农历时钟。

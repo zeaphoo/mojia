@@ -129,6 +129,11 @@ pub fn handle_commit(state: &mut Mojia, surface: &WlSurface) {
         state.refresh_work_area();
     }
 
+    // Overview 的 overlay 映射/提交后，把键盘焦点交给它（搜索框要能打字）
+    if layer.namespace() == "mojia-overview" && state.overview_open {
+        state.focus_overview_surface();
+    }
+
     state.mark_dirty();
 }
 

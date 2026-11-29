@@ -49,6 +49,8 @@ pub enum Request {
     Close { id: u64 },
     SwitchWorkspace { index: usize },
     CycleWindow { forward: bool },
+    /// Shell 关闭 Overview（Esc / 点击空白处）
+    CloseOverview,
     /// 调试/自检
     Ping,
 }
@@ -65,6 +67,8 @@ pub enum ServerMessage {
         #[serde(default)]
         selected: Option<usize>,
     },
+    /// Overview（应用网格/搜索）开关
+    Overview { open: bool },
 }
 
 /// 每个连接的写端
@@ -154,6 +158,14 @@ impl ControlServer {
         match serde_json::to_string(&ServerMessage::Switcher { windows, selected }) {
             Ok(message) => self.broadcast(message),
             Err(err) => warn!(%err, "序列化切换器状态失败"),
+        }
+    }
+
+    /// 推送 Overview 开关
+    pub fn publish_overview(&self, open: bool) {
+        match serde_json::to_string(&ServerMessage::Overview { open }) {
+            Ok(message) => self.broadcast(message),
+            Err(err) => warn!(%err, "序列化 overview 状态失败"),
         }
     }
 

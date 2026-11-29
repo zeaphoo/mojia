@@ -7,6 +7,7 @@ mod client;
 mod desktop_entry;
 mod dock;
 mod drives;
+mod overview;
 mod panel;
 mod switcher;
 mod tray;
@@ -65,6 +66,7 @@ fn main() {
         let panel = panel::Panel::new(app, shell_client.clone());
         let dock = dock::Dock::new(app, shell_client.clone());
         let switcher = switcher::Switcher::new(app);
+        let overview = overview::Overview::new(app, shell_client.clone());
         panel.present();
         dock.present();
 
@@ -72,6 +74,7 @@ fn main() {
         let panel_update = Rc::clone(&panel);
         let dock_update = Rc::clone(&dock);
         let switcher_update = Rc::clone(&switcher);
+        let overview_update = Rc::clone(&overview);
         glib::spawn_future_local(async move {
             while let Ok(message) = snapshots.recv().await {
                 match message {
@@ -83,6 +86,10 @@ fn main() {
                     ShellMessage::Switcher { windows, selected } => {
                         tracing::debug!(count = windows.len(), ?selected, "收到切换器状态");
                         switcher_update.update(&windows, selected);
+                    }
+                    ShellMessage::Overview { open } => {
+                        tracing::debug!(open, "收到 Overview 状态");
+                        overview_update.set_open(open);
                     }
                 }
             }

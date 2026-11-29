@@ -112,6 +112,8 @@ pub struct Mojia {
     pub active_popup: Option<smithay::desktop::PopupKind>,
     /// Alt-Tab 切换器的状态（打开的瞬间到修饰键松开）
     pub switcher: Option<SwitcherState>,
+    /// Overview（应用网格/搜索）是否打开
+    pub overview_open: bool,
     pub dmabuf_global: Option<DmabufGlobal>,
     pub dmabuf_feedback: Option<DmabufFeedback>,
 
@@ -216,6 +218,7 @@ impl Mojia {
             control: None,
             active_popup: None,
             switcher: None,
+            overview_open: false,
             dmabuf_global: None,
             dmabuf_feedback: None,
             cursor_status: CursorImageStatus::default_named(),

@@ -34,7 +34,7 @@
 - 合成器：dmabuf、吸附、动态工作区、MRU 焦点栈、`zwlr_layer_shell_v1`、**工作区（work area）**、
   **`xdg_popup`（含 layer 父表面、grab、Esc 关闭）**
 - Shell：顶栏（工作区指示 / 日期时钟 / **Vitals** / **托盘** / **磁盘菜单** / 窗口列表 popover）、
-  底部 Dock（pinned + 运行中的应用）、**Alt-Tab 切换器**
+  底部 Dock（pinned + 运行中的应用）、**Alt-Tab 切换器**、**Overview 应用网格 + 搜索**
 - 两者通过 unix socket 控制面交换窗口列表与工作区状态
 - 空闲 CPU = 0，30 个单元测试，clippy 干净
 

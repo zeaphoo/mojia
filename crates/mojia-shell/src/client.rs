@@ -46,6 +46,7 @@ pub enum Request {
     Close { id: u64 },
     SwitchWorkspace { index: usize },
     CycleWindow { forward: bool },
+    CloseOverview,
     Ping,
 }
 
@@ -59,6 +60,10 @@ enum ServerMessage {
         #[serde(default)]
         selected: Option<usize>,
     },
+    Overview {
+        #[serde(default)]
+        open: bool,
+    },
 }
 
 /// 从合成器收到的消息
@@ -68,6 +73,9 @@ pub enum ShellMessage {
     Switcher {
         windows: Vec<WindowInfo>,
         selected: Option<usize>,
+    },
+    Overview {
+        open: bool,
     },
 }
 
@@ -105,6 +113,11 @@ impl Client {
                             match serde_json::from_str::<ServerMessage>(trimmed) {
                                 Ok(ServerMessage::State { snapshot }) => {
                                     if sender.send_blocking(ShellMessage::Snapshot(snapshot)).is_err() {
+                                        break;
+                                    }
+                                }
+                                Ok(ServerMessage::Overview { open }) => {
+                                    if sender.send_blocking(ShellMessage::Overview { open }).is_err() {
                                         break;
                                     }
                                 }

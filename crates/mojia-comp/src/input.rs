@@ -123,6 +123,7 @@ impl Mojia {
         match raw {
             keysyms::KEY_q => self.close_focused(),
             keysyms::KEY_Tab => self.open_or_advance_switcher(!shift),
+            keysyms::KEY_a => self.toggle_overview(),
             keysyms::KEY_Escape => {
                 tracing::info!("收到退出快捷键，合成器退出");
                 self.loop_signal.stop();
