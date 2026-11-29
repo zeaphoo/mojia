@@ -120,8 +120,8 @@ pub struct Mojia {
     pub switcher: Option<SwitcherState>,
     /// Overview（应用网格/搜索）是否打开
     pub overview_open: bool,
-    /// 窗口打开动画（按窗口 id）
-    pub window_anims: HashMap<WindowId, WindowAnim>,
+    /// 窗口矩形动画（打开动画 / 尺寸动画 / 进出 Overview）
+    pub window_anims: HashMap<WindowId, RectAnim>,
     pub dmabuf_global: Option<DmabufGlobal>,
     pub dmabuf_feedback: Option<DmabufFeedback>,
 
@@ -170,17 +170,22 @@ pub enum Hit {
     },
 }
 
-/// 窗口打开动画：以窗口中心为原点从 `from` 缩放到 `to`
+/// 窗口矩形动画：把窗口从 `from` 画到 `to`（逻辑坐标，输出内）。
+///
+/// 尺寸动画的关键是**延迟 configure**：动画期间客户端保持原尺寸，
+/// 我们只把它的纹理缩放到目标矩形；动画结束后才真正 configure 到目标尺寸。
 #[derive(Debug, Clone, Copy)]
-pub struct WindowAnim {
+pub struct RectAnim {
     pub start: Instant,
     pub duration: Duration,
-    pub from: f64,
-    pub to: f64,
+    pub from: mojia_core::Rect,
+    pub to: mojia_core::Rect,
+    /// 动画结束后是否需要把几何真正应用给客户端（尺寸动画需要，纯视觉动画不需要）
+    pub commit_geometry: bool,
 }
 
-impl WindowAnim {
-    /// 线性进度 0..=1（三次缓出，起手快、收尾稳）
+impl RectAnim {
+    /// 三次缓出：起手快、收尾稳
     pub fn progress(&self, now: Instant) -> f64 {
         let elapsed = now.saturating_duration_since(self.start).as_secs_f64();
         let total = self.duration.as_secs_f64().max(0.001);
@@ -188,8 +193,15 @@ impl WindowAnim {
         1.0 - (1.0 - t).powi(3)
     }
 
-    pub fn scale_at(&self, now: Instant) -> f64 {
-        self.from + (self.to - self.from) * self.progress(now)
+    pub fn rect_at(&self, now: Instant) -> mojia_core::Rect {
+        let t = self.progress(now);
+        let lerp = |a: i32, b: i32| (a as f64 + (b - a) as f64 * t).round() as i32;
+        mojia_core::Rect::new(
+            lerp(self.from.x, self.to.x),
+            lerp(self.from.y, self.to.y),
+            lerp(self.from.w.max(1), self.to.w.max(1)),
+            lerp(self.from.h.max(1), self.to.h.max(1)),
+        )
     }
 
     pub fn finished(&self, now: Instant) -> bool {

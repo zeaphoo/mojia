@@ -112,14 +112,24 @@ impl Mojia {
         self.space.map_element(window.clone(), loc, true);
         self.focus_stack.focus(id);
 
-        // 打开动画：从 0.92 缩放到 1.0（用场景渲染的缩放路径）
+        // 打开动画：从 92% 大小（以中心为原点）放大到真实大小
+        let shrink = 0.92;
+        let inset_w = (rect.w as f64 * (1.0 - shrink) / 2.0).round() as i32;
+        let inset_h = (rect.h as f64 * (1.0 - shrink) / 2.0).round() as i32;
+        let from = MjRect::new(
+            rect.x + inset_w,
+            rect.y + inset_h,
+            (rect.w - inset_w * 2).max(1),
+            (rect.h - inset_h * 2).max(1),
+        );
         self.window_anims.insert(
             id,
-            crate::state::WindowAnim {
+            crate::state::RectAnim {
                 start: std::time::Instant::now(),
-                duration: std::time::Duration::from_millis(160),
-                from: 0.92,
-                to: 1.0,
+                duration: std::time::Duration::from_millis(170),
+                from,
+                to: rect,
+                commit_geometry: false,
             },
         );
         self.normalize_workspaces();
@@ -232,10 +242,33 @@ impl Mojia {
     pub fn snap_window(&mut self, id: WindowId, zone: SnapZone) {
         // 用工作区（扣掉面板/Dock 的独占区）而不是整个输出
         let output = self.work_area();
-        if let Some(entry) = self.entry_mut(id) {
+
+        let from = {
+            let Some(entry) = self.entry_mut(id) else {
+                return;
+            };
+            let from = entry.managed.rect;
             entry.managed.apply_snap(zone, output);
-        }
-        self.apply_geometry(id);
+            from
+        };
+        let to = match self.entry(id).map(|entry| entry.managed.rect) {
+            Some(rect) => rect,
+            None => return,
+        };
+
+        // 尺寸动画：动画期间客户端保持原尺寸，只把纹理缩放到目标矩形；
+        // 动画结束才真正 configure（见 tick_animations 的 commit_geometry）
+        self.window_anims.insert(
+            id,
+            crate::state::RectAnim {
+                start: std::time::Instant::now(),
+                duration: std::time::Duration::from_millis(180),
+                from,
+                to,
+                commit_geometry: true,
+            },
+        );
+        self.mark_dirty();
         self.focus_window(self.window_of(id));
         self.publish_state();
     }
@@ -247,14 +280,24 @@ impl Mojia {
     }
 
     pub fn unsnap_window(&mut self, id: WindowId) {
+        let from = match self.entry(id).map(|entry| entry.managed.rect) {
+            Some(rect) => rect,
+            None => return,
+        };
         let Some(restored) = self.entry_mut(id).map(|entry| entry.managed.detach()) else {
             return;
         };
-        if let Some(window) = self.window_of(id) {
-            self.configure_size(&window, restored);
-            self.space
-                .map_element(window, convert::point_from_mj(restored.loc()), false);
-        }
+
+        self.window_anims.insert(
+            id,
+            crate::state::RectAnim {
+                start: std::time::Instant::now(),
+                duration: std::time::Duration::from_millis(180),
+                from,
+                to: restored,
+                commit_geometry: true,
+            },
+        );
         self.mark_dirty();
         self.publish_state();
     }
@@ -731,23 +774,129 @@ impl Mojia {
         }
     }
 
-    /// 清理已经结束的动画；返回是否还有动画在跑
+    /// 清理已经结束的动画（需要的话把几何真正应用给客户端）；返回是否还有动画在跑
     pub fn tick_animations(&mut self, now: std::time::Instant) -> bool {
-        self.window_anims
-            .retain(|_, anim| !anim.finished(now));
-        !self.window_anims.is_empty()
+        let finished: Vec<(WindowId, bool)> = self
+            .window_anims
+            .iter()
+            .filter(|(_, anim)| anim.finished(now))
+            .map(|(id, anim)| (*id, anim.commit_geometry))
+            .collect();
+
+        for (id, commit) in finished {
+            self.window_anims.remove(&id);
+            if commit {
+                // 动画结束才真正 configure 到目标尺寸 + 移到目标位置
+                self.apply_geometry(id);
+            }
+        }
+
+        let mut active = !self.window_anims.is_empty();
+        // Overview 里有窗口缩略图时也要持续重绘（拖动/切换时）
+        if self.overview_open {
+            active = true;
+        }
+        active
     }
 
-    /// 某个窗口当前的变换（没有动画就是原样）
-    pub fn window_transform(&self, window: &Window, now: std::time::Instant) -> crate::scene::WindowTransform {
+    /// 某个窗口当前的变换
+    ///
+    /// 优先级：正在跑的矩形动画 > Overview 缩略图 > 原样
+    pub fn window_transform(
+        &self,
+        window: &Window,
+        now: std::time::Instant,
+    ) -> crate::scene::WindowTransform {
         let Some(id) = self.id_of(window) else {
             return crate::scene::WindowTransform::IDENTITY;
         };
-        match self.window_anims.get(&id) {
-            Some(anim) => crate::scene::WindowTransform {
-                scale: anim.scale_at(now),
-            },
-            None => crate::scene::WindowTransform::IDENTITY,
+
+        if let Some(anim) = self.window_anims.get(&id) {
+            return crate::scene::WindowTransform::to_rect(anim.rect_at(now));
+        }
+
+        if self.overview_open {
+            if let Some(rect) = self.overview_rect_for(id) {
+                return crate::scene::WindowTransform::to_rect(rect);
+            }
+        }
+
+        crate::scene::WindowTransform::IDENTITY
+    }
+
+    /// Overview 里每个窗口的缩略图矩形（按工作区分组、横排）
+    fn overview_rect_for(&self, id: WindowId) -> Option<MjRect> {
+        let entry = self.entry(id)?;
+        let output = self.output_rect();
+
+        let count = self.workspaces.count().clamp(1, 4);
+        let margin = 60;
+        let gap = 24;
+        let box_h = 220;
+        let box_w = ((output.w - margin * 2 - gap * (count as i32 - 1)) / count as i32).max(80);
+
+        // 当前工作区在最左边，其余按顺序
+        let workspace = entry.managed.workspace;
+        let visible_order: Vec<usize> = {
+            let active = self.workspaces.active();
+            let mut order = vec![active];
+            for index in 0..self.workspaces.count() {
+                if index != active && order.len() < count {
+                    order.push(index);
+                }
+            }
+            order
+        };
+        let slot = visible_order.iter().position(|w| *w == workspace)?;
+
+        let box_x = margin + slot as i32 * (box_w + gap);
+        let box_y = output.y + 70;
+
+        // 同一工作区里的窗口：按 id 顺序轻微错开，像叠放的缩略图
+        let index_in_workspace = self
+            .windows
+            .iter()
+            .filter(|entry| entry.managed.workspace == workspace)
+            .position(|entry| entry.id == id)
+            .unwrap_or(0) as i32;
+
+        // 缩放到 box 里：以最大窗口尺寸为基准算一个统一比例
+        let scale = 0.16_f64;
+        let thumb_w = (output.w as f64 * scale) as i32;
+        let thumb_h = (output.h as f64 * scale) as i32;
+        let offset = 12 + index_in_workspace * 8;
+
+        Some(MjRect::new(
+            box_x + offset,
+            box_y + offset,
+            thumb_w.min(box_w - 16),
+            thumb_h.min(box_h - 16),
+        ))
+    }
+
+    /// 打开/关闭 Overview 时让所有窗口"飞"到缩略图位置 / 飞回来
+    fn animate_overview(&mut self, open: bool) {
+        let now = std::time::Instant::now();
+        let ids: Vec<WindowId> = self.windows.iter().map(|entry| entry.id).collect();
+
+        for id in ids {
+            let Some(real) = self.entry(id).map(|entry| entry.managed.rect) else {
+                continue;
+            };
+            let thumb = self.overview_rect_for(id).unwrap_or(real);
+            // 打开：真实几何 → 缩略图；关闭：缩略图 → 真实几何
+            let (from, to) = if open { (real, thumb) } else { (thumb, real) };
+
+            self.window_anims.insert(
+                id,
+                crate::state::RectAnim {
+                    start: now,
+                    duration: std::time::Duration::from_millis(220),
+                    from,
+                    to,
+                    commit_geometry: false,
+                },
+            );
         }
     }
 
@@ -755,6 +904,13 @@ impl Mojia {
     pub fn toggle_overview(&mut self) {
         self.overview_open = !self.overview_open;
         tracing::debug!(open = self.overview_open, "切换 Overview");
+
+        // 关闭时目标 = 窗口真实几何；打开时目标 = 缩略图矩形
+        if self.overview_open {
+            self.animate_overview(true);
+        } else {
+            self.animate_overview(false);
+        }
 
         if self.overview_open {
             // 立刻尝试聚焦（如果 overlay 已经映射好了）；否则等它 commit 时再聚焦

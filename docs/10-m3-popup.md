@@ -238,6 +238,48 @@ Overview 的工作区缩略图、Dock 悬停预览、吸附/最大化的尺寸�
 回归验证：吸附（`Mod+←` → `left-half`）、面板、Dock、Alt-Tab、Overview 全部正常；
 z 序（Dock 在窗口之上）也正确。
 
+## 第九个交付：尺寸动画 + Overview 窗口缩略图
+
+![thumbs](images/m3-overview-thumbs.png)
+
+### 尺寸动画：延迟 configure
+
+吸附/最大化以前是"瞬间变"：立刻把目标尺寸 configure 给客户端。现在改成：
+
+```
+按下 Mod+←
+  ├─ managed.rect = 目标矩形（权威几何）
+  ├─ 启动 RectAnim { from: 当前矩形, to: 目标矩形, commit_geometry: true }
+  ├─ 动画期间：**不 configure**，只把客户端纹理缩放到插值矩形
+  └─ 动画结束（tick_animations）→ 才 configure + map 到目标位置
+```
+
+日志里能看到 9 帧，`factor` 从 0.992 平滑走到 1.0，目标矩形收敛到 `(0,34,640,688)`
+（工作区左半屏）。
+
+`RectAnim` 用三次缓出；`commit_geometry` 区分"纯视觉动画"（打开动画、进出 Overview）
+和"需要落实几何的动画"（吸附/还原）。
+
+### Overview 缩略图
+
+`window_transform()` 返回的不再是"缩放倍数"，而是**目标矩形**，场景渲染负责换算：
+
+- 1.0 倍位移 → `RelocateRenderElement(loc, Absolute)`
+- 其他倍数 → 解出缩放原点 `O = (target_loc − actual_loc·f) / (1 − f)`，
+  交给 `RescaleRenderElement`，一步同时完成缩放与位移
+
+坐标换算写成注释留在 `scene.rs` 里，因为这条公式错了会"跳一下"，很难肉眼定位。
+
+Overview 打开时每个窗口飞到各自工作区的缩略图位置（220ms），关闭时飞回来；
+同一工作区的窗口按顺序轻微错开，像叠放的缩略图。Shell 的 overlay 改成**上半屏透明**
+（只给下半屏的应用网格铺背景），这样合成器画的缩略图能透出来。
+
+### 还没做的
+
+- **跨工作区拖拽**：把缩略图拖到另一个工作区的框里。落点判定和 grab 都要在合成器里做，
+  下一步补。
+- 缩略图目前是"叠放的卡片"，没有 GNOME 那种大预览 + 窗口标题。
+
 ## 下一步（M3 剩余部分）
 
 1. **panel items**：托盘（StatusNotifierItem）、输入法指示（fcitx5/IBus D-Bus）、Vitals、磁盘菜单、农历时钟。

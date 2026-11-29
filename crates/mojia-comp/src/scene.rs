@@ -33,24 +33,29 @@ smithay::backend::renderer::element::render_elements! {
     pub SceneElement<R> where R: ImportAll + ImportMem;
     /// 不缩放（普通窗口、layer surface）
     Surface=smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement<R>,
-    /// 围绕中心缩放后的窗口（打开动画 / 缩略图）
+    /// 缩放后的窗口（打开动画 / 尺寸动画 / 缩略图）
     Scaled=RescaleRenderElement<smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement<R>>,
+    /// 只平移不缩放的窗口（1.0 倍时要单独处理，缩放公式会除零）
+    Moved=smithay::backend::renderer::element::utils::RelocateRenderElement<
+        smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement<R>,
+    >,
     /// 光标、吸附预览等
     Custom=CustomRenderElements<R>,
 }
 
-/// 一个窗口在场景里的变换
+/// 一个窗口在场景里的变换：画到哪个矩形（逻辑坐标，输出内）。
+///
+/// `None` = 用窗口自己的几何原样画。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WindowTransform {
-    /// 以窗口中心为原点缩放，1.0 表示原样
-    pub scale: f64,
+    pub target: Option<mojia_core::Rect>,
 }
 
 impl WindowTransform {
-    pub const IDENTITY: WindowTransform = WindowTransform { scale: 1.0 };
+    pub const IDENTITY: WindowTransform = WindowTransform { target: None };
 
-    pub fn is_identity(&self) -> bool {
-        (self.scale - 1.0).abs() < 0.001
+    pub fn to_rect(rect: mojia_core::Rect) -> Self {
+        WindowTransform { target: Some(rect) }
     }
 }
 
@@ -90,47 +95,72 @@ where
         let location = location - origin;
 
         let window_transform = transform(window);
+        let actual = mojia_core::Rect::new(
+            location.x,
+            location.y,
+            window.geometry().size.w.max(1),
+            window.geometry().size.h.max(1),
+        );
 
-        if window_transform.is_identity() {
-            let rendered: Vec<_> = window.render_elements(
-                renderer,
-                location.to_physical_precise_round(scale),
-                scale,
-                1.0,
-            );
-            elements.extend(rendered.into_iter().map(SceneElement::Surface));
-        } else {
-            // 以窗口中心为原点缩放：loc' = center + (loc - center) * f
-            let center = Point::<f64, smithay::utils::Logical>::from((
-                location.x as f64 + window.geometry().size.w as f64 / 2.0,
-                location.y as f64 + window.geometry().size.h as f64 / 2.0,
-            ))
-            .to_physical(scale)
-            .to_i32_round();
+        let target = window_transform.target.filter(|target| *target != actual);
 
-            let rendered: Vec<_> = window.render_elements(
-                renderer,
-                location.to_physical_precise_round(scale),
-                scale,
-                1.0,
-            );
-            trace!(
-                scale = window_transform.scale,
-                ?center,
-                count = rendered.len(),
-                "窗口缩放渲染"
-            );
-            elements.extend(
-                rendered
-                    .into_iter()
-                    .map(|element| {
+        match target {
+            None => {
+                let rendered: Vec<_> = window.render_elements(
+                    renderer,
+                    location.to_physical_precise_round(scale),
+                    scale,
+                    1.0,
+                );
+                elements.extend(rendered.into_iter().map(SceneElement::Surface));
+            }
+            Some(target) => {
+                let factor = target.w as f64 / actual.w as f64;
+                let actual_loc = Point::<i32, smithay::utils::Physical>::from((
+                    (actual.x as f64 * scale.x) as i32,
+                    (actual.y as f64 * scale.y) as i32,
+                ));
+                let target_loc = Point::<i32, smithay::utils::Physical>::from((
+                    (target.x as f64 * scale.x) as i32,
+                    (target.y as f64 * scale.y) as i32,
+                ));
+
+                let rendered: Vec<_> = window.render_elements(
+                    renderer,
+                    location.to_physical_precise_round(scale),
+                    scale,
+                    1.0,
+                );
+
+                if (factor - 1.0).abs() < 0.001 {
+                    // 只平移
+                    elements.extend(rendered.into_iter().map(|element| {
+                        SceneElement::Moved(
+                            smithay::backend::renderer::element::utils::RelocateRenderElement::from_element(
+                                element,
+                                target_loc,
+                                smithay::backend::renderer::element::utils::Relocate::Absolute,
+                            ),
+                        )
+                    }));
+                } else {
+                    // 缩放：求一个原点 O 使得 loc' = target_loc
+                    //   target_loc = O + (actual_loc - O) * f
+                    //   O = (target_loc - actual_loc * f) / (1 - f)
+                    let origin = Point::<f64, smithay::utils::Physical>::from((
+                        (target_loc.x as f64 - actual_loc.x as f64 * factor) / (1.0 - factor),
+                        (target_loc.y as f64 - actual_loc.y as f64 * factor) / (1.0 - factor),
+                    ))
+                    .to_i32_round();
+
+                    trace!(factor, ?origin, ?target, "窗口缩放渲染");
+                    elements.extend(rendered.into_iter().map(|element| {
                         SceneElement::Scaled(RescaleRenderElement::from_element(
-                            element,
-                            center,
-                            window_transform.scale,
+                            element, origin, factor,
                         ))
-                    }),
-            );
+                    }));
+                }
+            }
         }
     }
 

@@ -43,19 +43,26 @@ impl Overview {
             window.set_anchor(edge, true);
         }
 
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 18);
+        // 上半屏留给合成器画的窗口缩略图（我们不画背景）
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.add_css_class("overview-root");
-        root.set_margin_top(48);
-        root.set_margin_bottom(48);
-        root.set_margin_start(80);
-        root.set_margin_end(80);
+        root.set_margin_bottom(24);
+        root.set_margin_start(60);
+        root.set_margin_end(60);
+
+        let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        spacer.set_vexpand(true);
+        root.append(&spacer);
+
+        let panel = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        panel.add_css_class("overview-grid-panel");
 
         let search = gtk::SearchEntry::new();
         search.set_placeholder_text(Some("搜索应用…"));
         search.add_css_class("overview-search");
         search.set_width_request(420);
         search.set_halign(gtk::Align::Center);
-        root.append(&search);
+        panel.append(&search);
 
         let grid = gtk::FlowBox::builder()
             .selection_mode(gtk::SelectionMode::None)
@@ -70,10 +77,12 @@ impl Overview {
 
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
-            .vexpand(true)
+            .min_content_height(230)
+            .max_content_height(230)
             .child(&grid)
             .build();
-        root.append(&scroller);
+        panel.append(&scroller);
+        root.append(&panel);
 
         window.set_child(Some(&root));
 

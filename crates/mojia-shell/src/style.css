@@ -223,8 +223,16 @@ popover > arrow {
 }
 
 /* Overview（应用网格 + 搜索） */
+/* Overview：上半屏透明，让合成器画的窗口缩略图透出来 */
 .mojia-overview {
-  background-color: rgba(12, 13, 18, 0.94);
+  background-color: transparent;
+}
+
+/* 我只给下半屏（应用网格）铺背景 */
+.overview-grid-panel {
+  background-color: rgba(12, 13, 18, 0.92);
+  border-radius: 18px;
+  padding: 12px;
 }
 
 .overview-root {
