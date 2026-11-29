@@ -179,7 +179,20 @@ let y_px = texture_height - (region_top_y_px + region_height_px);
 `RefCell` —— 跨 GTK 调用持有 `RefMut` 会 panic（`RefCell already mutably borrowed`）。
 现在都是"取出控件 → 释放借用 → 再调 GTK"。
 
-### 6.6 下一步
+### 6.6 Alt-Tab 缩略图（已落地）
+
+![切换器缩略图](images/m4-switcher-thumbnail.png)
+
+切换器复用了同一套截图 worker：
+
+- 选中项异步抓一张缩略图（320×200 上限），抓到之前先显示应用图标；
+- 结果按**窗口 id 缓存**，在同一个 app 的多个窗口之间来回切换不会重复截图；
+- 用「代次号 + 当前选中 id」双保险丢弃过期结果（切换器已经关了 / 已经切到别人）。
+
+实现细节：worker 在 `main.rs` 里**只创建一次**，Dock 悬停预览和切换器共用
+（一条 Wayland 连接就够），避免每个组件各开一条。
+
+### 6.7 下一步
 
 1. `overlay_cursor` 传 1 时不画光标（现在是永远带光标）
 2. dmabuf 目前只支持整输出（区域会偏移，见下方限制）

@@ -65,9 +65,12 @@ fn main() {
 
         // 通知：一份历史 + 勿扰状态，气泡与面板通知中心共用（必须先于 Panel 创建）
         let notification_store = notifications::NotificationStore::new();
+        // 缩略图工作线程：Dock 悬停预览和 Alt-Tab 共用一条 Wayland 连接
+        let capture = thumbnail::spawn_worker(socket.clone());
+
         let panel = panel::Panel::new(app, shell_client.clone(), notification_store.clone());
-        let dock = dock::Dock::new(app, shell_client.clone());
-        let switcher = switcher::Switcher::new(app);
+        let dock = dock::Dock::new(app, shell_client.clone(), capture.clone());
+        let switcher = switcher::Switcher::new(app, capture);
         let overview = overview::Overview::new(app, shell_client.clone());
         let notifications =
             notifications::NotificationCenter::new(app, notification_store.clone());

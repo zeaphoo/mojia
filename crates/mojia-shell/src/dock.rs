@@ -42,7 +42,11 @@ pub struct Dock {
 }
 
 impl Dock {
-    pub fn new(app: &gtk::Application, client: Client) -> Rc<Self> {
+    pub fn new(
+        app: &gtk::Application,
+        client: Client,
+        capture: std::sync::mpsc::Sender<crate::thumbnail::CaptureRequest>,
+    ) -> Rc<Self> {
         // Dock = 自然尺寸的普通窗口，合成器负责底部居中 + 按高度独占
         let window = crate::surface::role_window(app, crate::surface::Role::Dock, "mojia-dock");
 
@@ -62,10 +66,6 @@ impl Dock {
         client.request(&Request::SetDockAutohide {
             mode: read_dock_autohide(),
         });
-
-        let capture = crate::thumbnail::spawn_worker(
-            std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "mojia-0".into()),
-        );
 
         let dock = Rc::new(Dock {
             window,
