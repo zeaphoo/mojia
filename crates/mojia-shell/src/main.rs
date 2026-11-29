@@ -10,6 +10,7 @@ mod drives;
 mod notifications;
 mod overview;
 mod panel;
+mod portal;
 mod switcher;
 mod tray;
 mod vitals;
@@ -69,6 +70,7 @@ fn main() {
         let switcher = switcher::Switcher::new(app);
         let overview = overview::Overview::new(app, shell_client.clone());
         let notifications = notifications::NotificationCenter::new(app);
+        portal::spawn_service();
         let notification_rx = notifications::spawn_service();
         panel.present();
         dock.present();

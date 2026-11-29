@@ -75,7 +75,21 @@ UI 是 overlay 层右上角的卡片，5 秒自动消失、点一下立即关。
 实测：`notify-send` 发的通知显示在右上角（见 `docs/images/m4-notification.png`）。
 
 > 测试注意：宿主 GNOME 已经占着 `org.freedesktop.Notifications`，所以嵌套开发时要切到
-> **私有 D-Bus 会话**，`scripts/test-notifications.sh` 封装了这件事。
+> **私有 D-Bus 会话**，`scripts/private-bus.sh` 封装了这件事（**故意不配 servicedir**：
+> 否则 D-Bus 激活会把宿主真实的 `xdg-desktop-portal` 拉起来抢总线名，我第一次就是这么被坑的）。
+
+**进展（第三项）portal Settings**：`org.freedesktop.portal.Settings` 也由 `mojia-shell` 提供，
+后端读 gsettings（`org.gnome.desktop.interface`），这样 GNOME 生态的键值就是唯一真相：
+
+```
+color-scheme        = 0（default；prefer-dark → 1，prefer-light → 2）
+gtk-theme           = 'Yaru'
+text-scaling-factor = 1.0
+cursor-size         = 24
+```
+
+坑：`gio::Settings` 不是 `Sync`，而 zbus 的 interface 必须 `Send + Sync`，所以改成用
+`gsettings` CLI 读值（settings portal 调用频率极低，一次子进程完全可以接受）。
 
 **进展（第一项）**：XWayland 已接入——`XWayland::spawn` 起 rootless XWayland，
 `XWaylandEvent::Ready` 后创建内置 `X11Wm`，X11 窗口走 `XwmHandler`
