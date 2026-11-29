@@ -40,7 +40,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     let host_wayland = env::var("WAYLAND_DISPLAY").ok();
 
     setup_environment(&socket);
-    import_activation_environment(&socket);
+    if args.nested {
+        // nested 开发会话跑在别人的桌面上：**不要**把 WAYLAND_DISPLAY 导入
+        // D-Bus/systemd 激活环境。否则宿主里的 D-Bus 服务会被激活并反复尝试连接
+        // 我们这个临时 compositor（实测每秒一次重连），既不干净也没意义。
+        info!("nested 模式：跳过 D-Bus/systemd 环境导入（避免影响宿主会话）");
+    } else {
+        import_activation_environment(&socket);
+    }
 
     let compositor = resolve_compositor(&args.compositor);
     let mut command = Command::new(&compositor);

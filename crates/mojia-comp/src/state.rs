@@ -332,7 +332,9 @@ impl Mojia {
                     .display_handle
                     .insert_client(client_stream, Arc::new(ClientState::default()))
                 {
-                    Ok(client) => tracing::info!(client = ?client.id(), "客户端已连接"),
+                    Ok(client) => {
+                        tracing::info!(client = ?client.id(), "客户端已连接");
+                    }
                     Err(err) => tracing::warn!(%err, "插入 Wayland 客户端失败"),
                 }
             })

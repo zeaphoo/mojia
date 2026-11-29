@@ -192,7 +192,7 @@ impl Mojia {
     /// 把刚注册的窗口提升成组件（如果它的标题声明了角色）
     pub fn maybe_promote(&mut self, window: &Window) -> bool {
         let (title, app_id) = crate::wm::window_title_and_app_id(window);
-        tracing::trace!(%title, %app_id, token = %self.shell_token, "检查组件标题");
+        tracing::trace!(%title, %app_id, "检查组件标题");
         let Some(role) = self.shell_role_of_title(&title) else {
             return false;
         };
@@ -219,6 +219,10 @@ impl Mojia {
             sized,
             "提升为 Shell 组件"
         );
+
+        // 组件从窗口列表里摘掉了：立刻重发一次快照，否则 Shell 会一直显示一个
+        // "空 app_id 的幽灵窗口"（Dock 里多一个通用图标）直到下次 publish。
+        self.publish_state();
 
         self.components.push(Component {
             role,

@@ -636,7 +636,15 @@ impl Mojia {
 
     pub fn publish_state(&mut self) {
         let snapshot = self.snapshot();
-        tracing::debug!(windows = snapshot.windows.len(), "publish_state");
+        tracing::debug!(
+            windows = snapshot.windows.len(),
+            detail = ?snapshot
+                .windows
+                .iter()
+                .map(|window| (window.id, window.app_id.as_str(), window.title.as_str()))
+                .collect::<Vec<_>>(),
+            "publish_state"
+        );
         if let Some(control) = &self.control {
             control.publish(&snapshot);
         }
