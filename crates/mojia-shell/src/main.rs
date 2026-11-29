@@ -4,6 +4,7 @@
 //! 组件全景见 docs/08-shell-components.md。
 
 mod client;
+mod desktop_entry;
 mod dock;
 mod drives;
 mod panel;

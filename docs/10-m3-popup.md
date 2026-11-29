@@ -149,6 +149,21 @@ GTK 只持有 label，不持有我们的 `Rc`。结果定时器第一次 `weak.u
 现在跳过 `/dev/loop*`，并要求 `IdUsage == "filesystem"`，桌面机上是干净的两项
 （`nvme0n1p1 → /boot/efi`、`nvme0n1p2 → /`）。
 
+## 第五个交付：Dock 的 pinned 应用 + `.desktop` 解析
+
+![dock](images/m3-dock-pinned.png)
+
+- `~/.config/mojia/dock.conf`：一行一个 `.desktop` 文件名（`#` 注释）
+- Dock 先排 pinned：**没运行也能点，点了直接启动**；运行中的 pinned 图标带高亮
+- 其余按 `app_id` 归并的窗口追加在后面（点击激活、右键关闭）
+
+**顺手写了一个 `.desktop` 解析器**（`desktop_entry.rs`）：gtk-rs 的 `gio` crate
+并不包含 `GDesktopAppInfo`（那在 `gio-unix` 里），而 M3 的启动器/应用网格反正也要用。
+只解析 `[Desktop Entry]` 组，跳过 `Hidden`/`NoDisplay`/非 Application，支持
+`StartupWMClass` 匹配（`app_id` 对齐）、`%f/%U` 字段码剥离，6 个单元测试。
+
+实测：点 Dock 里 pinned 的计算器 → 窗口出现（`org.gnome.Calculator / 计算器`）。
+
 ## 下一步（M3 剩余部分）
 
 1. **panel items**：托盘（StatusNotifierItem）、输入法指示（fcitx5/IBus D-Bus）、Vitals、磁盘菜单、农历时钟。
