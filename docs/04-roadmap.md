@@ -194,6 +194,24 @@ Wayland 窗口侥幸靠"首次 commit 标题变化"补了一次 publish，X11 �
 | `mojia-core` 测试覆盖率 | > 80%（纯逻辑，无借口） |
 | 崩溃率 | M4 起：每会话 < 1 次可自愈崩溃（session 自动重启 Shell） |
 
+## 阶段性结论（第 41 个提交时的整体盘点）
+
+做完 M4 的大部分之后重新对照整个 GNOME 栈盘了一次，结论见
+[16-gap-analysis.md](16-gap-analysis.md)。要点：
+
+- **已内建 7/11 个原本靠 GNOME 扩展补的能力**（Dock、托盘、Vitals、磁盘、吸附、
+  锁屏不熄屏、概览/切换器），剩下的输入法做不了（缺协议）、桌面图标明确不做。
+- **真正的缺口不在 UI**，在三块地基：
+  1. 输入法协议（`text-input-v3` + `input-method-v2`）—— 中文用户门槛
+  2. `idle-inhibit`（**现在看视频会被自动锁屏，是现存 bug**）与 portal 生态
+     （FileChooser/OpenURI/Screenshot/ScreenCast）
+  3. 真实会话：DRM/KMS + libinput + logind + 多屏 + 电源
+- 另外两个结构性问题：**没有最小化语义**（Dock 点已聚焦窗口无反应）、
+  **XA11 之外的协议缺口一打**（pointer-constraints、presentation、primary-selection…）。
+
+因此下一阶段顺序调整为：**先补地基（输入法 / idle-inhibit / 最小化 / 媒体键+OSD /
+壁纸），再做生态（portal、通知 actions、per-window 缩略图），最后才是真实会话**。
+
 ## 建议的下一步动作
 
 1. 冻结 Smithay 与 gtk4-rs 版本，`cargo vendor` 到仓库（离线环境必需）。

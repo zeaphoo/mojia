@@ -31,6 +31,7 @@
 | [docs/13-m4-dock.md](docs/13-m4-dock.md) | **M4（五）Dock**：自动隐藏（三策略）、拖拽重排；X11 焦点判定的坑 |
 | [docs/14-m4-ssd.md](docs/14-m4-ssd.md) | **M4（六）X11 SSD**：自绘标题栏（标题文字 + 关闭/最大化 + 拖动 + 边框缩放） |
 | [docs/15-capture-plan.md](docs/15-capture-plan.md) | **M4（七）截图**：`wlr-screencopy` 实现 + 方案调研（含垂直翻转的坑） |
+| [docs/16-gap-analysis.md](docs/16-gap-analysis.md) | **整体盘点**：对照 GNOME / 扩展 / portal，还缺什么、按什么顺序补 |
 
 ## 当前状态
 
