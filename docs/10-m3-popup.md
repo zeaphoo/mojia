@@ -1,4 +1,4 @@
-# 10 · M3（一）：popup 打通 + panel items（Vitals / 托盘）
+# 10 · M3（一）：popup、panel items 与内置组件
 
 > 状态：**已完成并验证**。面板（layer surface）上的菜单能弹出、能定位、能关掉，
 > 外面的点击不会穿透到下面的窗口。
@@ -131,6 +131,23 @@ GTK 只持有 label，不持有我们的 `Rc`。结果定时器第一次 `weak.u
 
 另外 `gio::SignalSubscription` 是 drop 即退订的（`#[must_use]`），必须存进 `Tray` 保活——
 和 Vitals 那个坑是同一类问题。
+
+## 第四个交付：磁盘菜单（UDisks2）
+
+![drives](images/m3-drives.png)
+
+对应 GNOME 的 "Removable Drive Menu" 扩展。只有**打开菜单时**才去查 UDisks2
+（同步 D-Bus 调用不该出现在启动路径上）：
+
+- `org.freedesktop.DBus.ObjectManager.GetManagedObjects` 一次拿到所有块设备
+- 关心 `org.freedesktop.UDisks2.Block`（IdLabel / IdType / IdUsage / Size / PreferredDevice）
+  与 `org.freedesktop.UDisks2.Filesystem`（MountPoints）
+- 挂载/卸载 = 调 `Filesystem.Mount` / `Unmount`（空选项字典，授权交给 polkit）
+- 排序：已挂载在前；列表放 `ScrolledWindow`（max 420px），避免撑满屏幕
+
+**过滤是关键**：第一版把 48 个设备全列出来了，因为 snap 在系统上造了几十个 loop 设备。
+现在跳过 `/dev/loop*`，并要求 `IdUsage == "filesystem"`，桌面机上是干净的两项
+（`nvme0n1p1 → /boot/efi`、`nvme0n1p2 → /`）。
 
 ## 下一步（M3 剩余部分）
 

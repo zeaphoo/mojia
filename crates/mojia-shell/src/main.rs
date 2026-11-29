@@ -5,6 +5,7 @@
 
 mod client;
 mod dock;
+mod drives;
 mod panel;
 mod tray;
 mod vitals;

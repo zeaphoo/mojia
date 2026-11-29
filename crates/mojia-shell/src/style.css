@@ -168,3 +168,24 @@ popover > arrow {
 .tray-item:hover {
   background-color: rgba(255, 255, 255, 0.14);
 }
+
+/* 磁盘菜单 */
+.volume-row {
+  padding: 4px 6px;
+  border-radius: 6px;
+}
+
+.volume-row:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.volume-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: #e6e8ef;
+}
+
+.volume-detail {
+  font-size: 11px;
+  color: rgba(230, 232, 239, 0.6);
+}

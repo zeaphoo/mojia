@@ -10,6 +10,7 @@ use gtk::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::client::{Client, Request, Snapshot};
+use crate::drives::Drives;
 use crate::tray::Tray;
 use crate::vitals::Vitals;
 
@@ -26,6 +27,8 @@ pub struct Panel {
     _vitals: Rc<Vitals>,
     /// 同上：托盘的信号订阅持有 Weak
     _tray: Rc<Tray>,
+    /// 磁盘菜单（只有打开时才查 UDisks2）
+    _drives: Rc<Drives>,
     client: Client,
     latest: Rc<RefCell<Snapshot>>,
 }
@@ -77,9 +80,11 @@ impl Panel {
 
         // 面板 item：右侧从左到右依次排开
         let tray = Tray::new();
+        let drives = Drives::new();
         let vitals = Vitals::new();
         items.append(tray.widget());
         items.append(vitals.widget());
+        items.append(drives.widget());
         items.append(&windows_button);
 
         center.set_start_widget(Some(&workspaces));
@@ -97,6 +102,7 @@ impl Panel {
             window_list,
             _vitals: vitals,
             _tray: tray,
+            _drives: drives,
             client,
             latest: Rc::new(RefCell::new(Snapshot::default())),
         });
