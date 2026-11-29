@@ -122,6 +122,8 @@ pub struct Mojia {
     pub overview_open: bool,
     /// 窗口矩形动画（打开动画 / 尺寸动画 / 进出 Overview）
     pub window_anims: HashMap<WindowId, RectAnim>,
+    /// Overview 里正在拖动某个窗口缩略图
+    pub overview_drag: Option<OverviewDrag>,
     pub dmabuf_global: Option<DmabufGlobal>,
     pub dmabuf_feedback: Option<DmabufFeedback>,
 
@@ -209,6 +211,18 @@ impl RectAnim {
     }
 }
 
+/// Overview 里拖动缩略图的状态
+#[derive(Debug, Clone, Copy)]
+pub struct OverviewDrag {
+    pub id: WindowId,
+    /// 指针相对缩略图左上角的偏移（让缩略图跟手，不跳）
+    pub grab_offset: Point<i32, Logical>,
+    /// 指针当前位置（逻辑坐标）
+    pub current: Point<f64, Logical>,
+    /// 拖动开始前所在的工作区
+    pub from_workspace: usize,
+}
+
 /// Alt-Tab 切换器：按 MRU 顺序列出当前工作区的窗口
 #[derive(Debug, Clone)]
 pub struct SwitcherState {
@@ -267,6 +281,7 @@ impl Mojia {
             switcher: None,
             overview_open: false,
             window_anims: HashMap::new(),
+            overview_drag: None,
             dmabuf_global: None,
             dmabuf_feedback: None,
             cursor_status: CursorImageStatus::default_named(),

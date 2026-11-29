@@ -187,6 +187,25 @@ impl Mojia {
             .unwrap_or_default();
 
         tracing::debug!(grabbed = pointer.is_grabbed(), ?button_state, "指针按键");
+        // ---- Overview 里的缩略图拖拽 ----
+        if self.overview_open && !pointer.is_grabbed() {
+            let location: Point<f64, Logical> = pointer.current_location();
+            let pos = convert::point_to_mj(location.to_i32_round());
+            match button_state {
+                ButtonState::Pressed => {
+                    if self.begin_overview_drag(pos) {
+                        return;
+                    }
+                }
+                ButtonState::Released => {
+                    if self.overview_drag.is_some() {
+                        self.finish_overview_drag(pos);
+                        return;
+                    }
+                }
+            }
+        }
+
         if button_state == ButtonState::Pressed && !pointer.is_grabbed() {
             let location: Point<f64, Logical> = pointer.current_location();
             let mod_active = self.mod_key.is_active(&modifiers);

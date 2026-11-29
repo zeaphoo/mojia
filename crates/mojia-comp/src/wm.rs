@@ -811,6 +811,23 @@ impl Mojia {
             return crate::scene::WindowTransform::IDENTITY;
         };
 
+        // 正在拖动缩略图：跟手
+        if let Some(drag) = self.overview_drag {
+            if drag.id == id {
+                let thumb = self
+                    .overview_rect_for(id)
+                    .map(|rect| (rect.w, rect.h))
+                    .unwrap_or((output_w_or(self), 160));
+                let loc = MjPoint::new(
+                    drag.current.x.round() as i32 - drag.grab_offset.x,
+                    drag.current.y.round() as i32 - drag.grab_offset.y,
+                );
+                return crate::scene::WindowTransform::to_rect(MjRect::new(
+                    loc.x, loc.y, thumb.0, thumb.1,
+                ));
+            }
+        }
+
         if let Some(anim) = self.window_anims.get(&id) {
             return crate::scene::WindowTransform::to_rect(anim.rect_at(now));
         }
@@ -822,6 +839,54 @@ impl Mojia {
         }
 
         crate::scene::WindowTransform::IDENTITY
+    }
+
+    /// Overview 里第 `slot` 个工作区框的矩形
+    fn overview_box(&self, slot: usize) -> MjRect {
+        let output = self.output_rect();
+        let count = self.workspaces.count().clamp(1, 4);
+        let margin = 60;
+        let gap = 24;
+        let box_h = 220;
+        let box_w = ((output.w - margin * 2 - gap * (count as i32 - 1)) / count as i32).max(80);
+        let box_x = margin + slot as i32 * (box_w + gap);
+        let box_y = output.y + 70;
+        MjRect::new(box_x, box_y, box_w, box_h)
+    }
+
+    /// 工作区的显示顺序（当前工作区在最左边）
+    fn overview_order(&self) -> Vec<usize> {
+        let active = self.workspaces.active();
+        let count = self.workspaces.count().clamp(1, 4);
+        let mut order = vec![active];
+        for index in 0..self.workspaces.count() {
+            if index != active && order.len() < count {
+                order.push(index);
+            }
+        }
+        order
+    }
+
+    /// 指针在哪个工作区框里
+    pub fn overview_workspace_at(&self, pos: MjPoint) -> Option<usize> {
+        self.overview_order()
+            .iter()
+            .enumerate()
+            .find(|(slot, _)| self.overview_box(*slot).contains(pos))
+            .map(|(_, workspace)| *workspace)
+    }
+
+    /// 指针下命中的缩略图（返回窗口 id 与"指针-缩略图左上角"的偏移）
+    pub fn overview_hit(&self, pos: MjPoint) -> Option<(WindowId, MjPoint)> {
+        for entry in &self.windows {
+            let Some(rect) = self.overview_rect_for(entry.id) else {
+                continue;
+            };
+            if rect.contains(pos) {
+                return Some((entry.id, MjPoint::new(pos.x - rect.x, pos.y - rect.y)));
+            }
+        }
+        None
     }
 
     /// Overview 里每个窗口的缩略图矩形（按工作区分组、横排）
@@ -849,8 +914,9 @@ impl Mojia {
         };
         let slot = visible_order.iter().position(|w| *w == workspace)?;
 
-        let box_x = margin + slot as i32 * (box_w + gap);
-        let box_y = output.y + 70;
+        let area = self.overview_box(slot);
+        let box_x = area.x;
+        let box_y = area.y;
 
         // 同一工作区里的窗口：按 id 顺序轻微错开，像叠放的缩略图
         let index_in_workspace = self
@@ -872,6 +938,101 @@ impl Mojia {
             thumb_w.min(box_w - 16),
             thumb_h.min(box_h - 16),
         ))
+    }
+
+    /// Overview 里按下缩略图：开始拖拽
+    pub fn begin_overview_drag(&mut self, pos: MjPoint) -> bool {
+        let Some((id, offset)) = self.overview_hit(pos) else {
+            return false;
+        };
+        let from_workspace = self
+            .entry(id)
+            .map(|entry| entry.managed.workspace)
+            .unwrap_or(0);
+        self.overview_drag = Some(crate::state::OverviewDrag {
+            id,
+            grab_offset: convert::point_from_mj(offset),
+            current: smithay::utils::Point::<f64, smithay::utils::Logical>::from((pos.x as f64, pos.y as f64)),
+            from_workspace,
+        });
+        // 拖拽期间不要有其它动画抢这个窗口
+        self.window_anims.remove(&id);
+        tracing::debug!(id, from_workspace, "开始拖动窗口缩略图");
+        self.mark_dirty();
+        true
+    }
+
+    /// Overview 里拖动中
+    pub fn update_overview_drag(&mut self, pos: MjPoint) {
+        if let Some(drag) = self.overview_drag.as_mut() {
+            drag.current = smithay::utils::Point::<f64, smithay::utils::Logical>::from((pos.x as f64, pos.y as f64));
+            self.mark_dirty();
+        }
+    }
+
+    /// Overview 里松手：把窗口丢到落点所在的工作区
+    pub fn finish_overview_drag(&mut self, pos: MjPoint) {
+        let Some(drag) = self.overview_drag.take() else {
+            return;
+        };
+        let target = self.overview_workspace_at(pos);
+
+        match target {
+            Some(workspace) if workspace != drag.from_workspace => {
+                self.workspaces.ensure(workspace);
+                if let Some(entry) = self.entry_mut(drag.id) {
+                    entry.managed.workspace = workspace;
+                }
+                tracing::debug!(id = drag.id, workspace, "把窗口拖到别的工作区");
+                self.normalize_workspaces();
+                self.apply_overview_visibility();
+                self.publish_state();
+            }
+            _ => {}
+        }
+
+        // 飞回目标工作区的缩略图位置
+        let from = self
+            .overview_rect_for(drag.id)
+            .map(|rect| {
+                MjRect::new(
+                    drag.current.x.round() as i32 - drag.grab_offset.x,
+                    drag.current.y.round() as i32 - drag.grab_offset.y,
+                    rect.w,
+                    rect.h,
+                )
+            })
+            .unwrap_or(MjRect::new(0, 0, 160, 100));
+        if let Some(to) = self.overview_rect_for(drag.id) {
+            self.window_anims.insert(
+                drag.id,
+                crate::state::RectAnim {
+                    start: std::time::Instant::now(),
+                    duration: std::time::Duration::from_millis(160),
+                    from,
+                    to,
+                    commit_geometry: false,
+                },
+            );
+        }
+        self.mark_dirty();
+    }
+
+    /// Overview 打开时把所有工作区的窗口都放到 Space 里（否则看不到别的 workspace）
+    pub fn apply_overview_visibility(&mut self) {
+        let mut to_map = Vec::new();
+        for entry in &self.windows {
+            if self.space.element_location(&entry.window).is_none() {
+                to_map.push((
+                    entry.window.clone(),
+                    convert::point_from_mj(entry.managed.rect.loc()),
+                ));
+            }
+        }
+        for (window, loc) in to_map {
+            self.space.map_element(window, loc, false);
+        }
+        self.mark_dirty();
     }
 
     /// 打开/关闭 Overview 时让所有窗口"飞"到缩略图位置 / 飞回来
@@ -905,11 +1066,15 @@ impl Mojia {
         self.overview_open = !self.overview_open;
         tracing::debug!(open = self.overview_open, "切换 Overview");
 
-        // 关闭时目标 = 窗口真实几何；打开时目标 = 缩略图矩形
         if self.overview_open {
+            // 先把别的 workspace 的窗口也放进 Space，才能看到全部缩略图
+            self.apply_overview_visibility();
             self.animate_overview(true);
         } else {
+            self.overview_drag = None;
             self.animate_overview(false);
+            // 非当前工作区的窗口立即收回
+            self.apply_workspace_visibility();
         }
 
         if self.overview_open {
@@ -992,4 +1157,9 @@ impl Mojia {
             None => control.publish_switcher(Vec::new(), None),
         }
     }
+}
+
+
+fn output_w_or(state: &Mojia) -> i32 {
+    state.output_rect().w
 }
