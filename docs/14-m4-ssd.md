@@ -11,7 +11,7 @@
 | 元素 | 说明 |
 |---|---|
 | 标题栏 | 客户区上方一条 26px（`HEADER_HEIGHT`），深色背景 |
-| 标题文字 | `ab_glyph` 光栅化成预乘 alpha 位图 → `MemoryRenderBuffer`，左侧 10px 留白 |
+| 标题文字 | `ab_glyph` 光栅化成预乘 alpha 位图 → `MemoryRenderBuffer`，左侧 10px 留白；**有中日韩回退字体** |
 | 按钮 | 右侧两个 32px 方块：最大化（灰）/ 关闭（红），**悬停变色** |
 | 交互 | 点空白处拖动窗口；点最大化切换 最大化/还原；点关闭关窗口 |
 
@@ -70,7 +70,16 @@ vec![background, maximize, close]   // ← 这样按钮会被背景盖掉
 `X11Frame` 里缓存了"上次的标题字符串"和位图，标题没变就不重新光栅化；
 宽度变了才重建纯色 buffer。否则每帧都要跑一遍字形光栅化 + 纹理上传。
 
-### 3.4 字体找不到要能降级
+### 3.4 中日韩要回退字体
+
+DejaVu 没有汉字字形，标题里有中文就全是"方框"。做法是**逐字选字体**：
+主字体（DejaVu）`glyph_id(ch).0 != 0` 就用它，否则用回退字体
+（`arphic-gbsn00lp` 之类的单体 `.ttf`；Noto CJK 是 `.ttc` 合集，
+`ab_glyph` 不支持，跳过）。
+
+![中文标题](images/m4-ssd-cjk.png)
+
+### 3.5 字体找不到要能降级
 
 按 `DejaVuSans → NotoSans → LiberationSans` 依次尝试，全找不到就打一条 warn
 并**只画背景/按钮**（不 panic、不影响窗口可用性）。
@@ -79,7 +88,8 @@ vec![background, maximize, close]   // ← 这样按钮会被背景盖掉
 
 | 项 | 说明 |
 |---|---|
-| 标题实时更新 | `property_notify` 里已实现（`Title`/`Class` 变化 → 更新 entry → 重绘），但这次没有端到端验证（`xprop` 改 `WM_NAME` 的那次测试选错了窗口 id） |
+| ~~标题实时更新~~ | 已验证：`xprop` 改 `_NET_WM_NAME` → `property_notify` → 标题栏立刻更新（见上图中英文混排） |
+| `COMPOUND_TEXT` 标题 | `xclock -title "中文"` 会把 WM_NAME 写成 `COMPOUND_TEXT` 编码，smithay 的 `X11Surface::title()` 只认 `STRING`/`UTF8_STRING`，于是标题为空。正常 GUI 客户端（GTK/Qt）写 `_NET_WM_NAME`（UTF8_STRING）不受影响 |
 | 边框/圆角 resize | 目前没有边框拖拽，缩放靠 `Mod+右键拖动`（Wayland 窗口也一样） |
 | 边角按钮图标 | 只有纯色块，没有 ×/□ 图形（要画图形得再来一套 path → 三角化，收益不大） |
 | 阴影 | 没画窗口阴影（SSD 标题栏和客户区是同样亮度，边界靠颜色差） |

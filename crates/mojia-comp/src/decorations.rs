@@ -65,27 +65,51 @@ const TITLE_PAD: i32 = 10;
 /// 标题颜色（浅灰白）
 const TITLE_COLOR: [u8; 3] = [0xdc, 0xde, 0xe6];
 
-/// 字体只加载一次（找不到就用系统里第一个 TTF）
-fn title_font() -> Option<&'static FontVec> {
-    static FONT: std::sync::OnceLock<Option<FontVec>> = std::sync::OnceLock::new();
-    FONT.get_or_init(|| {
-        let candidates = [
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        ];
-        for path in candidates {
-            if let Ok(bytes) = std::fs::read(path) {
-                if let Ok(font) = FontVec::try_from_vec(bytes) {
-                    tracing::debug!(path, "标题栏字体已加载");
-                    return Some(font);
-                }
+/// 标题栏用到的字体：主字体（拉丁）+ 回退字体（中日韩）
+///
+/// 为什么要两个：DejaVu 没有汉字字形，标题里有中文就全变成方框。
+/// 逐字形判断"主字体有没有这个字"，没有就用回退字体。
+struct TitleFonts {
+    primary: FontVec,
+    /// 中日韩回退（找不到就没有）
+    cjk: Option<FontVec>,
+}
+
+fn load_first(paths: &[&str]) -> Option<FontVec> {
+    for path in paths {
+        if let Ok(bytes) = std::fs::read(path) {
+            if let Ok(font) = FontVec::try_from_vec(bytes) {
+                tracing::debug!(path, "标题栏字体已加载");
+                return Some(font);
             }
         }
-        tracing::warn!("找不到可用字体，X11 标题栏将不显示标题文字");
-        None
-    })
-    .as_ref()
+    }
+    None
+}
+
+/// 字体只加载一次
+fn title_fonts() -> Option<&'static TitleFonts> {
+    static FONTS: std::sync::OnceLock<Option<TitleFonts>> = std::sync::OnceLock::new();
+    FONTS
+        .get_or_init(|| {
+            let primary = load_first(&[
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            ])?;
+            // .ttc 合集 ab_glyph 不支持，所以只挑单体 .ttf 的 CJK 字体
+            let cjk = load_first(&[
+                "/usr/share/fonts/truetype/arphic-gbsn00lp/gbsn00lp.ttf",
+                "/usr/share/fonts/truetype/arphic-uming/uming.ttc",
+                "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+                "/usr/share/fonts/truetype/arphic-bkai00mp/bkai00mp.ttf",
+            ]);
+            if cjk.is_none() {
+                tracing::warn!("没有可用的中日韩字体，标题里的汉字会显示成方框");
+            }
+            Some(TitleFonts { primary, cjk })
+        })
+        .as_ref()
 }
 
 /// 把一行文字光栅化成**预乘 alpha** 的 ARGB8888 位图。
@@ -93,9 +117,26 @@ fn title_font() -> Option<&'static FontVec> {
 /// 为什么预乘：smithay 的 memory render element 按预乘处理 alpha，
 /// 不预乘的话边缘会发灰。
 fn rasterize_title(text: &str, max_w: i32) -> Option<(Vec<u8>, i32, i32)> {
-    let font = title_font()?;
+    let fonts = title_fonts()?;
     let scale = PxScale::from(TITLE_PX);
-    let scaled = font.as_scaled(scale);
+
+    // 逐字选字体：主字体有字形就用主字体，否则用 CJK 回退
+    let pick = |ch: char| -> (&FontVec, u16) {
+        let id = fonts.primary.glyph_id(ch);
+        if id.0 != 0 {
+            return (&fonts.primary, id.0);
+        }
+        if let Some(cjk) = fonts.cjk.as_ref() {
+            let fallback = cjk.glyph_id(ch);
+            if fallback.0 != 0 {
+                return (cjk, fallback.0);
+            }
+        }
+        (&fonts.primary, id.0)
+    };
+    fn scaled_of(font: &FontVec, scale: PxScale) -> ab_glyph::PxScaleFont<&FontVec> {
+        font.as_scaled(scale)
+    }
 
     // 按可用宽度截断（粗略：按平均字宽估算，超出加省略号）
     let max_chars = ((max_w - TITLE_PAD * 2) as f32 / (TITLE_PX * 0.55)).max(1.0) as usize;
@@ -110,7 +151,10 @@ fn rasterize_title(text: &str, max_w: i32) -> Option<(Vec<u8>, i32, i32)> {
 
     let width = (shown
         .chars()
-        .map(|c| scaled.h_advance(font.glyph_id(c)))
+        .map(|c| {
+            let (font, _) = pick(c);
+            scaled_of(font, scale).h_advance(font.glyph_id(c))
+        })
         .sum::<f32>()
         .ceil() as i32)
         .max(1);
@@ -119,6 +163,8 @@ fn rasterize_title(text: &str, max_w: i32) -> Option<(Vec<u8>, i32, i32)> {
     let mut pixels = vec![0u8; (width * height * 4) as usize];
     let mut caret = 0.0f32;
     for ch in shown.chars() {
+        let (font, _) = pick(ch);
+        let scaled = scaled_of(font, scale);
         let glyph_id = font.glyph_id(ch);
         let glyph = glyph_id.with_scale_and_position(scale, ab_glyph::point(caret, scaled.ascent()));
         caret += scaled.h_advance(glyph_id);
