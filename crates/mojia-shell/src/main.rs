@@ -7,6 +7,7 @@ mod client;
 mod desktop_entry;
 mod dock;
 mod drives;
+mod notifications;
 mod overview;
 mod panel;
 mod switcher;
@@ -67,8 +68,17 @@ fn main() {
         let dock = dock::Dock::new(app, shell_client.clone());
         let switcher = switcher::Switcher::new(app);
         let overview = overview::Overview::new(app, shell_client.clone());
+        let notifications = notifications::NotificationCenter::new(app);
+        let notification_rx = notifications::spawn_service();
         panel.present();
         dock.present();
+
+        // 通知：D-Bus 线程 → GTK 主线程
+        glib::spawn_future_local(async move {
+            while let Ok(notification) = notification_rx.recv().await {
+                notifications.push(notification);
+            }
+        });
 
         // 状态推送：主线程消费，避免跨线程碰 GTK
         let panel_update = Rc::clone(&panel);

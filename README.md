@@ -36,6 +36,7 @@
 - Shell：顶栏（工作区指示 / 日期时钟 / **Vitals** / **托盘** / **磁盘菜单** / 窗口列表 popover）、
   底部 Dock（pinned + 运行中的应用）、**Alt-Tab 切换器**、
   **Overview（应用网格 + 搜索 + 窗口缩略图 + 跨工作区拖拽）**、**窗口尺寸/打开动画**
+- **XWayland**（X11 应用）+ **通知守护**（`org.freedesktop.Notifications`）
 - 两者通过 unix socket 控制面交换窗口列表与工作区状态
 - 空闲 CPU = 0，30 个单元测试，clippy 干净
 

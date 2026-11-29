@@ -68,6 +68,15 @@ popup grab 让"外面点一下只关菜单、不穿透"，Esc 由合成器兜底
 
 **验收**：从 greeter 登录 → 中文输入 → 跑 Flatpak 应用 → 截图 → 锁屏 → 注销，全程无鼠标键盘失效。
 
+**进展（第二项）通知守护**：`org.freedesktop.Notifications` 由 `mojia-shell` 提供
+（zbus 跑在独立线程的 tokio runtime 里，收到通知通过 `async_channel` 丢给 GTK 主线程）。
+UI 是 overlay 层右上角的卡片，5 秒自动消失、点一下立即关。
+`GetCapabilities` 返回 body / body-markup / icon-static。
+实测：`notify-send` 发的通知显示在右上角（见 `docs/images/m4-notification.png`）。
+
+> 测试注意：宿主 GNOME 已经占着 `org.freedesktop.Notifications`，所以嵌套开发时要切到
+> **私有 D-Bus 会话**，`scripts/test-notifications.sh` 封装了这件事。
+
 **进展（第一项）**：XWayland 已接入——`XWayland::spawn` 起 rootless XWayland，
 `XWaylandEvent::Ready` 后创建内置 `X11Wm`，X11 窗口走 `XwmHandler`
 （map/configure/unmap/destroy）并复用同一套 `register_window`。
