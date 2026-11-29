@@ -11,7 +11,6 @@ use std::process::Stdio;
 
 use smithay::{
     reexports::calloop::EventLoop,
-    utils::{Logical, Size},
     xwayland::{X11Wm, XWayland, XWaylandEvent},
 };
 use tracing::{error, info, warn};
@@ -56,17 +55,4 @@ pub fn start(
     })?;
 
     Ok(())
-}
-
-impl Mojia {
-    /// X11 窗口的尺寸下发（Wayland 窗口用 xdg_shell 的 configure）
-    pub fn configure_x11(&mut self, window: &smithay::desktop::Window, size: Size<i32, Logical>) {
-        if let Some(surface) = window.x11_surface() {
-            let mut geometry = surface.geometry();
-            geometry.size = size;
-            if let Err(err) = surface.configure(Some(geometry)) {
-                warn!(%err, "配置 X11 窗口失败");
-            }
-        }
-    }
 }

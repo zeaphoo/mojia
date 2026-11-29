@@ -308,20 +308,6 @@ impl Mojia {
         }
     }
 
-    /// Mod+Up / 双击标题栏：最大化 ⇄ 还原
-    pub fn toggle_maximize_focused(&mut self) {
-        let Some(id) = self.focused_id() else {
-            return;
-        };
-        let kind = self.entry(id).map(|entry| entry.managed.kind);
-        match kind {
-            Some(WindowKind::Snapped(SnapZone::Maximized)) | Some(WindowKind::Fullscreen) => {
-                self.unsnap_window(id)
-            }
-            _ => self.snap_window(id, SnapZone::Maximized),
-        }
-    }
-
     // ---------------------------------------------------------------- 工作区
 
     /// 动态工作区：末尾保留一个空工作区，回收尾部空工作区

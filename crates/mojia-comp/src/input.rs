@@ -159,6 +159,13 @@ impl Mojia {
         };
 
         let location = event.position_transformed(output_geo.size) + output_geo.loc.to_f64();
+
+        // Overview 里正在拖动缩略图：只更新位置，不转发给客户端
+        if self.overview_drag.is_some() {
+            self.update_overview_drag(convert::point_to_mj(location.to_i32_round()));
+            return;
+        }
+
         let serial = SERIAL_COUNTER.next_serial();
 
         let pointer = self.seat.get_pointer().unwrap();
@@ -325,7 +332,4 @@ impl Mojia {
         pointer.frame(self);
     }
 
-    pub fn pointer_location(&self) -> Option<Point<f64, Logical>> {
-        self.seat.get_pointer().map(|pointer| pointer.current_location())
-    }
 }

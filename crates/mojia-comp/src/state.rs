@@ -106,6 +106,8 @@ pub struct Mojia {
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
     pub shm_state: ShmState,
+    /// 只用于持有 wl_output/wlr-output-management 的全局，不做读取
+    #[allow(dead_code)]
     pub output_manager_state: OutputManagerState,
     pub seat_state: SeatState<Self>,
     pub data_device_state: DataDeviceState,
@@ -171,7 +173,8 @@ pub enum Hit {
     Layer {
         surface: WlSurface,
         location: Point<f64, Logical>,
-        /// layer surface 是否可以拿键盘焦点（menu/Exclusive/OnDemand）
+        /// layer surface 是否可以拿键盘焦点（menu/Exclusive/OnDemand）；后续给 Esc 路由用
+        #[allow(dead_code)]
         keyboard_interactive: bool,
     },
 }
@@ -545,6 +548,7 @@ impl Mojia {
         ))
     }
 
+    #[allow(dead_code)]
     /// 把指针焦点设置到当前光标下的表面（并返回它）。
     pub fn update_pointer_focus(&mut self) -> Option<(WlSurface, Point<f64, Logical>)> {
         let pointer = self.seat.get_pointer()?;
