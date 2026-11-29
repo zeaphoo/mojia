@@ -173,6 +173,28 @@ pub struct Mojia {
     pub snap_preview: Option<SnapPreview>,
 }
 
+/// 让 X11（XWayland）窗口真正拿到 X 服务器里的键盘焦点。
+///
+/// `KeyboardFocus` 类型必须保持 `WlSurface`（`PopupManager::grab_popup` 写死了这个约束），
+/// 所以没法直接用 smithay 的 `KeyboardTarget for X11Surface`。但那段实现里除了
+/// 给 wl_surface 发 enter 之外，还做了**只有它才会做的事**：`XSetInputFocus`
+/// （以及 GloballyActive 时的 `WM_TAKE_FOCUS`）。缺了这一步，X11 客户端能点能拖、
+/// 但一个按键都收不到（xev 里 KeyPress 计数为 0）。
+///
+/// 这里单独把它调用一次：`set_focus` 负责 seat 的焦点簿记，`enter` 负责 X 侧焦点。
+/// 重复的 `wl_keyboard.enter` 对客户端是幂等的（GDK 只是重新读一遍按键集合）。
+fn focus_x11_window(state: &mut Mojia, window: &Window, serial: smithay::utils::Serial) {
+    use smithay::input::keyboard::KeyboardTarget;
+    let Some(x11) = window.x11_surface().cloned() else {
+        return;
+    };
+    tracing::debug!(window = ?x11.window_id(), "X11 焦点：设置 X 服务器输入焦点");
+    let Some(seat) = state.seat.get_keyboard().map(|_| state.seat.clone()) else {
+        return;
+    };
+    KeyboardTarget::<Mojia>::enter(&x11, &seat, state, Vec::new(), serial);
+}
+
 /// 吸附预览的高亮区域（半透明白，画出"松手后窗口会占哪里"）
 pub const SNAP_PREVIEW_COLOR: [f32; 4] = [0.96, 0.97, 1.0, 0.20];
 
@@ -503,14 +525,21 @@ impl Mojia {
             self.space.raise_element(window, true);
         }
 
-        // 用 `WaylandFocus::wl_surface()`：X11（XWayland）窗口没有 toplevel，
-        // 只看 toplevel 会让 X11 窗口**永远拿不到键盘焦点**（打不了字、也不进快照）。
+        // 用 `WaylandFocus::wl_surface()`：X11 窗口没有 toplevel，但（关联之后）
+        // 有 wl_surface。只看 toplevel 会让 X11 窗口连 wl_keyboard.enter 都收不到。
         use smithay::wayland::seat::WaylandFocus;
         let focused_surface = window
             .as_ref()
             .and_then(|w| w.wl_surface().map(|surface| surface.into_owned()));
 
         keyboard.set_focus(self, focused_surface, serial);
+
+        // X11 窗口还需要把 X 服务器里的输入焦点切过去（详见 focus_x11_window）
+        if let Some(window) = window.as_ref() {
+            if window.x11_surface().is_some() {
+                focus_x11_window(self, window, serial);
+            }
+        }
 
         let focused_id = window.as_ref().and_then(|w| self.id_of(w));
         if let Some(id) = focused_id {
@@ -574,9 +603,7 @@ impl Mojia {
 
     pub fn close_focused(&mut self) {
         if let Some(window) = self.focused_window() {
-            if let Some(toplevel) = window.toplevel() {
-                toplevel.send_close();
-            }
+            close_window(&window);
         }
     }
 
@@ -632,4 +659,18 @@ pub struct ClientState {
 impl ClientData for ClientState {
     fn initialized(&self, _client_id: ClientId) {}
     fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+}
+
+/// 请求关闭一个窗口（Wayland 与 X11 两种实现）。
+///
+/// X11 窗口没有 `toplevel()`，只写 `toplevel().send_close()` 的话
+/// `Mod+Q` / Dock 菜单里的"关闭"对 X11 应用完全无效（黑洞，没有任何提示）。
+pub fn close_window(window: &smithay::desktop::Window) {
+    if let Some(toplevel) = window.toplevel() {
+        toplevel.send_close();
+    } else if let Some(surface) = window.x11_surface() {
+        if let Err(err) = surface.close() {
+            tracing::warn!(%err, "关闭 X11 窗口失败");
+        }
+    }
 }

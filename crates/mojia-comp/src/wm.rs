@@ -697,9 +697,7 @@ impl Mojia {
             }
             ipc::Request::Close { id } => {
                 if let Some(window) = self.window_of(id) {
-                    if let Some(toplevel) = window.toplevel() {
-                        toplevel.send_close();
-                    }
+                    crate::state::close_window(&window);
                 }
             }
             ipc::Request::SwitchWorkspace { index } => self.switch_workspace(index),

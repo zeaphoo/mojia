@@ -67,12 +67,40 @@ let focused_surface = window.wl_surface().map(|s| s.into_owned());
 > 已经回滚 —— 正确的省事办法在 Shell 侧（快照没变就不重建控件）。
 > 教训：*优化要挑"观测不到副作用"的地方；焦点这种跨后端的判定，先别动。*
 
-### 3.2 已知限制：X11 的键盘输入仍未打通
+### 3.2 X11 的键盘输入：三个独立环节，缺一个就打不了字
 
-`wl_surface()` 对 X11 窗口返回 `None`（`xwayland_surface` 的关联还没建立），
-所以 X11 窗口仍然拿不到键盘焦点 —— `Mod+Q` 关不掉 xclock，但鼠标拖动/吸附正常。
-这属于 XWayland 集成待办（需要处理 `XWaylandShellHandler::surface_associated`
-并确认 XWayland 侧发过 `set_serial`），记录在这里而不是假装没有。
+X11（XWayland）窗口打不了字，其实是三件事叠在一起，逐个修完才行：
+
+**(1) 关联是异步的** —— `X11Surface::wl_surface()` 在 `map_window_request` 时还是
+`None`，17ms 后 XWayland 才通过 `xwayland_surface.set_serial` 完成关联。
+那时 `register_window` 早已把键盘焦点设成 `None` 了。修法：实现
+`XWaylandShellHandler::surface_associated`，关联完成后如果这个窗口"该有焦点"
+（焦点栈栈顶），补设一次。
+
+**(2) 光设 `wl_surface` 焦点，X 服务器里的输入焦点不会变** —— smithay 只在
+`KeyboardTarget for X11Surface::enter` 里做 `XSetInputFocus`（GloballyActive 时还要
+发 `WM_TAKE_FOCUS`）。而我们的 `SeatHandler::KeyboardFocus = WlSurface`
+（`PopupManager::grab_popup` 写死了这个约束，改不成自定义枚举），于是那条实现
+永远走不到。修法：`focus_window` 里对 X11 窗口额外调一次
+`KeyboardTarget::<Mojia>::enter(&x11, ...)` —— 它除了发 `XSetInputFocus`，
+还会给 wl_surface 补一次 enter（对客户端幂等）。
+
+**(3) `close_focused` 只认 `toplevel()`** —— 所以 `Mod+Q` / Dock 菜单的"关闭"
+对 X11 应用是黑洞。修法：抽出 `state::close_window()`，X11 走 `x11_surface().close()`。
+
+**验证方式**（值得记下来，因为 X11 这边没有 `WAYLAND_DEBUG` 可用）：
+
+| 想确认 | 手段 |
+|---|---|
+| X 服务器里的输入焦点到底是谁 | 20 行 C：`XGetInputFocus`（`gcc xfocus.c -lX11`）。python-xlib 在 :0 上会因为 randr 扩展初始化报错 |
+| 按键有没有进到 X11 客户端 | `zenity --entry`（**必须 `GDK_BACKEND=x11`**），点进输入框敲字看有没有出现 |
+| 关窗口 | `Mod+Q` 或 Dock 右键"×"，然后 `pgrep` 看进程还在不在 |
+
+> **踩空的一次**：一开始用 `xev` 验证，`KeyPress` 一直是 0，看起来像"还是没修好"。
+> 实际原因是 `xev`/`xclock` 这类老 X 工具**不设 WM_HINTS**，smithay 的 `InputMode`
+> 判定为 `None` 就直接跳过了 `XSetInputFocus`（它们本来也不接受键盘输入）。
+> 换成 zenity（正常 GUI 应用）后立刻就能打字了。
+> 教训：**测试客户端要选"真的会接受键盘输入"的那种**，否则会把自己的修复误判成失败。
 
 ## 4. 下一步（Shell 侧剩下能 nested 验证的）
 

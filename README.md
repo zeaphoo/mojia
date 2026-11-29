@@ -39,7 +39,7 @@
 - Shell：顶栏（工作区指示 / 日期时钟 / **Vitals** / **托盘** / **磁盘菜单** / 窗口列表 popover）、
   底部 Dock（pinned + 运行中的应用）、**Alt-Tab 切换器**、
   **Overview（应用网格 + 搜索 + 窗口缩略图 + 跨工作区拖拽）**、**窗口尺寸/打开动画**
-- **XWayland**（X11 应用）+ **通知守护**（`org.freedesktop.Notifications`）
+- **XWayland**（X11 应用，含键盘焦点与关闭）+ **通知守护**（`org.freedesktop.Notifications`）
 - **锁屏**（`Mod+L`，PAM `login` 服务认证，锁定后快捷键与点击全部屏蔽）
 - **通知中心**（历史 + 未读角标 + 勿扰）、**空闲自动锁**（读 gsettings `idle-delay`）、
   **Dock 右键菜单**（切窗口 / 新建窗口 / 固定或移除）、**Dock 自动隐藏**（`dock.conf` 里

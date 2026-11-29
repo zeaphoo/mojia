@@ -9,6 +9,10 @@ use smithay::{
     desktop::{Window, WindowSurfaceType},
     utils::{Logical, Rectangle},
     wayland::xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
+    reexports::wayland_server::{
+        protocol::wl_surface::WlSurface,
+        Resource as _,
+    },
     xwayland::{
         xwm::{Reorder, ResizeEdge, X11Surface, XwmHandler, XwmId},
         X11Wm,
@@ -21,6 +25,49 @@ use crate::state::Mojia;
 impl XWaylandShellHandler for Mojia {
     fn xwayland_shell_state(&mut self) -> &mut XWaylandShellState {
         &mut self.xwayland_shell_state
+    }
+
+    /// XWayland 把某个 X11 窗口和 wl_surface 关联好了。
+    ///
+    /// **必须实现**：不实现的话 `X11Surface::wl_surface()` 虽然是 smithay 自己填的
+    /// （所以这里不需要再做什么），但关联时机可能晚于我们注册窗口——
+    /// 这里至少打条日志，方便判断"为什么 X11 窗口没有键盘焦点"。
+    fn surface_associated(
+        &mut self,
+        _xwm: XwmId,
+        wl_surface: WlSurface,
+        window: X11Surface,
+    ) {
+        debug!(
+            window = ?window.window_id(),
+            wl_surface = ?wl_surface.id().protocol_id(),
+            "X11 窗口已关联 wl_surface"
+        );
+
+        // **关联是异步的**：`map_window_request` 里 `wl_surface()` 还是 None，
+        // 那时注册窗口/设焦点只能设成 None（X11 窗口于是永远打不了字）。
+        // 关联完成的这一刻，如果这个窗口正该有焦点，就把键盘焦点补上。
+        let wrapped = self
+            .space
+            .elements()
+            .find(|element| {
+                element
+                    .x11_surface()
+                    .map(|candidate| candidate == &window)
+                    .unwrap_or(false)
+            })
+            .cloned();
+        let Some(wrapped) = wrapped else {
+            return;
+        };
+        let should_focus = self
+            .id_of(&wrapped)
+            .map(|id| self.focus_stack.order_snapshot().first() == Some(&id))
+            .unwrap_or(false);
+        if should_focus {
+            debug!("X11 窗口关联完成且应获焦点 → 补设键盘焦点");
+            self.focus_window(Some(wrapped));
+        }
     }
 }
 
@@ -40,6 +87,11 @@ impl XwmHandler for Mojia {
             return;
         }
 
+        debug!(
+            window = ?window.window_id(),
+            wl_surface = ?window.wl_surface().map(|s| s.id().protocol_id()),
+            "X11 窗口的 wl_surface 关联状态"
+        );
         let wrapped = Window::new_x11_window(window.clone());
         // 和 Wayland 窗口走同一套注册逻辑（cascade 位置 / 工作区 / 焦点）
         self.register_window(wrapped.clone());
