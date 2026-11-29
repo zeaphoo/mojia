@@ -1212,11 +1212,15 @@ dependencies = [
  "gio",
  "glib",
  "gtk4",
+ "libc",
+ "memmap2",
  "serde",
  "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "wayland-client",
+ "wayland-protocols-wlr",
  "zbus",
 ]
 

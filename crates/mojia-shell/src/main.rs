@@ -16,6 +16,7 @@ mod panel;
 mod portal;
 mod surface;
 mod switcher;
+mod thumbnail;
 mod tray;
 mod vitals;
 

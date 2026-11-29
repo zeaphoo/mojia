@@ -29,6 +29,15 @@ pub struct WindowInfo {
     pub focused: bool,
     /// "left-half" / "maximized" / …（浮动为 null）
     pub snapped: Option<String>,
+    /// 窗口外框的逻辑矩形（含合成器画的标题栏；Shell 截图预览用它）
+    #[serde(default)]
+    pub x: i32,
+    #[serde(default)]
+    pub y: i32,
+    #[serde(default)]
+    pub width: i32,
+    #[serde(default)]
+    pub height: i32,
 }
 
 /// 合成器状态的快照（每次变化推一份，简单但足够）

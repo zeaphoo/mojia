@@ -640,6 +640,10 @@ impl Mojia {
                     WindowKind::Snapped(zone) => Some(snap_zone_name(zone).to_string()),
                     WindowKind::Fullscreen => Some("fullscreen".to_string()),
                 },
+                x: frame_rect(entry).x,
+                y: frame_rect(entry).y,
+                width: frame_rect(entry).w,
+                height: frame_rect(entry).h,
             })
             .collect();
 
@@ -1539,6 +1543,10 @@ impl Mojia {
                                 WindowKind::Snapped(zone) => Some(snap_zone_name(zone).to_string()),
                                 WindowKind::Fullscreen => Some("fullscreen".to_string()),
                             },
+                            x: frame_rect(entry).x,
+                            y: frame_rect(entry).y,
+                            width: frame_rect(entry).w,
+                            height: frame_rect(entry).h,
                         })
                     })
                     .collect();
@@ -1568,4 +1576,17 @@ pub enum DecorationHit {
     Resize(Window, crate::grabs::resize_grab::ResizeEdge),
     /// 标题栏空白：拖动窗口
     Drag(Window),
+}
+
+/// 窗口外框（含合成器画的标题栏）：截图预览用
+fn frame_rect(entry: &WindowEntry) -> MjRect {
+    let rect = entry.managed.rect;
+    let header = if entry.window.x11_surface().is_some()
+        && !matches!(entry.managed.kind, mojia_wm::WindowKind::Fullscreen)
+    {
+        crate::decorations::HEADER_HEIGHT
+    } else {
+        0
+    };
+    MjRect::new(rect.x, rect.y - header, rect.w, rect.h + header)
 }

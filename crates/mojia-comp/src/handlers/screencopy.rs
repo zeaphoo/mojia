@@ -42,6 +42,14 @@ use crate::state::Mojia;
 pub struct FrameData {
     /// 输出逻辑坐标下的区域
     pub region: Rectangle<i32, Logical>,
+    /// 所属输出的尺寸（判断"是不是整输出"用）
+    pub output_size: smithay::utils::Size<i32, Logical>,
+}
+
+impl FrameData {
+    fn output_size(&self) -> Option<smithay::utils::Size<i32, Logical>> {
+        Some(self.output_size)
+    }
 }
 
 pub fn init(display: &DisplayHandle) {
@@ -131,11 +139,20 @@ fn create_frame(
     let _ = dh;
     let frame = data_init.init(
         frame,
-        FrameData { region },
+        FrameData {
+            region,
+            output_size: geo.size,
+        },
     );
 
-    // 只提供 shm + Argb8888（dmabuf 还没做）
+    // shm 路径（grim 等工具默认用它）
     frame.buffer(wl_shm::Format::Argb8888, width, height, stride);
+    // dmabuf 路径（省掉一次读回 + memcpy）
+    frame.linux_dmabuf(
+        smithay::backend::allocator::Fourcc::Argb8888 as u32,
+        width,
+        height,
+    );
     debug!(width, height, stride, ?region, "创建截图 frame");
 }
 
@@ -179,6 +196,31 @@ fn capture_into(
         return Err("没有后端".into());
     };
 
+    // 客户端给的是 dmabuf 就直接渲进去，不用读回内存
+    if let Ok(dmabuf) = smithay::wayland::dmabuf::get_dmabuf(buffer) {
+        // 区域截图的 dmabuf 目标需要把 scene 偏移到区域原点（还没做）；
+        // 先只支持"整输出"，避免把整幅画面塞进一个小 buffer 里画错。
+        let full_output = data
+            .output_size()
+            .map(|size| data.region.loc == (0, 0).into() && data.region.size == size)
+            .unwrap_or(false);
+        if !full_output {
+            return Err("dmabuf 目前只支持整输出截图（区域截图请用 shm）".into());
+        }
+        let dmabuf = dmabuf.clone();
+        backend.capture_region_to_dmabuf(state, data.region, &dmabuf)?;
+        let elapsed = state.start_time.elapsed();
+        let secs = elapsed.as_secs();
+        frame.flags(zwlr_screencopy_frame_v1::Flags::empty());
+        frame.ready(
+            (secs >> 32) as u32,
+            secs as u32,
+            elapsed.subsec_nanos(),
+        );
+        debug!("截图完成（dmabuf）");
+        return Ok(());
+    }
+
     // 后端可能正好在渲染（借用冲突），这时候失败让客户端重试即可
     let capture = backend.capture_region(state, data.region)?;
 
@@ -187,7 +229,10 @@ fn capture_into(
     let secs = elapsed.as_secs();
     let nsecs = elapsed.subsec_nanos();
 
-    let result = smithay::wayland::shm::with_buffer_contents(buffer, |ptr, len, info| {
+    // 注意：必须用 `with_buffer_contents_mut` —— 只读版本给的是只读映射，
+    // 往里写会落到私有副本上（客户端永远看不到），这正是"截图数据正确但
+    // Shell 拿到的缩略图是全黑"的根因。
+    let result = smithay::wayland::shm::with_buffer_contents_mut(buffer, |ptr, len, info| {
         if info.width as usize != capture.width as usize
             || info.height as usize != capture.height as usize
         {
@@ -205,8 +250,7 @@ fn capture_into(
         if len < dst_stride * capture.height as usize {
             return Err("客户端 buffer 太短".into());
         }
-        // 客户端给的是 &[u8]，但 screencopy 的语义就是"往里写"
-        let dst = ptr as *mut u8;
+        let dst = ptr;
         for row in 0..capture.height as usize {
             unsafe {
                 std::ptr::copy_nonoverlapping(

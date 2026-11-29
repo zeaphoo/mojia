@@ -438,3 +438,26 @@ popover > arrow {
 .dock-menu-row {
   min-width: 200px;
 }
+
+/* ---------------- Dock 悬停预览 ---------------- */
+
+.dock-preview-popover {
+  padding: 0;
+  background-color: transparent;
+}
+
+.dock-preview {
+  background-color: rgba(26, 28, 34, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  padding: 6px;
+}
+
+.dock-preview-image {
+  border-radius: 6px;
+}
+
+.dock-preview-title {
+  font-size: 11px;
+  color: rgba(240, 242, 248, 0.85);
+}

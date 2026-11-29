@@ -28,6 +28,14 @@ pub trait BackendHandle {
         state: &mut crate::state::Mojia,
         region: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
     ) -> Result<CaptureFrame, String>;
+
+    /// 把区域直接渲染进客户端给的 dmabuf（省掉"读回 + memcpy"）。
+    fn capture_region_to_dmabuf(
+        &self,
+        state: &mut crate::state::Mojia,
+        region: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
+        dmabuf: &Dmabuf,
+    ) -> Result<(), String>;
 }
 
 /// 一帧截图的像素数据

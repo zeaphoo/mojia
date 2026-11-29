@@ -132,15 +132,57 @@ let pixels = renderer.map_texture(&mapping)?;
 | `capture_output`（整输出） | ✅ 实测 2560×1600 / stride 10240 |
 | `capture_output_region`（区域） | ✅ 实测 320×220 逻辑区域 → 640×440 像素 |
 | shm + `Argb8888` | ✅ |
-| dmabuf buffer | ❌ 回 `failed`（grim 默认走 shm，不受影响） |
+| dmabuf buffer | 实现但**未验证**；且只支持整输出（区域要偏移，暂不支持） |
 | `overlay_cursor` 标志 | 忽略：**总是**把光标画进截图 |
 | `copy_with_damage` | 按整帧处理（不发增量 `buffer` 事件） |
 | 多输出 | 只截请求的那个输出；`capture_output_region` 的坐标按该输出的逻辑坐标解释 |
 
-### 6.5 下一步
+### 6.5 Dock 悬停缩略图（已落地）
 
-1. dmabuf buffer 支持（`renderer.bind(&dmabuf)` 直接渲进去，免一次内存拷贝）
-2. `overlay_cursor` 传 1 时不画光标
-3. 有了"渲染到指定 buffer"这块，就可以照 docs 里的方案 A 实现
+![Dock 悬停预览](images/m4-dock-thumbnail.png)
+
+截图能用了，Dock 的悬停预览就顺手接通了：
+
+1. **快照补窗口几何**：`WindowInfo` 加 `x/y/width/height`（外框矩形，X11 窗口连
+   标题栏一起算），Shell 才知道该截屏幕哪一块。
+2. **Shell 自己连一条 Wayland 连接**（`mojia-shell/src/thumbnail.rs`）：
+   GDK 不暴露任意 wlr 协议，与其去掏 `wl_display` 劫持它的事件队列，不如新开一条
+   连接——多一条客户端连接对合成器没有额外负担，也完全不干扰 GTK。
+   截图在工作线程里做（`roundtrip` 是阻塞的），结果走 `async_channel` 回主线程。
+3. **Dock 悬停 350ms 后抓图** → `gdk::MemoryTexture` → `GtkPicture` → popover。
+   鼠标快速划过一排图标时不会做无用截图（延迟 + 代次号丢弃过期结果）。
+
+#### 这轮踩的两个坑（都很隐蔽）
+
+**① ShmBuffer 必须用 `with_buffer_contents_mut`**
+用只读版本 `with_buffer_contents` 拿到 `&[u8]` 再强转写，数据会写进**私有映射**，
+客户端永远读不到 —— 现象是"合成器里像素明明是对的（抽样 sum 对得上），
+Shell 拿到的却全黑"。这个坑花的时间最久。
+
+**② 区域截图的 y 坐标要从底边量**
+`copy_texture` 的坐标是纹理坐标（自下而上），但我们按"从上往下"的屏幕坐标去取，
+结果拿到的是一块空背景 + 一条边框线。正确做法：
+
+```rust
+let y_px = texture_height - (region_top_y_px + region_height_px);
+```
+
+整输出截图不受影响（整块都取，最后统一翻行），所以第一版测整屏是好的、
+一测区域就错位 —— 这类"只在部分用例暴露"的坐标系问题最费时间。
+
+**③ GTK popover 不能复用 + 不能挂到窗口上**
+- `unparent()` 之后再 `set_parent()`，后续 `popup()` 会静默失败（`is_visible()` 为 false）
+- 挂到 toplevel 窗口本身算不出锚点，同样弹不出来
+- 最后按右键菜单的成功做法：**每次悬停新建一个 popover，挂到图标容器上**
+
+还有一条：`popup()` 会触发 enter/leave 事件，回调里会 `borrow()` 同一格
+`RefCell` —— 跨 GTK 调用持有 `RefMut` 会 panic（`RefCell already mutably borrowed`）。
+现在都是"取出控件 → 释放借用 → 再调 GTK"。
+
+### 6.6 下一步
+
+1. `overlay_cursor` 传 1 时不画光标（现在是永远带光标）
+2. dmabuf 目前只支持整输出（区域会偏移，见下方限制）
+3. 有了"渲染到指定 buffer"这块，就可以照方案 A 实现
    `ext-image-copy-capture` 的 **per-window source** → Dock 悬停预览拿到的就是
-   纯窗口纹理（不受遮挡影响）
+   纯窗口纹理（**不受遮挡影响**，现在被别的窗口盖住会连遮挡一起截进来）

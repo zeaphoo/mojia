@@ -25,6 +25,15 @@ pub struct WindowInfo {
     pub focused: bool,
     #[serde(default)]
     pub snapped: Option<String>,
+    /// 窗口外框的逻辑矩形（合成器算好，截图预览用）
+    #[serde(default)]
+    pub x: i32,
+    #[serde(default)]
+    pub y: i32,
+    #[serde(default)]
+    pub width: i32,
+    #[serde(default)]
+    pub height: i32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

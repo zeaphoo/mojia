@@ -24,6 +24,12 @@ const ICON_SIZE: i32 = 32;
 
 pub struct Dock {
     window: gtk::Window,
+    /// 悬停预览（懒创建：popover 必须在窗口 realize 之后建，否则 popup 静默失败）
+    preview: RefCell<Option<Preview>>,
+    /// 截图请求的发送端（工作线程消费）
+    capture: std::sync::mpsc::Sender<crate::thumbnail::CaptureRequest>,
+    /// 悬停代次：鼠标移开/换图标后，旧的截图结果要丢掉
+    preview_generation: std::cell::Cell<u64>,
     items: gtk::Box,
     client: Client,
     latest: Rc<RefCell<Snapshot>>,
@@ -46,6 +52,8 @@ impl Dock {
         items.set_valign(gtk::Align::Center);
         window.set_child(Some(&items));
 
+
+
         let menu = gtk::Popover::new();
         menu.add_css_class("dock-menu");
         menu.set_has_arrow(false);
@@ -55,8 +63,15 @@ impl Dock {
             mode: read_dock_autohide(),
         });
 
+        let capture = crate::thumbnail::spawn_worker(
+            std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "mojia-0".into()),
+        );
+
         let dock = Rc::new(Dock {
             window,
+            preview: RefCell::new(None),
+            capture,
+            preview_generation: std::cell::Cell::new(0),
             items,
             client,
             latest: Rc::new(RefCell::new(Snapshot::default())),
@@ -148,6 +163,9 @@ impl Dock {
 
             // 运行中 → 激活；没运行 → 启动
             let client = self.client.clone();
+            let running_ids: Vec<u64> = running_app
+                .map(|app| app.windows.iter().map(|(id, _)| *id).collect())
+                .unwrap_or_default();
             let first_id = running_app.and_then(|app| app.windows.first().map(|(id, _)| *id));
             let entry_for_launch = entry.clone();
             button.connect_clicked(move |_| match first_id {
@@ -173,6 +191,8 @@ impl Dock {
                 running_app.map(|app| app.windows.clone()).unwrap_or_default(),
             );
 
+            // 悬停预览（缩略图）
+            self.install_hover_preview(&cell, &name, &running_ids);
             // 拖拽重排（只有 pinned 项可重排）
             self.install_reorder_drag(&cell, desktop_id);
             self.items.append(&cell);
@@ -239,6 +259,8 @@ impl Dock {
                 .find(|entry| entry.match_key() == app.app_id);
             let cell = gtk::Box::new(gtk::Orientation::Vertical, 0);
             cell.append(&button);
+            let window_ids: Vec<u64> = app.windows.iter().map(|(id, _)| *id).collect();
+            self.install_hover_preview(&cell, &app.app_id, &window_ids);
             self.install_context_menu(
                 &cell,
                 &app.app_id,
@@ -387,6 +409,168 @@ impl Dock {
         cell.add_controller(gesture);
     }
 
+    /// 悬停预览：停 350ms 后抓一张缩略图，显示在图标上方
+    fn install_hover_preview(&self, cell: &gtk::Box, name: &str, windows: &[u64]) {
+        if windows.is_empty() {
+            return; // 没运行的图标没什么可预览
+        }
+
+        let motion = gtk::EventControllerMotion::new();
+        // 捕获阶段：子控件（GtkButton）可能先把事件认领掉
+        motion.set_propagation_phase(gtk::PropagationPhase::Capture);
+
+        let me = self.me.borrow().clone();
+        let cell_enter = cell.clone();
+        let name = name.to_string();
+        let windows = windows.to_vec();
+        motion.connect_enter(move |_, _, _| {
+            if let Some(dock) = me.upgrade() {
+                dock.schedule_preview(&cell_enter, &name, &windows);
+            }
+        });
+
+        let me = self.me.borrow().clone();
+        motion.connect_leave(move |_| {
+            if let Some(dock) = me.upgrade() {
+                dock.stop_preview();
+            }
+        });
+
+        cell.add_controller(motion);
+    }
+
+    fn schedule_preview(&self, cell: &gtk::Box, name: &str, windows: &[u64]) {
+        tracing::debug!(name, ?windows, "开始抓悬停缩略图");
+        let generation = self.preview_generation.get() + 1;
+        self.preview_generation.set(generation);
+
+        // 取第一个窗口的当前几何（截图要抓屏幕上那块）
+        let Some(window) = self
+            .latest
+            .borrow()
+            .windows
+            .iter()
+            .find(|window| window.id == windows[0])
+            .cloned()
+        else {
+            tracing::debug!(?windows, "快照里找不到这个窗口");
+            return;
+        };
+        if window.width <= 0 || window.height <= 0 {
+            tracing::debug!(width = window.width, height = window.height, "窗口几何无效");
+            return;
+        }
+
+        let (reply_tx, reply_rx) = async_channel::bounded(1);
+        let request = crate::thumbnail::CaptureRequest {
+            x: window.x,
+            y: window.y,
+            width: window.width,
+            height: window.height,
+            reply: reply_tx,
+        };
+        if self.capture.send(request).is_err() {
+            tracing::warn!("缩略图线程已退出");
+            return;
+        }
+        tracing::debug!(x = window.x, y = window.y, width = window.width, height = window.height, "已提交截图请求");
+
+        let me = self.me.borrow().clone();
+        let cell = cell.clone();
+        let name = name.to_string();
+        let delay = std::time::Duration::from_millis(350);
+
+        // 延迟 350ms 再看结果：鼠标快速划过一排图标时不做无用截图
+        glib::timeout_add_local_once(delay, move || {
+            let Some(dock) = me.upgrade() else {
+                return;
+            };
+            if dock.preview_generation.get() != generation {
+                return;
+            }
+            let dock_for_future = Rc::clone(&dock);
+
+            glib::spawn_future_local(async move {
+                let image = match reply_rx.recv().await {
+                    Ok(image) => image,
+                    Err(err) => {
+                        tracing::debug!(%err, "缩略图结果通道关闭");
+                        return;
+                    }
+                };
+                if dock_for_future.preview_generation.get() != generation {
+                    return;
+                }
+
+                // 缩略图最大 360x220，保持比例
+                let width = image.width.clamp(80, 360);
+                let height = (image.height as f64 * width as f64 / image.width as f64) as i32;
+
+                let texture = gtk::gdk::MemoryTexture::new(
+                    image.width,
+                    image.height,
+                    gtk::gdk::MemoryFormat::R8g8b8a8,
+                    &glib::Bytes::from_owned(image.pixels),
+                    (image.width * 4) as usize,
+                );
+                dock_for_future.show_preview(
+                    &cell,
+                    &name,
+                    texture.upcast_ref(),
+                    width,
+                    height.max(60),
+                );
+            });
+        });
+    }
+
+    /// 显示悬停预览。
+    ///
+    /// 每次都**新建**一个 popover（和右键菜单一样的做法）：复用同一个 popover 时，
+    /// `unparent()` 之后再 `set_parent()` 会让后续 `popup()` 静默失败（实测），
+    /// 而挂到窗口本身又算不出锚点。新建成本很低（几个控件）。
+    fn show_preview(
+        &self,
+        cell: &gtk::Box,
+        name: &str,
+        texture: &gtk::gdk::Texture,
+        width: i32,
+        height: i32,
+    ) {
+        let picture = gtk::Picture::new();
+        picture.add_css_class("dock-preview-image");
+        picture.set_paintable(Some(texture));
+        picture.set_size_request(width, height);
+
+        let title = gtk::Label::new(Some(name));
+        title.add_css_class("dock-preview-title");
+
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        content.add_css_class("dock-preview");
+        content.append(&picture);
+        content.append(&title);
+
+        let popover = gtk::Popover::new();
+        popover.add_css_class("dock-preview-popover");
+        popover.set_has_arrow(false);
+        popover.set_child(Some(&content));
+        popover.set_parent(cell);
+        popover.popup();
+        tracing::debug!(visible = popover.is_visible(), "显示缩略图预览");
+
+        *self.preview.borrow_mut() = Some(Preview { popover });
+    }
+
+    fn stop_preview(&self) {
+        self.preview_generation.set(self.preview_generation.get() + 1);
+        // 先取出再销毁：popdown 也会触发事件，持有借用会重入
+        let preview = self.preview.borrow_mut().take();
+        if let Some(preview) = preview {
+            preview.popover.popdown();
+            preview.popover.unparent();
+        }
+    }
+
     /// 给 pinned 图标装"拖拽重排"：把 A 拖到 B 上 = A 插到 B 前面
     fn install_reorder_drag(&self, cell: &gtk::Box, desktop_id: &str) {
         let source = gtk::DragSource::new();
@@ -456,6 +640,11 @@ impl Dock {
         let snapshot = self.latest.borrow().clone();
         self.rebuild(&snapshot);
     }
+}
+
+/// 当前显示中的悬停预览
+struct Preview {
+    popover: gtk::Popover,
 }
 
 /// 一个运行中的应用（按 app_id 归并后的）

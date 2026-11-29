@@ -121,18 +121,18 @@ impl BackendHandle for WinitHandle {
                 .map_err(|err| format!("渲染到离屏纹理失败：{err}"))?;
         }
 
-        // 请求的区域（逻辑）→ 纹理坐标
+        // 请求的区域（逻辑）→ 纹理坐标。
+        // **y 要从底边量**：GL 纹理原点在左下，`copy_texture` 也按纹理坐标（自下而上）
+        // 解释区域；只按"从上往下"的 y 去取，会取到画面另一头（踩过：
+        // 窗口缩略图拿到的是一块空背景 + 一条边框线）。
+        let width_px = (region.size.w as f64 * scale.x).round().max(1.0) as i32;
+        let height_px = (region.size.h as f64 * scale.y).round().max(1.0) as i32;
+        let x_px = (region.loc.x as f64 * scale.x).round() as i32;
+        let y_top = (region.loc.y as f64 * scale.y).round() as i32;
+        let y_px = window_size.h - (y_top + height_px);
         let physical = smithay::utils::Rectangle::<i32, smithay::utils::Buffer>::new(
-            (
-                (region.loc.x as f64 * scale.x).round() as i32,
-                (region.loc.y as f64 * scale.y).round() as i32,
-            )
-                .into(),
-            (
-                (region.size.w as f64 * scale.x).round().max(1.0) as i32,
-                (region.size.h as f64 * scale.y).round().max(1.0) as i32,
-            )
-                .into(),
+            (x_px, y_px).into(),
+            (width_px, height_px).into(),
         );
 
         let mapping = renderer
@@ -163,6 +163,76 @@ impl BackendHandle for WinitHandle {
             height: physical.size.h,
             pixels,
         })
+    }
+
+    fn capture_region_to_dmabuf(
+        &self,
+        state: &mut Mojia,
+        region: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
+        dmabuf: &Dmabuf,
+    ) -> Result<(), String> {
+        let mut dmabuf = dmabuf.clone();
+        use smithay::backend::renderer::{
+            damage::OutputDamageTracker, element::AsRenderElements, Bind,
+        };
+
+        let mut backend_ref = self
+            .0
+            .try_borrow_mut()
+            .map_err(|_| "渲染器正忙".to_string())?;
+
+        let output = state
+            .space
+            .outputs()
+            .next()
+            .cloned()
+            .ok_or_else(|| "没有输出".to_string())?;
+        let output_geo = state
+            .space
+            .output_geometry(&output)
+            .ok_or_else(|| "输出没有几何".to_string())?;
+        let scale = Scale::from(output.current_scale().fractional_scale().max(1.0));
+        let now = std::time::Instant::now();
+
+        let cursor_pos = state
+            .seat
+            .get_pointer()
+            .map(|pointer| pointer.current_location())
+            .unwrap_or_default();
+        let cursor_location =
+            (cursor_pos.to_physical(scale) - state.pointer_element.hotspot().to_f64()).to_i32_round();
+
+        let (renderer, _framebuffer) = backend_ref
+            .bind()
+            .map_err(|err| format!("绑定窗口帧缓冲失败：{err}"))?;
+
+        let mut custom: Vec<CustomRenderElements<GlesRenderer>> = Vec::new();
+        custom.extend(
+            state
+                .pointer_element
+                .render_elements(renderer, cursor_location, scale, 1.0),
+        );
+        let elements = crate::scene::scene_elements(
+            renderer,
+            &output,
+            output_geo,
+            scale,
+            state,
+            |window| state.window_transform(window, now),
+            custom,
+        );
+
+        // dmabuf 目标：直接把整幅输出渲进去
+        let mut framebuffer = renderer
+            .bind(&mut dmabuf)
+            .map_err(|err| format!("绑定 dmabuf 失败：{err}"))?;
+        let mut tracker = OutputDamageTracker::from_output(&output);
+        tracker
+            .render_output(renderer, &mut framebuffer, 0, &elements, CLEAR_COLOR)
+            .map_err(|err| format!("渲染到 dmabuf 失败：{err}"))?;
+
+        let _ = region;
+        Ok(())
     }
 
     fn import_dmabuf(&self, dmabuf: &Dmabuf, notifier: ImportNotifier) {
