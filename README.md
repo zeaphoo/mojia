@@ -29,7 +29,8 @@
 | [docs/11-m4-lock.md](docs/11-m4-lock.md) | **M4（三）锁屏**：合成器权威的锁定状态、自研协议、PAM 认证与踩坑 |
 | [docs/12-m4-shell-polish.md](docs/12-m4-shell-polish.md) | **M4（四）Shell 完善**：通知中心、Dock 右键菜单、空闲自动锁，以及两个隐蔽 bug |
 | [docs/13-m4-dock.md](docs/13-m4-dock.md) | **M4（五）Dock**：自动隐藏（三策略）、拖拽重排；X11 焦点判定的坑 |
-| [docs/14-m4-ssd.md](docs/14-m4-ssd.md) | **M4（六）X11 SSD**：自绘标题栏（标题文字 + 关闭/最大化 + 拖动） |
+| [docs/14-m4-ssd.md](docs/14-m4-ssd.md) | **M4（六）X11 SSD**：自绘标题栏（标题文字 + 关闭/最大化 + 拖动 + 边框缩放） |
+| [docs/15-capture-plan.md](docs/15-capture-plan.md) | **下一步计划**：窗口缩略图/截图捕获的三条路径调研与实施要点 |
 
 ## 当前状态
 
