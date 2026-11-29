@@ -640,3 +640,111 @@ impl Mojia {
         }
     }
 }
+
+impl Mojia {
+    // ---------------------------------------------------------------- 窗口切换器（Alt-Tab）
+
+    /// 当前工作区、按 MRU 顺序排列的窗口
+    fn mru_windows(&self) -> Vec<WindowId> {
+        let active = self.workspaces.active();
+        let visible = self.visible_on(active);
+        let mut ordered: Vec<WindowId> = Vec::new();
+        for id in self.focus_stack.order_snapshot() {
+            if visible.contains(&id) {
+                ordered.push(id);
+            }
+        }
+        // 焦点栈里没有的（理论上不会）补在后面
+        for id in visible {
+            if !ordered.contains(&id) {
+                ordered.push(id);
+            }
+        }
+        ordered
+    }
+
+    /// `Mod+Tab`：第一次打开切换器，之后每次推进选择
+    pub fn open_or_advance_switcher(&mut self, forward: bool) {
+        let windows = self.mru_windows();
+        if windows.is_empty() {
+            return;
+        }
+
+        match self.switcher.as_mut() {
+            Some(switcher) => {
+                let len = switcher.windows.len();
+                switcher.selected = if forward {
+                    (switcher.selected + 1) % len
+                } else {
+                    (switcher.selected + len - 1) % len
+                };
+            }
+            None => {
+                let len = windows.len();
+                let selected = if len <= 1 {
+                    0
+                } else if forward {
+                    1
+                } else {
+                    len - 1
+                };
+                self.switcher = Some(crate::state::SwitcherState { windows, selected });
+                tracing::debug!(len, selected, "打开窗口切换器");
+            }
+        }
+
+        self.publish_switcher();
+    }
+
+    /// 修饰键松开 / 回车：把选择落实成焦点
+    pub fn commit_switcher(&mut self) {
+        let Some(switcher) = self.switcher.take() else {
+            return;
+        };
+        if let Some(id) = switcher.windows.get(switcher.selected).copied() {
+            tracing::debug!(id, "切换器提交");
+            self.focus_window(self.window_of(id));
+        }
+        self.publish_switcher();
+    }
+
+    /// Esc：取消
+    pub fn cancel_switcher(&mut self) {
+        if self.switcher.take().is_some() {
+            self.publish_switcher();
+        }
+    }
+
+    /// 把切换器状态推给 Shell（空列表 = 收起）
+    pub fn publish_switcher(&mut self) {
+        let Some(control) = self.control.as_ref() else {
+            return;
+        };
+
+        match self.switcher.as_ref() {
+            Some(switcher) => {
+                let windows = switcher
+                    .windows
+                    .iter()
+                    .filter_map(|id| {
+                        let entry = self.entry(*id)?;
+                        Some(ipc::WindowInfo {
+                            id: entry.id,
+                            app_id: entry.app_id.clone(),
+                            title: entry.title.clone(),
+                            workspace: entry.managed.workspace,
+                            focused: Some(entry.id) == self.focused_id(),
+                            snapped: match entry.managed.kind {
+                                WindowKind::Floating => None,
+                                WindowKind::Snapped(zone) => Some(snap_zone_name(zone).to_string()),
+                                WindowKind::Fullscreen => Some("fullscreen".to_string()),
+                            },
+                        })
+                    })
+                    .collect();
+                control.publish_switcher(windows, Some(switcher.selected));
+            }
+            None => control.publish_switcher(Vec::new(), None),
+        }
+    }
+}

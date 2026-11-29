@@ -194,3 +194,30 @@ popover > arrow {
   font-size: 11px;
   color: rgba(230, 232, 239, 0.6);
 }
+
+/* Alt-Tab 切换器 */
+.mojia-switcher {
+  background-color: rgba(20, 22, 28, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 14px;
+}
+
+.switcher-items {
+  padding: 16px 18px;
+}
+
+.switcher-item {
+  padding: 12px;
+  border-radius: 10px;
+  min-width: 96px;
+}
+
+.switcher-item.selected {
+  background-color: rgba(255, 122, 69, 0.22);
+  border: 1px solid rgba(255, 122, 69, 0.6);
+}
+
+.switcher-title {
+  font-size: 12px;
+  color: rgba(230, 232, 239, 0.9);
+}

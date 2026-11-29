@@ -63,6 +63,17 @@ impl ModKey {
         }
     }
 
+    /// 这个 keysym 是不是该修饰键本身（用于检测"修饰键松开"）
+    pub fn matches_keysym(self, sym: smithay::input::keyboard::Keysym) -> bool {
+        use smithay::input::keyboard::keysyms;
+        let raw = sym.raw();
+        match self {
+            ModKey::Super => raw == keysyms::KEY_Super_L || raw == keysyms::KEY_Super_R,
+            ModKey::Alt => raw == keysyms::KEY_Alt_L || raw == keysyms::KEY_Alt_R,
+            ModKey::Ctrl => raw == keysyms::KEY_Control_L || raw == keysyms::KEY_Control_R,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             ModKey::Super => "Super",
@@ -99,6 +110,8 @@ pub struct Mojia {
     pub control: Option<ipc::ControlServer>,
     /// 当前持有 grab 的 popup（用于 Esc 关闭菜单）
     pub active_popup: Option<smithay::desktop::PopupKind>,
+    /// Alt-Tab 切换器的状态（打开的瞬间到修饰键松开）
+    pub switcher: Option<SwitcherState>,
     pub dmabuf_global: Option<DmabufGlobal>,
     pub dmabuf_feedback: Option<DmabufFeedback>,
 
@@ -145,6 +158,13 @@ pub enum Hit {
         /// layer surface 是否可以拿键盘焦点（menu/Exclusive/OnDemand）
         keyboard_interactive: bool,
     },
+}
+
+/// Alt-Tab 切换器：按 MRU 顺序列出当前工作区的窗口
+#[derive(Debug, Clone)]
+pub struct SwitcherState {
+    pub windows: Vec<WindowId>,
+    pub selected: usize,
 }
 
 pub struct SnapPreview {
@@ -195,6 +215,7 @@ impl Mojia {
             layer_shell_state,
             control: None,
             active_popup: None,
+            switcher: None,
             dmabuf_global: None,
             dmabuf_feedback: None,
             cursor_status: CursorImageStatus::default_named(),

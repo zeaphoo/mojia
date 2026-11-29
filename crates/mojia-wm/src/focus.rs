@@ -39,6 +39,11 @@ impl FocusStack {
         self.order.insert(0, id);
     }
 
+    /// 只读快照（MRU 顺序，最近的在前）
+    pub fn order_snapshot(&self) -> Vec<WindowId> {
+        self.order.clone()
+    }
+
     /// 窗口销毁
     pub fn remove(&mut self, id: WindowId) {
         self.order.retain(|&entry| entry != id);

@@ -54,6 +54,38 @@ impl Mojia {
 
         let keyboard = self.seat.get_keyboard().unwrap();
         keyboard.input::<(), _>(self, keycode, key_state, serial, time, |state, modifiers, key| {
+            let sym = key.raw_latin_sym_or_raw_current_sym();
+
+            // ---- 窗口切换器打开期间：键盘由合成器独占 ----
+            if state.switcher.is_some() {
+                if let Some(sym) = sym {
+                    if key_state == KeyState::Released {
+                        // 松开修饰键 = 提交（这是 Alt-Tab 的标准手感）
+                        if state.mod_key.matches_keysym(sym) {
+                            state.commit_switcher();
+                            return FilterResult::Intercept(());
+                        }
+                        return FilterResult::Forward;
+                    }
+                    match sym.raw() {
+                        keysyms::KEY_Escape => {
+                            state.cancel_switcher();
+                            return FilterResult::Intercept(());
+                        }
+                        keysyms::KEY_Return | keysyms::KEY_KP_Enter => {
+                            state.commit_switcher();
+                            return FilterResult::Intercept(());
+                        }
+                        keysyms::KEY_Tab => {
+                            state.open_or_advance_switcher(!modifiers.shift);
+                            return FilterResult::Intercept(());
+                        }
+                        _ => return FilterResult::Forward,
+                    }
+                }
+                return FilterResult::Forward;
+            }
+
             if key_state != KeyState::Pressed {
                 return FilterResult::Forward;
             }
@@ -90,7 +122,7 @@ impl Mojia {
 
         match raw {
             keysyms::KEY_q => self.close_focused(),
-            keysyms::KEY_Tab => self.focus_mru(!shift),
+            keysyms::KEY_Tab => self.open_or_advance_switcher(!shift),
             keysyms::KEY_Escape => {
                 tracing::info!("收到退出快捷键，合成器退出");
                 self.loop_signal.stop();

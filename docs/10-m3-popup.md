@@ -164,6 +164,33 @@ GTK 只持有 label，不持有我们的 `Rc`。结果定时器第一次 `weak.u
 
 实测：点 Dock 里 pinned 的计算器 → 窗口出现（`org.gnome.Calculator / 计算器`）。
 
+## 第六个交付：Alt-Tab 切换器
+
+![switcher](images/m3-switcher.png)
+
+键位由**合成器独占**，UI 由 **Shell** 画，两边通过控制面同步：
+
+| 时刻 | 谁 | 做什么 |
+|---|---|---|
+| `Mod+Tab` 第一次 | 合成器 | 按 MRU 取当前工作区的窗口列表，`selected=1`，推 `{"event":"switcher",...}` |
+| 继续按 Tab | 合成器 | `selected = (selected+1) % len`，再推 |
+| **松开修饰键** | 合成器 | 提交：聚焦选中窗口，推空列表 |
+| `Esc` / `Enter` | 合成器 | 取消 / 提交 |
+| 收到消息 | Shell | overlay 层的 layer surface，横排卡片，选中项高亮；空列表就隐藏 |
+
+为什么键位必须在合成器：客户端拿不到"修饰键是否还按着"这个信息，切换器的开/关完全由
+输入状态决定。**Renderer 分工仍然是"合成器管时间轴、Shell 管像素"**。
+
+实测（`Mod=Ctrl`）：
+
+```
+Ctrl+Tab   → 打开窗口切换器 len=2 selected=1
+（松开 Ctrl）→ 切换器提交 id=2 → 焦点窗口变成 org.gnome.clocks → 切换器 count=0 收起
+```
+
+踩到的坑：**XTEST 注入的按键要求嵌套窗口先拿到 X 输入焦点**。不先点一下窗口，
+按键会全部落到宿主窗口上，表现就是"按 Ctrl+Tab 毫无反应"，很容易误判成功能没实现。
+
 ## 下一步（M3 剩余部分）
 
 1. **panel items**：托盘（StatusNotifierItem）、输入法指示（fcitx5/IBus D-Bus）、Vitals、磁盘菜单、农历时钟。

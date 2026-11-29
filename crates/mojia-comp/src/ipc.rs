@@ -57,7 +57,14 @@ pub enum Request {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum ServerMessage {
+    /// 普通状态快照
     State { snapshot: Snapshot },
+    /// 窗口切换器（Alt-Tab）：`windows` 为空表示关闭
+    Switcher {
+        windows: Vec<WindowInfo>,
+        #[serde(default)]
+        selected: Option<usize>,
+    },
 }
 
 /// 每个连接的写端
@@ -134,10 +141,23 @@ impl ControlServer {
             }
         };
 
+        // 只把 State 记成"最新快照"，新连接重连时不需要重放瞬态的切换器状态
         if let Ok(mut latest) = self.latest.lock() {
             *latest = message.clone();
         }
 
+        self.broadcast(message);
+    }
+
+    /// 推送窗口切换器状态（`windows` 为空表示收起）
+    pub fn publish_switcher(&self, windows: Vec<WindowInfo>, selected: Option<usize>) {
+        match serde_json::to_string(&ServerMessage::Switcher { windows, selected }) {
+            Ok(message) => self.broadcast(message),
+            Err(err) => warn!(%err, "序列化切换器状态失败"),
+        }
+    }
+
+    fn broadcast(&self, message: String) {
         let mut clients = self.clients.lock().unwrap();
         clients.retain(|sender| sender.send(message.clone()).is_ok());
     }

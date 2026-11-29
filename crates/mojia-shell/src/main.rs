@@ -8,6 +8,7 @@ mod desktop_entry;
 mod dock;
 mod drives;
 mod panel;
+mod switcher;
 mod tray;
 mod vitals;
 
@@ -16,7 +17,7 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc};
 use gtk::prelude::*;
 use gtk4_layer_shell::is_supported;
 
-use client::Client;
+use client::{Client, ShellMessage};
 
 const STYLE: &str = include_str!("style.css");
 
@@ -63,17 +64,27 @@ fn main() {
 
         let panel = panel::Panel::new(app, shell_client.clone());
         let dock = dock::Dock::new(app, shell_client.clone());
+        let switcher = switcher::Switcher::new(app);
         panel.present();
         dock.present();
 
         // 状态推送：主线程消费，避免跨线程碰 GTK
         let panel_update = Rc::clone(&panel);
         let dock_update = Rc::clone(&dock);
+        let switcher_update = Rc::clone(&switcher);
         glib::spawn_future_local(async move {
-            while let Ok(snapshot) = snapshots.recv().await {
-                tracing::debug!(windows = snapshot.windows.len(), ws = snapshot.workspace, "收到快照");
-                panel_update.update(snapshot.clone());
-                dock_update.update(snapshot);
+            while let Ok(message) = snapshots.recv().await {
+                match message {
+                    ShellMessage::Snapshot(snapshot) => {
+                        tracing::debug!(windows = snapshot.windows.len(), ws = snapshot.workspace, "收到快照");
+                        panel_update.update(snapshot.clone());
+                        dock_update.update(snapshot);
+                    }
+                    ShellMessage::Switcher { windows, selected } => {
+                        tracing::debug!(count = windows.len(), ?selected, "收到切换器状态");
+                        switcher_update.update(&windows, selected);
+                    }
+                }
             }
             tracing::warn!("与合成器的连接结束");
         });

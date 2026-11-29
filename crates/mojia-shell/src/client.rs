@@ -53,6 +53,22 @@ pub enum Request {
 #[serde(tag = "event", rename_all = "snake_case")]
 enum ServerMessage {
     State { snapshot: Snapshot },
+    Switcher {
+        #[serde(default)]
+        windows: Vec<WindowInfo>,
+        #[serde(default)]
+        selected: Option<usize>,
+    },
+}
+
+/// 从合成器收到的消息
+#[derive(Debug, Clone)]
+pub enum ShellMessage {
+    Snapshot(Snapshot),
+    Switcher {
+        windows: Vec<WindowInfo>,
+        selected: Option<usize>,
+    },
 }
 
 /// 控制面 socket 路径（与合成器同规则）
@@ -68,7 +84,7 @@ pub struct Client {
 
 impl Client {
     /// 连接合成器。返回客户端与快照接收端。
-    pub fn connect(socket: &Path) -> std::io::Result<(Self, async_channel::Receiver<Snapshot>)> {
+    pub fn connect(socket: &Path) -> std::io::Result<(Self, async_channel::Receiver<ShellMessage>)> {
         let stream = UnixStream::connect(socket)?;
         let mut reader = BufReader::new(stream.try_clone()?);
         let (sender, receiver) = async_channel::unbounded();
@@ -88,7 +104,15 @@ impl Client {
                             }
                             match serde_json::from_str::<ServerMessage>(trimmed) {
                                 Ok(ServerMessage::State { snapshot }) => {
-                                    if sender.send_blocking(snapshot).is_err() {
+                                    if sender.send_blocking(ShellMessage::Snapshot(snapshot)).is_err() {
+                                        break;
+                                    }
+                                }
+                                Ok(ServerMessage::Switcher { windows, selected }) => {
+                                    if sender
+                                        .send_blocking(ShellMessage::Switcher { windows, selected })
+                                        .is_err()
+                                    {
                                         break;
                                     }
                                 }
