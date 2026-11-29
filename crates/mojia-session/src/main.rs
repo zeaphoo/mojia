@@ -118,7 +118,7 @@ fn watch_and_exit(child: &mut Child, args: &Args) {
 
     // nested 模式不影响宿主会话；真实会话要主动注销
     if !args.nested && !args.keep_session {
-        if let Some(session_id) = env::var("XDG_SESSION_ID").ok() {
+        if let Ok(session_id) = env::var("XDG_SESSION_ID") {
             info!(%session_id, "注销会话");
             let _ = Command::new("loginctl")
                 .args(["terminate-session", &session_id])
