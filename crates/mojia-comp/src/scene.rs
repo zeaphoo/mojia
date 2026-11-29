@@ -67,7 +67,7 @@ pub fn scene_elements<F>(
     output: &Output,
     output_geo: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
     scale: Scale<f64>,
-    space: &smithay::desktop::Space<Window>,
+    state: &crate::state::Mojia,
     transform: F,
     custom: Vec<CustomRenderElements<GlesRenderer>>,
 ) -> Vec<SceneElement<GlesRenderer>>
@@ -76,6 +76,20 @@ where
 {
     let mut elements: Vec<SceneElement<GlesRenderer>> = Vec::new();
     let origin = output_geo.loc;
+    let space = &state.space;
+    let components = state;
+
+    // ---- 0) 锁屏：只画锁屏组件，其它（窗口/面板/Dock/光标以外）一概不画 ----
+    if let Some(lock) = components.lock_component() {
+        let location = crate::convert::point_from_mj(lock.rect.loc())
+            - origin
+            ;
+        let location = location.to_physical_precise_round(scale);
+        let rendered: Vec<_> = lock.window.render_elements(renderer, location, scale, 1.0);
+        elements.extend(rendered.into_iter().map(SceneElement::Surface));
+        elements.extend(custom.into_iter().map(SceneElement::Custom));
+        return elements;
+    }
 
     // ---- 1) 背景层 / 底部层（壁纸、桌面图标）----
     push_layers(
@@ -87,8 +101,11 @@ where
         &mut elements,
     );
 
-    // ---- 2) 普通窗口，按 Space 的叠放顺序 ----
+    // ---- 2) 普通窗口，按 Space 的叠放顺序（跳过 Shell 组件）----
     for window in space.elements() {
+        if components.is_component(window) {
+            continue;
+        }
         let Some(location) = space.element_location(window) else {
             continue;
         };
@@ -164,7 +181,20 @@ where
         }
     }
 
-    // ---- 3) 顶部层 / 覆盖层（顶栏、Dock、OSD、切换器、Overview）----
+    // ---- 3) Shell 组件：按角色顺序画，永远在窗口之上 ----
+    for role in COMPONENT_ORDER {
+        for component in components.components.iter() {
+            if component.role != role || !component.mapped {
+                continue;
+            }
+            let location = (crate::convert::point_from_mj(component.rect.loc()) - origin)
+                .to_physical_precise_round(scale);
+            let rendered: Vec<_> = component.window.render_elements(renderer, location, scale, 1.0);
+            elements.extend(rendered.into_iter().map(SceneElement::Surface));
+        }
+    }
+
+    // ---- 4) 顶部层 / 覆盖层（第三方 layer-shell 客户端）----
     push_layers(
         renderer,
         output,
@@ -174,7 +204,7 @@ where
         &mut elements,
     );
 
-    // ---- 4) 光标、吸附预览等 ----
+    // ---- 5) 光标、吸附预览等 ----
     elements.extend(custom.into_iter().map(SceneElement::Custom));
 
     elements
@@ -206,3 +236,13 @@ fn push_layers(
         out.extend(rendered.into_iter().map(SceneElement::Surface));
     }
 }
+
+/// 组件的绘制顺序（下 → 上）
+const COMPONENT_ORDER: [crate::components::ShellRole; 6] = [
+    crate::components::ShellRole::Panel,
+    crate::components::ShellRole::Dock,
+    crate::components::ShellRole::Switcher,
+    crate::components::ShellRole::Notifications,
+    crate::components::ShellRole::Overview,
+    crate::components::ShellRole::Lock,
+];

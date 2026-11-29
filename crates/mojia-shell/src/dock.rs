@@ -9,7 +9,6 @@
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use gtk::prelude::*;
-use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::client::{Client, Request, Snapshot};
 use crate::desktop_entry;
@@ -27,24 +26,8 @@ pub struct Dock {
 
 impl Dock {
     pub fn new(app: &gtk::Application, client: Client) -> Rc<Self> {
-        let window = gtk::Window::builder()
-            .application(app)
-            .decorated(false)
-            .build();
-        window.add_css_class("mojia-dock");
-
-        window.init_layer_shell();
-        window.set_namespace(Some("mojia-dock"));
-        window.set_layer(Layer::Top);
-        // 只锚底部：水平方向由合成器居中，宽度取自然宽度（否则背景会拉满整屏）
-        window.set_anchor(Edge::Bottom, true);
-        // auto：独占区 = 窗口自身高度 + margin，避免"窗口被 Dock 压住几个像素"
-        window.auto_exclusive_zone_enable();
-        window.set_keyboard_mode(KeyboardMode::None);
-        // 只在底部留一点边距，让 Dock 看起来是浮起来的
-        window.set_margin(Edge::Bottom, 6);
-        window.set_margin(Edge::Left, 0);
-        window.set_margin(Edge::Right, 0);
+        // Dock = 自然尺寸的普通窗口，合成器负责底部居中 + 按高度独占
+        let window = crate::surface::role_window(app, crate::surface::Role::Dock, "mojia-dock");
 
         let items = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         items.add_css_class("dock-items");

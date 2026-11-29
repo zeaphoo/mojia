@@ -51,8 +51,17 @@ impl CompositorHandler for Mojia {
 
             if let Some(window) = self.window_for_surface(&root) {
                 window.on_commit();
-                // 浮动窗口的尺寸由客户端决定，这里跟上
-                self.on_window_commit(&window);
+
+                // Shell 组件：标题里带 token 的窗口在这里被"提升"（首次提交才知道标题）
+                if self.maybe_promote(&window) {
+                    self.mark_dirty();
+                } else if self.is_component(&window) {
+                    // 组件自己提交了新尺寸（Dock/切换器/通知是自适应的）→ 重新排版
+                    self.layout_components();
+                } else {
+                    // 浮动窗口的尺寸由客户端决定，这里跟上
+                    self.on_window_commit(&window);
+                }
                 // 客户端提交了新内容：需要重绘
                 self.mark_dirty();
             }

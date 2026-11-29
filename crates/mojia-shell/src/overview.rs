@@ -12,7 +12,6 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gtk::prelude::*;
-use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::client::{Client, Request};
 use crate::desktop_entry::{self, DesktopEntry};
@@ -27,21 +26,8 @@ pub struct Overview {
 
 impl Overview {
     pub fn new(app: &gtk::Application, client: Client) -> Rc<Self> {
-        let window = gtk::Window::builder()
-            .application(app)
-            .decorated(false)
-            .build();
-        window.add_css_class("mojia-overview");
-
-        window.init_layer_shell();
-        window.set_namespace(Some("mojia-overview"));
-        window.set_layer(Layer::Overlay);
-        // 打字需要键盘，所以必须是 Exclusive
-        window.set_keyboard_mode(KeyboardMode::Exclusive);
-        window.set_exclusive_zone(0);
-        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
-            window.set_anchor(edge, true);
-        }
+        // Overview = 全屏覆盖层；合成器会把键盘焦点交给它（搜索框要打字）
+        let window = crate::surface::role_window(app, crate::surface::Role::Overview, "mojia-overview");
 
         // 上半屏留给合成器画的窗口缩略图（我们不画背景）
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);

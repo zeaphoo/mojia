@@ -654,7 +654,6 @@ dependencies = [
  "gdk-pixbuf",
  "gdk4-sys",
  "gio",
- "gl",
  "glib",
  "libc",
  "pango",
@@ -750,15 +749,6 @@ dependencies = [
  "libc",
  "system-deps",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "gl"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a94edab108827d67608095e269cf862e60d920f144a5026d3dbcfd8b877fb404"
-dependencies = [
- "gl_generator",
 ]
 
 [[package]]
@@ -897,31 +887,6 @@ dependencies = [
  "gtk4-sys",
  "libc",
  "pango",
-]
-
-[[package]]
-name = "gtk4-layer-shell"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc070e72e5e2cf5deab2adc68b7c8cd759ca99b4f9044a6578c84001cf7f9db0"
-dependencies = [
- "gdk4",
- "glib",
- "gtk4",
- "gtk4-layer-shell-sys",
-]
-
-[[package]]
-name = "gtk4-layer-shell-sys"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "58f38ce9d3abb33f7a37567b713fca1d6a6ed9d7751e96a62b48795a93ca9e38"
-dependencies = [
- "gdk4-sys",
- "glib-sys",
- "gtk4-sys",
- "libc",
- "system-deps",
 ]
 
 [[package]]
@@ -1217,7 +1182,6 @@ dependencies = [
  "gio",
  "glib",
  "gtk4",
- "gtk4-layer-shell",
  "serde",
  "serde_json",
  "tokio",

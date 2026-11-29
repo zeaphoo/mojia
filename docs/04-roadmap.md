@@ -78,6 +78,17 @@ UI 是 overlay 层右上角的卡片，5 秒自动消失、点一下立即关。
 > **私有 D-Bus 会话**，`scripts/private-bus.sh` 封装了这件事（**故意不配 servicedir**：
 > 否则 D-Bus 激活会把宿主真实的 `xdg-desktop-portal` 拉起来抢总线名，我第一次就是这么被坑的）。
 
+**进展（第五项）去掉 `gtk4-layer-shell` 依赖**：Shell 的面板/Dock/Overview/切换器/通知
+不再依赖那个 C 库，改成"普通 `xdg_toplevel` + 标题里带 token 声明角色"，合成器
+（`components.rs`）负责排版、预留工作区、层序与焦点。
+
+> 为什么必须自己实现：上游 `gtk4-layer-shell` 的客户端实现是**劫持 libwayland 调用、
+> 假装自己是 xdg_wm_base 服务端**（`xdg-surface-server.c` / `libwayland-shim.c`），
+> 把 GTK 已经分配的 xdg_toplevel 角色"接管"掉。那套做法没法在 Rust 里干净复刻。
+>
+> 实测：面板贴顶独占 34px、Dock 底部居中、Overview 全屏覆盖层、应用网格全部正常；
+> `ldd mojia-shell` 里已经没有 `libgtk4-layer-shell`。
+
 **进展（第四项）会话入口 `mojia-session`**：决定 socket 名、设置会话环境
 （`XDG_CURRENT_DESKTOP=mojia:GNOME` 的 `:GNOME` 后缀很关键，很多应用靠它选 adwaita 行为）、
 把变量导入 **D-Bus 激活环境**与 **systemd user manager**（否则 GApplication/portal 起来的

@@ -1,0 +1,309 @@
+//! Shell 组件（面板 / Dock / Overview / 切换器 / 通知 / 锁屏）。
+//!
+//! ## 为什么不用 layer-shell 的 C 库
+//!
+//! `zwlr_layer_shell_v1` 的**服务端**我们有（smithay 自带），但**客户端**要把
+//! GtkWindow 变成 layer surface 就绕不开 GDK 内部：GTK 只会给 wl_surface 分配
+//! `xdg_toplevel` 角色，上游 `gtk4-layer-shell` 是靠**劫持 libwayland、假装自己
+//! 是 xdg_wm_base 服务端**才把 GTK 骗过去的（见它的 `xdg-surface-server.c`）。
+//! 那套做法没法在 Rust 里干净复刻，所以这里改成**自己实现同等功能**。
+//!
+//! ## 做法：带 token 的标题 = 组件声明
+//!
+//! Shell 的窗口仍是普通 `xdg_toplevel`（GTK 原生支持），标题形如：
+//!
+//! ```text
+//! mojia:<token>:panel         顶部面板（独占 34px）
+//! mojia:<token>:dock          底部 Dock（居中，按自身高度独占）
+//! mojia:<token>:overview      全屏覆盖层（拿键盘焦点）
+//! mojia:<token>:switcher      居中覆盖层
+//! mojia:<token>:notifications 右上角覆盖层
+//! mojia:<token>:lock          锁屏（锁定时只渲染它）
+//! ```
+//!
+//! 合成器识别后：按角色排版、预留工作区、控制层序与焦点，并且**不把它当窗口**
+//! （不进窗口列表、不参与吸附与切换）。token 由合成器生成、只通过环境变量交给
+//! 它自己拉起的 Shell，别的客户端冒充不了。
+
+use mojia_core::Rect;
+use smithay::{
+    desktop::Window,
+    utils::{Logical, Size},
+};
+use tracing::debug;
+
+use crate::state::Mojia;
+
+/// 组件角色
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellRole {
+    Panel,
+    Dock,
+    Overview,
+    Switcher,
+    Notifications,
+    Lock,
+}
+
+impl ShellRole {
+    pub fn parse(value: &str) -> Option<ShellRole> {
+        match value {
+            "panel" => Some(ShellRole::Panel),
+            "dock" => Some(ShellRole::Dock),
+            "overview" => Some(ShellRole::Overview),
+            "switcher" => Some(ShellRole::Switcher),
+            "notifications" => Some(ShellRole::Notifications),
+            "lock" => Some(ShellRole::Lock),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ShellRole::Panel => "panel",
+            ShellRole::Dock => "dock",
+            ShellRole::Overview => "overview",
+            ShellRole::Switcher => "switcher",
+            ShellRole::Notifications => "notifications",
+            ShellRole::Lock => "lock",
+        }
+    }
+
+    /// 尺寸由合成器决定（面板/全屏层）
+    pub fn fixed_size(self) -> bool {
+        matches!(self, ShellRole::Panel | ShellRole::Overview | ShellRole::Lock)
+    }
+
+    /// 需要键盘焦点（概览的搜索框、锁屏的密码框）
+    pub fn wants_keyboard(self) -> bool {
+        matches!(self, ShellRole::Overview | ShellRole::Lock)
+    }
+}
+
+/// 面板高度（和 Shell 的 CSS min-height 对齐）
+pub const PANEL_HEIGHT: i32 = 34;
+/// Dock 下方留白
+pub const DOCK_MARGIN: i32 = 8;
+
+/// 一个已提升为组件的窗口
+#[derive(Debug, Clone)]
+pub struct Component {
+    pub role: ShellRole,
+    pub window: Window,
+    pub rect: Rect,
+    /// 客户端已经提交过尺寸（居中/右上角布局依赖它）
+    pub sized: bool,
+    pub mapped: bool,
+}
+
+impl Mojia {
+    pub fn generate_shell_token() -> String {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0) as u64;
+        format!("{:08x}{:04x}", nanos, std::process::id() & 0xffff)
+    }
+
+    /// 标题形如 `mojia:<token>:<role>` 才算组件声明
+    pub fn shell_role_of_title(&self, title: &str) -> Option<ShellRole> {
+        let rest = title.strip_prefix("mojia:")?;
+        let (token, role) = rest.split_once(':')?;
+        if token != self.shell_token {
+            return None;
+        }
+        ShellRole::parse(role)
+    }
+
+    pub fn component_for(&self, window: &Window) -> Option<&Component> {
+        self.components.iter().find(|c| &c.window == window)
+    }
+
+    pub fn component_mut(&mut self, window: &Window) -> Option<&mut Component> {
+        self.components.iter_mut().find(|c| &c.window == window)
+    }
+
+    pub fn is_component(&self, window: &Window) -> bool {
+        self.component_for(window).is_some()
+    }
+
+    /// 锁屏中（存在 lock 组件且已映射）
+    pub fn locked(&self) -> bool {
+        self.components
+            .iter()
+            .any(|c| c.role == ShellRole::Lock && c.mapped)
+    }
+
+    /// 组件应该占的矩形（`None` = 等客户端先提交尺寸）
+    pub fn component_rect(&self, role: ShellRole, client: Size<i32, Logical>) -> Option<Rect> {
+        let output = self.output_rect();
+        Some(match role {
+            ShellRole::Panel => Rect::new(output.x, output.y, output.w, PANEL_HEIGHT),
+            ShellRole::Overview | ShellRole::Lock => output,
+            ShellRole::Dock => {
+                if client.w <= 0 || client.h <= 0 {
+                    return None;
+                }
+                Rect::new(
+                    output.x + (output.w - client.w) / 2,
+                    output.y + output.h - client.h - DOCK_MARGIN,
+                    client.w,
+                    client.h,
+                )
+            }
+            ShellRole::Switcher => {
+                if client.w <= 0 || client.h <= 0 {
+                    return None;
+                }
+                Rect::new(
+                    output.x + (output.w - client.w) / 2,
+                    output.y + (output.h - client.h) / 2,
+                    client.w,
+                    client.h,
+                )
+            }
+            ShellRole::Notifications => {
+                if client.w <= 0 || client.h <= 0 {
+                    return None;
+                }
+                Rect::new(output.x + output.w - client.w - 12, output.y + 46, client.w, client.h)
+            }
+        })
+    }
+
+    /// 面板 / Dock 占掉的高度（工作区要扣掉）
+    pub fn component_reserved(&self) -> (i32, i32) {
+        let mut top = 0;
+        let mut bottom = 0;
+        for component in &self.components {
+            if !component.mapped {
+                continue;
+            }
+            match component.role {
+                ShellRole::Panel => top = top.max(component.rect.h),
+                ShellRole::Dock => bottom = bottom.max(component.rect.h + DOCK_MARGIN),
+                _ => {}
+            }
+        }
+        (top, bottom)
+    }
+
+    /// 把刚注册的窗口提升成组件（如果它的标题声明了角色）
+    pub fn maybe_promote(&mut self, window: &Window) -> bool {
+        let (title, app_id) = crate::wm::window_title_and_app_id(window);
+        tracing::trace!(%title, %app_id, token = %self.shell_token, "检查组件标题");
+        let Some(role) = self.shell_role_of_title(&title) else {
+            return false;
+        };
+        if self.is_component(window) {
+            return false;
+        }
+
+        // 从窗口管理里摘出来
+        if let Some(id) = self.id_of(window) {
+            self.windows.retain(|entry| entry.id != id);
+            self.focus_stack.remove(id);
+            self.window_anims.remove(&id);
+        }
+
+        let client = window.geometry().size;
+        let sized = client.w > 0 && client.h > 0;
+        let rect = self
+            .component_rect(role, client)
+            .unwrap_or_else(|| Rect::new(0, 0, 1, 1));
+
+        debug!(
+            role = role.name(),
+            %rect,
+            sized,
+            "提升为 Shell 组件"
+        );
+
+        self.components.push(Component {
+            role,
+            window: window.clone(),
+            rect,
+            sized,
+            mapped: false,
+        });
+
+        // 固定尺寸的角色：立刻下发 configure（宽度=输出宽，高度=角色高度）
+        if role.fixed_size() {
+            self.configure_component_size(window, rect);
+        }
+        self.place_component(window, rect);
+        self.mark_dirty();
+        true
+    }
+
+    /// 组件的几何可能变了（客户端提交了新尺寸）→ 重新排版
+    pub fn layout_components(&mut self) {
+        let windows: Vec<Window> = self.components.iter().map(|c| c.window.clone()).collect();
+        for window in windows {
+            let client = window.geometry().size;
+            let Some((role, old_rect, sized)) = self
+                .component_for(&window)
+                .map(|c| (c.role, c.rect, c.sized))
+            else {
+                continue;
+            };
+            let Some(rect) = self.component_rect(role, client) else {
+                continue;
+            };
+            if rect == old_rect && sized {
+                continue;
+            }
+            if let Some(component) = self.component_mut(&window) {
+                component.rect = rect;
+                component.sized = client.w > 0 && client.h > 0;
+            }
+            self.place_component(&window, rect);
+        }
+        self.mark_dirty();
+    }
+
+    fn place_component(&mut self, window: &Window, rect: Rect) {
+        self.space
+            .map_element(window.clone(), crate::convert::point_from_mj(rect.loc()), false);
+        if let Some(component) = self.component_mut(window) {
+            component.mapped = true;
+        }
+        if let Some(role) = self.component_for(window).map(|c| c.role) {
+            if role.wants_keyboard() {
+                if let Some(surface) = window.toplevel().map(|t| t.wl_surface().clone()) {
+                    self.focus_layer_surface(surface);
+                }
+            }
+        }
+    }
+
+    /// 面板/全屏组件要由我们决定尺寸（走 xdg_toplevel configure）
+    fn configure_component_size(&mut self, window: &Window, rect: Rect) {
+        if let Some(toplevel) = window.toplevel() {
+            toplevel.with_pending_state(|state| {
+                state.size = Some(crate::convert::size_from_mj(rect.size()));
+            });
+            toplevel.send_pending_configure();
+        }
+    }
+
+    /// 给锁定状态用：返回锁屏组件（如果有）
+    pub fn lock_component(&self) -> Option<&Component> {
+        self.components
+            .iter()
+            .find(|c| c.role == ShellRole::Lock && c.mapped)
+    }
+
+    /// 清理已销毁的组件
+    pub fn sync_components(&mut self) {
+        use smithay::utils::IsAlive;
+        self.components.retain(|c| {
+            let alive = c.window.alive();
+            if !alive {
+                debug!(role = c.role.name(), "组件已销毁");
+            }
+            alive
+        });
+    }
+}

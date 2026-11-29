@@ -16,7 +16,6 @@ use std::{
 };
 
 use gtk::prelude::*;
-use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use tracing::{debug, info, warn};
 use zbus::OwnedVariant;
 
@@ -140,21 +139,12 @@ pub struct NotificationCenter {
 
 impl NotificationCenter {
     pub fn new(app: &gtk::Application) -> Rc<Self> {
-        let window = gtk::Window::builder()
-            .application(app)
-            .decorated(false)
-            .build();
-        window.add_css_class("mojia-notifications");
-
-        window.init_layer_shell();
-        window.set_namespace(Some("mojia-notifications"));
-        window.set_layer(Layer::Overlay);
-        window.set_keyboard_mode(KeyboardMode::None);
-        window.set_exclusive_zone(0);
-        window.set_anchor(Edge::Top, true);
-        window.set_anchor(Edge::Right, true);
-        window.set_margin(Edge::Top, 46);
-        window.set_margin(Edge::Right, 12);
+        // 通知 = 右上角覆盖层（合成器负责定位）
+        let window = crate::surface::role_window(
+            app,
+            crate::surface::Role::Notifications,
+            "mojia-notifications",
+        );
 
         let list = gtk::Box::new(gtk::Orientation::Vertical, 8);
         list.add_css_class("notifications-list");

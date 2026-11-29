@@ -5,6 +5,7 @@
 //! Super+拖动移动窗口、Super+右键拖动缩放窗口、Super+Q 关闭窗口、光标渲染。
 
 mod backend;
+mod components;
 mod convert;
 mod cursor;
 mod draws;
@@ -40,6 +41,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let display_handle = display.handle();
     let _ = display_handle;
     let mut state = Mojia::new(&mut event_loop, display, &args);
+    // 只交给 Shell 的 token：它把这个字符串写进窗口标题来声明组件角色
+    state.shell_token = Mojia::generate_shell_token();
+    std::env::set_var("MOJIA_SHELL_TOKEN", &state.shell_token);
 
     backend::winit::init(&mut event_loop, &mut state)?;
 

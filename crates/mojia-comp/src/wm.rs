@@ -179,6 +179,8 @@ impl Mojia {
             }
         }
 
+        self.sync_components();
+
         let before = self.space.elements().count();
         self.space.refresh();
         self.popups.cleanup();
@@ -533,12 +535,20 @@ impl Mojia {
             map.non_exclusive_zone()
         };
 
-        MjRect::new(
-            geometry.loc.x + zone.loc.x,
-            geometry.loc.y + zone.loc.y,
-            zone.size.w.max(1),
-            zone.size.h.max(1),
-        )
+        // layer surface 的独占区（如果将来接入 layer-shell 客户端）
+        let mut x = geometry.loc.x + zone.loc.x;
+        let mut y = geometry.loc.y + zone.loc.y;
+        let mut w = zone.size.w.max(1);
+        let mut h = zone.size.h.max(1);
+
+        // 我们自己 Shell 的组件（面板 / Dock）
+        let (top, bottom) = self.component_reserved();
+        y += top;
+        h -= top + bottom;
+        let _ = &mut x;
+        let _ = &mut w;
+
+        MjRect::new(x, y, w.max(1), h.max(1))
     }
 
     /// layer surface 的独占区变了（面板显示/隐藏、Dock 出现）→ 重排吸附/最大化窗口

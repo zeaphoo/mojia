@@ -237,7 +237,7 @@ pub fn init(
                                 &output_for_events,
                                 output_geo,
                                 scale,
-                                &state.space,
+                                state,
                                 |window| state.window_transform(window, now),
                                 custom,
                             );

@@ -11,6 +11,7 @@ mod notifications;
 mod overview;
 mod panel;
 mod portal;
+mod surface;
 mod switcher;
 mod tray;
 mod vitals;
@@ -18,7 +19,6 @@ mod vitals;
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use gtk::prelude::*;
-use gtk4_layer_shell::is_supported;
 
 use client::{Client, ShellMessage};
 
@@ -46,12 +46,6 @@ fn main() {
             settings.set_gtk_application_prefer_dark_theme(true);
         }
         install_style(app);
-
-        // 注意：必须在 GTK 初始化之后才能问 layer-shell 支持情况
-        if !is_supported() {
-            eprintln!("mojia-shell: 当前合成器不支持 zwlr_layer_shell_v1，无法运行");
-            std::process::exit(1);
-        }
 
         let (shell_client, snapshots) = match Client::connect(&control) {
             Ok(pair) => pair,

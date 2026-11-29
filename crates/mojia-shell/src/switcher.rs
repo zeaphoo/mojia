@@ -9,7 +9,6 @@
 use std::rc::Rc;
 
 use gtk::prelude::*;
-use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::client::WindowInfo;
 
@@ -20,18 +19,8 @@ pub struct Switcher {
 
 impl Switcher {
     pub fn new(app: &gtk::Application) -> Rc<Self> {
-        let window = gtk::Window::builder()
-            .application(app)
-            .decorated(false)
-            .build();
-        window.add_css_class("mojia-switcher");
-
-        window.init_layer_shell();
-        window.set_namespace(Some("mojia-switcher"));
-        window.set_layer(Layer::Overlay);
-        window.set_keyboard_mode(KeyboardMode::None);
-        // 0 = 不预留任何空间；不锚定边 → 合成器会居中
-        window.set_exclusive_zone(0);
+        // 切换器 = 居中覆盖层（键盘由合成器独占，所以这里不需要键盘）
+        let window = crate::surface::role_window(app, crate::surface::Role::Switcher, "mojia-switcher");
 
         let items = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         items.add_css_class("switcher-items");
@@ -86,10 +75,4 @@ impl Switcher {
 
         self.window.present();
     }
-}
-
-/// 让 `Edge` 的导入不至于"未使用"（锚定相关 API 需要它）
-#[allow(dead_code)]
-fn _edges_used() -> Edge {
-    Edge::Top
 }

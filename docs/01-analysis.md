@@ -84,6 +84,7 @@ GNOME 不是一个程序，而是几十个组件的组合。必须先把它们�
 | DR-7 | Workspace 与布局策略都以 **output 为单位**（全局工作区为后续可选） | 多显示器 + 混合布局（一个屏 tiling、一个屏 stacking）语义才清晰 | 与 GNOME 的全局工作区行为差异，作为可配置项后补 |
 | DR-8 | 先 nested（X11/Wayland 里的窗口）后 DRM | 迭代速度决定项目生死；nested 下 90% 逻辑可验证 | DRM 阶段才暴露 vsync / 多 GPU / logind 问题 |
 | DR-9 | X11 窗口的装饰由我们的 XWM 提供（SSD），Wayland 窗口默认 CSD | Mutter 同样如此；老应用不能裸着 | 需要在合成器里画 titlebar（字体 + 布局）→ 延后到 M4 |
+| DR-11 | Shell 组件**不依赖** `gtk4-layer-shell`，改成"带 token 的标题 + 合成器排版" | 上游 C 库是靠劫持 libwayland、假装自己是 xdg_wm_base 才把 GTK 骗成 layer surface 的（`xdg-surface-server.c`），无法在 Rust 里干净复刻；我们自己实现同等功能反而更简单 | 失去 layer-shell 客户端的标准兼容性（第三方面板/壁纸不能直接跑，但服务端仍在）。token 防止冒充，见 `components.rs` |
 | DR-10 | 扩展机制**不在 v1 范围** | GNOME 靠 JS 扩展，Rust 侧需要新的 ABI/沙箱设计，过早决定会锁死架构 | 预留事件总线 + WASM 评估（M7 之后） |
 
 ## 4. 非目标（明确不做的事）

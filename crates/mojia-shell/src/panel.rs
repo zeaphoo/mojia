@@ -7,13 +7,14 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gtk::prelude::*;
-use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::client::{Client, Request, Snapshot};
 use crate::drives::Drives;
 use crate::tray::Tray;
 use crate::vitals::Vitals;
 
+/// 面板高度；要和合成器 `components::PANEL_HEIGHT` 以及 CSS 里的 min-height 对齐
+#[allow(dead_code)]
 pub const PANEL_HEIGHT: i32 = 34;
 
 pub struct Panel {
@@ -35,21 +36,8 @@ pub struct Panel {
 
 impl Panel {
     pub fn new(app: &gtk::Application, client: Client) -> Rc<Self> {
-        let window = gtk::Window::builder()
-            .application(app)
-            .decorated(false)
-            .build();
-        window.add_css_class("mojia-panel");
-
-        window.init_layer_shell();
-        window.set_namespace(Some("mojia-panel"));
-        window.set_layer(Layer::Top);
-        window.set_anchor(Edge::Left, true);
-        window.set_anchor(Edge::Right, true);
-        window.set_anchor(Edge::Top, true);
-        window.set_exclusive_zone(PANEL_HEIGHT);
-        // 键盘交互交给菜单；平时不抢窗口的键盘焦点
-        window.set_keyboard_mode(KeyboardMode::OnDemand);
+        // 面板 = 标题里声明角色的普通窗口，合成器负责贴顶 + 独占 34px
+        let window = crate::surface::role_window(app, crate::surface::Role::Panel, "mojia-panel");
 
         let center = gtk::CenterBox::new();
         center.add_css_class("panel-content");

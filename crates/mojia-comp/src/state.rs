@@ -126,6 +126,10 @@ pub struct Mojia {
     pub switcher: Option<SwitcherState>,
     /// Overview（应用网格/搜索）是否打开
     pub overview_open: bool,
+    /// 交给 Shell 的 token（标题里用来声明组件角色）
+    pub shell_token: String,
+    /// 已提升为 Shell 组件的窗口（面板/Dock/覆盖层/锁屏）
+    pub components: Vec<crate::components::Component>,
     /// 窗口矩形动画（打开动画 / 尺寸动画 / 进出 Overview）
     pub window_anims: HashMap<WindowId, RectAnim>,
     /// Overview 里正在拖动某个窗口缩略图
@@ -290,6 +294,8 @@ impl Mojia {
             active_popup: None,
             switcher: None,
             overview_open: false,
+            shell_token: String::new(),
+            components: Vec::new(),
             window_anims: HashMap::new(),
             overview_drag: None,
             dmabuf_global: None,
