@@ -319,6 +319,11 @@ impl Panel {
 
     /// 处理一份新的合成器状态
     pub fn update(&self, snapshot: Snapshot) {
+        // 快照没变就不重建：重建会销毁正在被按住的按钮（popover 因此弹不出来），
+        // 也白扔掉一堆控件。Dock 同理。
+        if *self.latest.borrow() == snapshot {
+            return;
+        }
         *self.latest.borrow_mut() = snapshot.clone();
         self.rebuild_workspaces(&snapshot);
         self.rebuild_window_list(&snapshot);

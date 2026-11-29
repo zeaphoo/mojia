@@ -187,7 +187,7 @@ where
     // ---- 3) Shell 组件：按角色顺序画，永远在窗口之上 ----
     for role in COMPONENT_ORDER {
         for component in components.components.iter() {
-            if component.role != role || !component.mapped {
+            if component.role != role || !component.mapped || component.hidden {
                 continue;
             }
             let location = (crate::convert::point_from_mj(component.rect.loc()) - origin)

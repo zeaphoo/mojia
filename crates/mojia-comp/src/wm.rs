@@ -648,6 +648,9 @@ impl Mojia {
         if let Some(control) = &self.control {
             control.publish(&snapshot);
         }
+
+        // 窗口集合/工作区变了 → Dock 可能要让位（或不必再让位）
+        self.update_dock_autohide();
     }
 
     /// 关闭当前有 grab 的 popup（Esc 的行为）。
@@ -706,6 +709,16 @@ impl Mojia {
                     self.toggle_overview();
                 }
             }
+            ipc::Request::SetDockAutohide { mode } => {
+                match crate::components::DockAutohide::parse(&mode) {
+                    Some(policy) => {
+                        self.dock_autohide = policy;
+                        tracing::info!(mode, "Dock 自动隐藏策略已设置");
+                        self.update_dock_autohide();
+                    }
+                    None => tracing::warn!(mode, "忽略未知的 Dock 自动隐藏策略"),
+                }
+            }
             ipc::Request::SetIdleTimeout { seconds } => {
                 self.idle_timeout = if seconds == 0 {
                     None
@@ -718,6 +731,70 @@ impl Mojia {
             ipc::Request::Unlock => self.set_locked(false),
             ipc::Request::Ping => {}
         }
+    }
+
+    /// 按策略决定 Dock 该不该隐藏。
+    ///
+    /// - `Never`：永远显示
+    /// - `Always`：只有指针贴到屏幕下边缘才出来（由 input.rs 负责唤出）
+    /// - `Intelligent`：**有窗口压到 Dock 区域**时隐藏（最大化/全屏/拖到下方），
+    ///   否则显示 —— 和 Ubuntu Dock 的手感一致
+    pub fn update_dock_autohide(&mut self) {
+        use crate::components::DockAutohide;
+
+        let Some(dock) = self.dock_rect() else {
+            return;
+        };
+        if self.dock_hidden_by_pointer {
+            // 指针正停在 Dock 上（已唤出），别抢
+            return;
+        }
+
+        let hidden = match self.dock_autohide {
+            DockAutohide::Never => false,
+            DockAutohide::Always => true,
+            DockAutohide::Intelligent => {
+                // Dock 区域（含下方留白）与任何可见窗口相交就要让位
+                let zone = MjRect::new(dock.x, dock.y, dock.w, dock.h + crate::components::DOCK_MARGIN);
+                let active = self.workspaces.active();
+                self.windows.iter().any(|entry| {
+                    entry.managed.workspace == active
+                        && intersects(zone, entry.managed.rect)
+                })
+            }
+        };
+        self.set_dock_hidden(hidden);
+    }
+
+    /// 指针贴到屏幕下边缘：唤出 Dock（返回是否处理了这次移动）
+    pub fn reveal_dock_if_needed(&mut self, pos: MjPoint) -> bool {
+        use crate::components::DockAutohide;
+
+        if self.dock_autohide == DockAutohide::Never {
+            return false;
+        }
+        let Some(dock) = self.dock_rect() else {
+            return false;
+        };
+        let output = self.output_rect();
+        let near_bottom = pos.y >= output.y + output.h - crate::components::DOCK_REVEAL_HEIGHT;
+        let over_dock = dock.contains(pos);
+
+        tracing::debug!(?pos, ?dock, %near_bottom, %over_dock, "Dock 唤出判定");
+        if near_bottom || over_dock {
+            self.dock_hidden_by_pointer = true;
+            if self.dock_hidden() {
+                self.set_dock_hidden(false);
+            }
+            return near_bottom;
+        }
+
+        // 指针离开 Dock（往上走了）：重新按策略判定
+        if self.dock_hidden_by_pointer && !over_dock {
+            self.dock_hidden_by_pointer = false;
+            self.update_dock_autohide();
+        }
+        false
     }
 
     /// 空闲检测（由 main 里的 1 秒心跳调用）。
@@ -1254,4 +1331,9 @@ impl Mojia {
 
 fn output_w_or(state: &Mojia) -> i32 {
     state.output_rect().w
+}
+
+/// 两个矩形是否相交（完全包含也算）
+fn intersects(a: MjRect, b: MjRect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 }

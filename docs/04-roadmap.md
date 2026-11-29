@@ -106,6 +106,11 @@ Dock 右键菜单（切窗口 / 新建窗口 / 固定或移除，写回 `dock.co
 合成器 1 秒心跳判定，和 `Mod+L` 走同一条锁屏路径）。详见
 [12-m4-shell-polish.md](12-m4-shell-polish.md)。
 
+**进展（第二项收尾）Dock**：自动隐藏（Shell 从 `dock.conf` 读策略 → 控制面下发 →
+合成器判定"有窗口压到 Dock 就让位"，隐藏时不占工作区、不参与命中测试；
+指针贴屏幕下沿 2px 唤出）与 pinned 项拖拽重排（写回 `dock.conf`）。
+详见 [13-m4-dock.md](13-m4-dock.md)。
+
 > 这一轮还修掉两个隐蔽 bug：① 组件从不发 `xdg_toplevel` 的 `activated`，
 > 导致 GTK 静默丢弃按键（概览搜索框/锁屏密码框打不进字）；② `focus_window`
 > 每次点击都 `publish_state()`，Shell 重建 Dock/面板控件，正在按的那颗按钮被销毁

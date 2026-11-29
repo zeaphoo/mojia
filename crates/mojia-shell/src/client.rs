@@ -53,6 +53,8 @@ pub enum Request {
     Unlock,
     /// 空闲多少秒自动锁定（0 = 关闭）。Shell 读 gsettings 后下发。
     SetIdleTimeout { seconds: u32 },
+    /// Dock 自动隐藏策略：never / intelligent / always
+    SetDockAutohide { mode: String },
     Ping,
 }
 

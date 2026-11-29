@@ -50,6 +50,11 @@ impl Dock {
         menu.add_css_class("dock-menu");
         menu.set_has_arrow(false);
 
+        // 把自动隐藏策略告诉合成器（它负责"指针贴边唤出 / 有窗口就让位"）
+        client.request(&Request::SetDockAutohide {
+            mode: read_dock_autohide(),
+        });
+
         let dock = Rc::new(Dock {
             window,
             items,
@@ -168,6 +173,8 @@ impl Dock {
                 running_app.map(|app| app.windows.clone()).unwrap_or_default(),
             );
 
+            // 拖拽重排（只有 pinned 项可重排）
+            self.install_reorder_drag(&cell, desktop_id);
             self.items.append(&cell);
         }
 
@@ -380,6 +387,59 @@ impl Dock {
         cell.add_controller(gesture);
     }
 
+    /// 给 pinned 图标装"拖拽重排"：把 A 拖到 B 上 = A 插到 B 前面
+    fn install_reorder_drag(&self, cell: &gtk::Box, desktop_id: &str) {
+        let source = gtk::DragSource::new();
+        source.set_actions(gtk::gdk::DragAction::MOVE);
+        let id = desktop_id.to_string();
+        let prepare_id = id.clone();
+        source.connect_prepare(move |_, _, _| {
+            tracing::debug!(id = %prepare_id, "Dock 拖拽开始");
+            Some(gtk::gdk::ContentProvider::for_value(&id.to_value()))
+        });
+        cell.add_controller(source);
+
+        let target = gtk::DropTarget::new(glib::Type::STRING, gtk::gdk::DragAction::MOVE);
+        let me = self.me.borrow().clone();
+        let drop_id = desktop_id.to_string();
+        target.connect_drop(move |_, value, _, _| {
+            let Ok(dragged) = value.get::<String>() else {
+                return false;
+            };
+            if dragged == drop_id {
+                return false;
+            }
+            let Some(dock) = me.upgrade() else {
+                return false;
+            };
+            dock.reorder_pinned(&dragged, &drop_id);
+            true
+        });
+        cell.add_controller(target);
+    }
+
+    /// 把 `dragged` 移动到 `before` 之前，并写回配置
+    fn reorder_pinned(&self, dragged: &str, before: &str) {
+        {
+            let mut pinned = self.pinned.borrow_mut();
+            let Some(from) = pinned.iter().position(|id| id == dragged) else {
+                return;
+            };
+            let item = pinned.remove(from);
+            let to = pinned
+                .iter()
+                .position(|id| id == before)
+                .unwrap_or(pinned.len());
+            pinned.insert(to, item);
+            tracing::info!(dragged, before, order = ?pinned, "Dock 拖拽重排");
+            if let Err(err) = write_pinned_apps(&pinned) {
+                warn!(%err, "写入 dock.conf 失败（本次改动只在内存里生效）");
+            }
+        }
+        let snapshot = self.latest.borrow().clone();
+        self.rebuild(&snapshot);
+    }
+
     /// 固定/取消固定，并写回 `dock.conf`
     fn toggle_pin(&self, desktop_id: &str) {
         {
@@ -405,18 +465,42 @@ struct RunningApp {
     focused: bool,
 }
 
-/// 读 `~/.config/mojia/dock.conf`：一行一个 `.desktop` 文件名，`#` 开头是注释
+/// 读 `~/.config/mojia/dock.conf`。
+///
+/// 格式：一行一个 `.desktop` 文件名（pinned 项），`#` 开头是注释；
+/// 另有 `key=value` 形式的设置行，目前支持 `autohide=never|intelligent|always`。
 pub fn read_pinned_apps() -> Vec<String> {
+    read_dock_conf().0
+}
+
+/// 读 Dock 自动隐藏策略（默认 intelligent，和 Ubuntu Dock 一样）
+pub fn read_dock_autohide() -> String {
+    read_dock_conf().1
+}
+
+fn read_dock_conf() -> (Vec<String>, String) {
     let path = dock_config_path();
+    let mut pinned = Vec::new();
+    let mut autohide = "intelligent".to_string();
+
     let Ok(content) = std::fs::read_to_string(&path) else {
-        return Vec::new();
+        return (pinned, autohide);
     };
-    content
-        .lines()
-        .map(|line| line.trim())
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(|line| line.to_string())
-        .collect()
+
+    for line in content.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            if key.trim() == "autohide" {
+                autohide = value.trim().to_string();
+            }
+            continue;
+        }
+        pinned.push(line.to_string());
+    }
+    (pinned, autohide)
 }
 
 /// 写回 `dock.conf`（保留一行注释当说明）
@@ -425,9 +509,11 @@ pub fn write_pinned_apps(pinned: &[String]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    let autohide = read_dock_autohide();
     let mut content = String::from(
-        "# Mojia Dock 固定应用：一行一个 .desktop 文件名（从右键菜单改会写回这里）\n",
+        "# Mojia Dock 配置：一行一个 .desktop 文件名（固定应用）；autohide=never|intelligent|always\n",
     );
+    content.push_str(&format!("autohide={autohide}\n"));
     for id in pinned {
         content.push_str(id);
         content.push('\n');

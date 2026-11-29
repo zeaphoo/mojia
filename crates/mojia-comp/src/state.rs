@@ -126,6 +126,10 @@ pub struct Mojia {
     pub switcher: Option<SwitcherState>,
     /// Overview（应用网格/搜索）是否打开
     pub overview_open: bool,
+    /// Dock 自动隐藏策略（由 Shell 从 dock.conf 读出来后下发）
+    pub dock_autohide: crate::components::DockAutohide,
+    /// 指针正停在 Dock 上（自动隐藏时用来"按住"显示状态，不让策略立刻把它藏回去）
+    pub dock_hidden_by_pointer: bool,
     /// 空闲超时自动锁定的时长（None = 不自动锁）
     pub idle_timeout: Option<std::time::Duration>,
     /// 最后一次收到输入的时间（空闲检测用）
@@ -303,6 +307,8 @@ impl Mojia {
             active_popup: None,
             switcher: None,
             overview_open: false,
+            dock_autohide: crate::components::DockAutohide::Intelligent,
+            dock_hidden_by_pointer: false,
             idle_timeout: None,
             last_activity: Instant::now(),
             locked: false,
@@ -497,9 +503,12 @@ impl Mojia {
             self.space.raise_element(window, true);
         }
 
+        // 用 `WaylandFocus::wl_surface()`：X11（XWayland）窗口没有 toplevel，
+        // 只看 toplevel 会让 X11 窗口**永远拿不到键盘焦点**（打不了字、也不进快照）。
+        use smithay::wayland::seat::WaylandFocus;
         let focused_surface = window
             .as_ref()
-            .and_then(|w| w.toplevel().map(|t| t.wl_surface().clone()));
+            .and_then(|w| w.wl_surface().map(|surface| surface.into_owned()));
 
         keyboard.set_focus(self, focused_surface, serial);
 
@@ -524,14 +533,29 @@ impl Mojia {
         // 但**焦点没变就别发**：Shell 收到快照会重建 Dock/面板的控件，
         // 正在按下的那个按钮会被销毁 —— 表现就是"右键菜单永远不弹"
         // （点击组件时会 focus 它，于是每次点 Dock 都触发一次重建）。
-        if before != self.focused_id() {
-            self.publish_state();
-        }
+        // **不要**在这里做"焦点没变就不发"的优化：X11 窗口的焦点判定依赖
+        // `wl_surface()` 关联，一旦判空就会让 X11 窗口永远进不了快照/Dock。
+        // 真正的省事办法在 Shell 侧：快照没变就不重建控件（见 Dock::update）。
+        let _ = before;
+        self.publish_state();
     }
 
     pub fn focused_window(&self) -> Option<Window> {
         let surface = self.seat.get_keyboard().and_then(|k| k.current_focus())?;
-        self.window_for_surface(&surface)
+        // 用 `Window::wl_surface()` 比较而不是 `toplevel()`：
+        // X11（XWayland）窗口没有 toplevel，但有 wl_surface —— 只认 toplevel 的话
+        // X11 窗口永远"没焦点"，`focus_window` 里那套"焦点变了才 publish"就永远不成立，
+        // 表现是 X11 窗口不进快照/Dock。
+        use smithay::wayland::seat::WaylandFocus;
+        self.space
+            .elements()
+            .find(|window| {
+                window
+                    .wl_surface()
+                    .map(|candidate| candidate.as_ref() == &surface)
+                    .unwrap_or(false)
+            })
+            .cloned()
     }
 
     /// 当前输出（M1 只有单输出；M4 多输出时改成按 focal output）

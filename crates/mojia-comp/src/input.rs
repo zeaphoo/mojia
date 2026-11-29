@@ -171,6 +171,12 @@ impl Mojia {
 
         let location = event.position_transformed(output_geo.size) + output_geo.loc.to_f64();
 
+        // Dock 自动隐藏：贴到下边缘就唤出，离开就按策略收起
+        if self.reveal_dock_if_needed(convert::point_to_mj(location.to_i32_round())) {
+            // 唤出这一次移动不再往下传（否则会把焦点从 Dock 上抢走）
+            return;
+        }
+
         // Overview 里正在拖动缩略图：只更新位置，不转发给客户端
         if self.overview_drag.is_some() {
             self.update_overview_drag(convert::point_to_mj(location.to_i32_round()));

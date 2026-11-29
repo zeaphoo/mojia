@@ -90,6 +90,31 @@ impl ShellRole {
     }
 }
 
+/// Dock 自动隐藏策略
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockAutohide {
+    /// 一直显示
+    Never,
+    /// 只在"有窗口压到 Dock 区域"时隐藏（类似 Ubuntu Dock）
+    Intelligent,
+    /// 一直隐藏，指针碰到屏幕下边缘才出来
+    Always,
+}
+
+impl DockAutohide {
+    pub fn parse(value: &str) -> Option<DockAutohide> {
+        match value {
+            "never" => Some(DockAutohide::Never),
+            "intelligent" => Some(DockAutohide::Intelligent),
+            "always" => Some(DockAutohide::Always),
+            _ => None,
+        }
+    }
+}
+
+/// 指针离屏幕下边缘多少像素时唤起自动隐藏的 Dock
+pub const DOCK_REVEAL_HEIGHT: i32 = 2;
+
 /// 面板高度（和 Shell 的 CSS min-height 对齐）
 pub const PANEL_HEIGHT: i32 = 34;
 /// Dock 下方留白
@@ -104,6 +129,8 @@ pub struct Component {
     /// 客户端已经提交过尺寸（居中/右上角布局依赖它）
     pub sized: bool,
     pub mapped: bool,
+    /// 自动隐藏中（只有 Dock 会用到）：不渲染、不占工作区、不参与命中测试
+    pub hidden: bool,
 }
 
 impl Mojia {
@@ -233,6 +260,7 @@ impl Mojia {
             rect,
             sized,
             mapped: false,
+            hidden: false,
         });
 
         // 固定尺寸的角色：立刻下发 configure（宽度=输出宽，高度=角色高度）
@@ -268,11 +296,26 @@ impl Mojia {
             self.place_component(&window, rect);
         }
         self.mark_dirty();
+        // Dock 尺寸变了（比如固定项增减）→ 重新判定要不要让位
+        self.update_dock_autohide();
     }
 
     fn place_component(&mut self, window: &Window, rect: Rect) {
-        self.space
-            .map_element(window.clone(), crate::convert::point_from_mj(rect.loc()), false);
+        // 自动隐藏的组件：位置挪到屏幕外，这样命中测试不会命中它
+        let hidden = self
+            .component_for(window)
+            .map(|c| c.hidden)
+            .unwrap_or(false);
+        let location = if hidden {
+            let output = self.output_rect();
+            smithay::utils::Point::<i32, smithay::utils::Logical>::from((
+                rect.x,
+                output.y + output.h + rect.h + 32,
+            ))
+        } else {
+            crate::convert::point_from_mj(rect.loc())
+        };
+        self.space.map_element(window.clone(), location, false);
         if let Some(component) = self.component_mut(window) {
             component.mapped = true;
         }
@@ -342,6 +385,54 @@ impl Mojia {
                 self.focus_layer_surface(surface);
             }
         }
+    }
+
+    /// Dock 当前占的矩形（显示时的位置）
+    pub fn dock_rect(&self) -> Option<Rect> {
+        self.components
+            .iter()
+            .find(|c| c.role == ShellRole::Dock && c.mapped)
+            .map(|c| c.rect)
+    }
+
+    /// Dock 是否处于自动隐藏状态
+    pub fn dock_hidden(&self) -> bool {
+        self.components
+            .iter()
+            .find(|c| c.role == ShellRole::Dock)
+            .map(|c| c.hidden)
+            .unwrap_or(false)
+    }
+
+    /// 显示/隐藏 Dock（自动隐藏策略下由指针与窗口决定）
+    pub fn set_dock_hidden(&mut self, hidden: bool) {
+        let Some(window) = self
+            .components
+            .iter()
+            .find(|c| c.role == ShellRole::Dock)
+            .map(|c| c.window.clone())
+        else {
+            return;
+        };
+        let changed = self
+            .component_for(&window)
+            .map(|c| c.hidden != hidden)
+            .unwrap_or(false);
+        if !changed {
+            return;
+        }
+        if let Some(component) = self.component_mut(&window) {
+            component.hidden = hidden;
+        }
+        let rect = self
+            .component_for(&window)
+            .map(|c| c.rect)
+            .unwrap_or(Rect::new(0, 0, 1, 1));
+        tracing::debug!(hidden, "Dock 自动隐藏状态切换");
+        self.place_component(&window, rect);
+        // 预留区变了：最大化/吸附的窗口要重新铺
+        self.refresh_work_area();
+        self.mark_dirty();
     }
 
     /// 给锁定状态用：返回锁屏组件（如果有）

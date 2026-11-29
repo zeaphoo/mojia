@@ -56,6 +56,8 @@ pub enum Request {
     /// Shell 认证通过后请求解锁。安全边界在合成器：只有控制面能发这个请求，
     /// 而控制面是 `$XDG_RUNTIME_DIR` 下 0700 目录里的 socket，别的用户进不来。
     Unlock,
+    /// 设置 Dock 自动隐藏策略：`never` / `intelligent` / `always`
+    SetDockAutohide { mode: String },
     /// 设置空闲多久自动锁定（秒；0 = 关闭）。由 Shell 读 `org.gnome.desktop.session`
     /// 的 `idle-delay` 后下发 —— 配置的唯一真相在 gsettings（DR-4）。
     SetIdleTimeout { seconds: u32 },
