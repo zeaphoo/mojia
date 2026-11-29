@@ -14,25 +14,18 @@ mod input;
 mod ipc;
 mod scene;
 mod state;
+mod xwayland;
 mod wm;
 
 use std::{error::Error, process::Command};
 
 use smithay::reexports::{
     calloop::EventLoop,
-    wayland_server::{Display, DisplayHandle},
+    wayland_server::Display,
 };
 use tracing::{info, warn};
 
 use state::Mojia;
-
-/// calloop 的用户数据：合成器状态 + Wayland display handle。
-///
-/// display handle 与 state 分开存放，避免在 dispatch 客户端时借用冲突。
-pub struct CalloopData {
-    pub state: Mojia,
-    pub display_handle: DisplayHandle,
-}
 
 fn main() -> Result<(), Box<dyn Error>> {
     let filter = std::env::var("MOJIA_DEBUG").unwrap_or_else(|_| "mojia_comp=info,warn".into());
@@ -40,42 +33,44 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let args = Args::parse(std::env::args().skip(1))?;
 
-    let mut event_loop: EventLoop<CalloopData> = EventLoop::try_new()?;
+    // 事件循环的 data 直接用 Mojia：X11Wm::start_wm 要求 loop 的 data 类型实现
+    // XwmHandler，而 Wayland display 的类型参数也必须是同一个类型。
+    let mut event_loop: EventLoop<'static, Mojia> = EventLoop::try_new()?;
     let display: Display<Mojia> = Display::new()?;
     let display_handle = display.handle();
-    let state = Mojia::new(&mut event_loop, display, &args);
-    let mut data = CalloopData {
-        state,
-        display_handle,
-    };
+    let _ = display_handle;
+    let mut state = Mojia::new(&mut event_loop, display, &args);
 
-    backend::winit::init(&mut event_loop, &mut data)?;
+    backend::winit::init(&mut event_loop, &mut state)?;
 
     // ---- Shell 控制面（unix socket + 行分隔 JSON）----
     let (request_tx, request_rx) = smithay::reexports::calloop::channel::channel::<ipc::Request>();
     event_loop
         .handle()
-        .insert_source(request_rx, |event, _, data| {
+        .insert_source(request_rx, |event, _, state: &mut Mojia| {
             if let smithay::reexports::calloop::channel::Event::Msg(request) = event {
-                data.state.handle_control_request(request);
+                state.handle_control_request(request);
             }
         })?;
 
-    let control_path = ipc::control_path(&data.state.socket_name.to_string_lossy());
-    data.state.control = Some(ipc::ControlServer::bind(&control_path, request_tx)?);
-    data.state.publish_state();
+    // ---- XWayland（X11 应用）：按需启动 ----
+    xwayland::start(&mut event_loop, &mut state)?;
 
-    let socket = data.state.socket_name.to_string_lossy().to_string();
+    let control_path = ipc::control_path(&state.socket_name.to_string_lossy());
+    state.control = Some(ipc::ControlServer::bind(&control_path, request_tx)?);
+    state.publish_state();
+
+    let socket = state.socket_name.to_string_lossy().to_string();
     info!(socket = %socket, "mojia-comp 已启动（nested 后端）");
     eprintln!();
     eprintln!("  mojia-comp 已启动，Wayland socket: {socket}");
-    if let Some(control) = data.state.control.as_ref() {
+    if let Some(control) = state.control.as_ref() {
         eprintln!("  Shell 控制面 socket: {}", control.path().display());
     }
     eprintln!("  在新终端里运行客户端：");
     eprintln!("    WAYLAND_DISPLAY={socket} gnome-text-editor");
     eprintln!("    WAYLAND_DISPLAY={socket} gtk4-demo");
-    let mod_key = data.state.mod_key.label();
+    let mod_key = state.mod_key.label();
     eprintln!("  快捷键（修饰键 = {mod_key}）：");
     eprintln!("    {mod_key}+左键拖动   移动窗口（拖到屏幕边缘/角落可吸附，拖到顶部最大化）");
     eprintln!("    {mod_key}+右键拖动   从右下角缩放窗口");
@@ -95,7 +90,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         spawn(cmd);
     }
 
-    event_loop.run(None, &mut data, |_| {})?;
+    event_loop.run(None, &mut state, |_| {})?;
     Ok(())
 }
 

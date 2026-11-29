@@ -24,7 +24,7 @@ use tracing::{info, warn};
 use crate::{
     backend::BackendHandle,
     draws::CustomRenderElements,
-    CalloopData,
+    state::Mojia,
 };
 
 /// 背景色（GNOME 暗色主题的近似值）
@@ -85,8 +85,8 @@ fn init_dmabuf(
 }
 
 pub fn init(
-    event_loop: &mut EventLoop<CalloopData>,
-    data: &mut CalloopData,
+    event_loop: &mut EventLoop<'static, Mojia>,
+    state: &mut Mojia,
 ) -> Result<(), Box<dyn Error>> {
     let (backend, winit_source) = winit::init::<GlesRenderer>()?;
     let backend = Rc::new(RefCell::new(backend));
@@ -106,7 +106,7 @@ pub fn init(
             model: "Nested".into(),
         },
     );
-    let _global = output.create_global::<crate::state::Mojia>(&data.display_handle);
+    let _global = output.create_global::<crate::state::Mojia>(&state.display_handle);
     // 注意：winit/GL 后端的帧缓冲原点在左下，必须用 Flipped180，否则整个桌面上下颠倒
     output.change_current_state(
         Some(mode),
@@ -116,14 +116,13 @@ pub fn init(
     );
     output.set_preferred(mode);
 
-    let state = &mut data.state;
     state.space.map_output(&output, (0, 0));
 
     // ---- dmabuf / EGL ----
     {
         let mut backend_ref = backend.borrow_mut();
         let renderer = backend_ref.renderer();
-        let (dmabuf_state, dmabuf_global, dmabuf_feedback) = init_dmabuf(renderer, &data.display_handle);
+        let (dmabuf_state, dmabuf_global, dmabuf_feedback) = init_dmabuf(renderer, &state.display_handle);
         // 注意：wl_drm（ImportEgl::bind_wl_display）需要 smithay 的 use_system_lib 特性，
         // 且只对老 Mesa 客户端有用；现代客户端走 linux-dmabuf 即可。
         state.dmabuf_state = dmabuf_state;
@@ -144,10 +143,7 @@ pub fn init(
     let mut damage_tracker = OutputDamageTracker::from_output(&output);
     let output_for_events = output.clone();
 
-    event_loop.handle().insert_source(winit_source, move |event, _, data| {
-        let state = &mut data.state;
-        let display_handle = &mut data.display_handle;
-
+    event_loop.handle().insert_source(winit_source, move |event, _, state| {
         match event {
             WinitEvent::Resized { size, scale_factor } => {
                 info!(width = size.w, height = size.h, scale_factor, "窗口尺寸变化");
@@ -305,7 +301,7 @@ pub fn init(
                     }
                 }
 
-                let _ = display_handle.flush_clients();
+                let _ = state.display_handle.flush_clients();
             }
             WinitEvent::Focus(focused) => {
                 if !focused {

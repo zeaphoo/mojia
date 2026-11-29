@@ -26,7 +26,17 @@ impl CompositorHandler for Mojia {
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
-        &client.get_data::<ClientState>().unwrap().compositor_state
+        // 我们的普通客户端用 ClientState；XWayland 自己插入的客户端用
+        // XWaylandClientData（smithay 内部类型），两边的 compositor_state 等价。
+        if let Some(state) = client.get_data::<ClientState>() {
+            &state.compositor_state
+        } else if let Some(state) =
+            client.get_data::<smithay::xwayland::XWaylandClientData>()
+        {
+            &state.compositor_state
+        } else {
+            panic!("未知的客户端数据类型")
+        }
     }
 
     fn commit(&mut self, surface: &WlSurface) {

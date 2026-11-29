@@ -2,6 +2,7 @@ mod compositor;
 mod dmabuf;
 mod layer_shell;
 mod xdg_shell;
+mod xwayland;
 
 use smithay::{
     delegate_data_device, delegate_output, delegate_seat,

@@ -57,7 +57,7 @@ Dock 的 pinned/拖拽/缩略图、桌面图标。注意范围已按 [08-shell-c
 **已完成（M3 第一步）**：`xdg_popup` 打通——layer surface 上的 popup 能正确定位/翻转/滑动，
 popup grab 让"外面点一下只关菜单、不穿透"，Esc 由合成器兜底关闭。详见 [10-m3-popup.md](10-m3-popup.md)。
 
-### M4 · 真实会话
+### M4 · 真实会话 🔶 进行中（XWayland 已起步）
 - DRM/KMS + libinput + libseat 后端，logind 集成，多 GPU。
 - `mojia-session`（systemd user target）、`mojia-greeter`（greetd + gtk4-layer-shell）、锁屏（`ext-session-lock-v1` + `gtk4-session-lock`）。
 - `mojia-settingsd`：主题/字体/缩放/夜间模式/快捷键注册。
@@ -67,6 +67,12 @@ popup grab 让"外面点一下只关菜单、不穿透"，Esc 由合成器兜底
 - 输入法：`text-input-v3` + `input-method-v2`，与 fcitx5 实测。
 
 **验收**：从 greeter 登录 → 中文输入 → 跑 Flatpak 应用 → 截图 → 锁屏 → 注销，全程无鼠标键盘失效。
+
+**进展（第一项）**：XWayland 已接入——`XWayland::spawn` 起 rootless XWayland，
+`XWaylandEvent::Ready` 后创建内置 `X11Wm`，X11 窗口走 `XwmHandler`
+（map/configure/unmap/destroy）并复用同一套 `register_window`。
+实测：XWayland 就绪（display :0）、`xclock`/`xeyes` 的窗口能被 XWM 接管并"已映射"。
+**遗留**：X11 窗口没能出现在控制面快照里（Dock/窗口列表看不到它），待查。
 
 ### M5 · 第二布局引擎（Tiling 可选）
 - `Scroller` 与 `Master` 两个 tiling 引擎，per-output 切换，配置持久化。

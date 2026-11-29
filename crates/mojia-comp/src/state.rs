@@ -28,6 +28,7 @@ use smithay::{
         shell::xdg::XdgShellState,
         dmabuf::{DmabufFeedback, DmabufGlobal, DmabufState},
         shell::wlr_layer::WlrLayerShellState,
+        xwayland_shell::XWaylandShellState,
         shm::ShmState,
         socket::ListeningSocketSource,
     },
@@ -112,6 +113,9 @@ pub struct Mojia {
     pub seat: Seat<Self>,
     pub dmabuf_state: DmabufState,
     pub layer_shell_state: WlrLayerShellState,
+    pub xwayland_shell_state: XWaylandShellState,
+    /// X11 窗口管理器（XWayland 就绪后创建）
+    pub xwm: Option<smithay::xwayland::X11Wm>,
     /// Shell 控制面（unix socket）
     pub control: Option<ipc::ControlServer>,
     /// 当前持有 grab 的 popup（用于 Esc 关闭菜单）
@@ -237,7 +241,7 @@ pub struct SnapPreview {
 }
 
 impl Mojia {
-    pub fn new(event_loop: &mut EventLoop<crate::CalloopData>, display: Display<Self>, args: &Args) -> Self {
+    pub fn new(event_loop: &mut EventLoop<'static, Self>, display: Display<Self>, args: &Args) -> Self {
         let start_time = Instant::now();
         let dh = display.handle();
 
@@ -250,6 +254,7 @@ impl Mojia {
         let popups = PopupManager::default();
         let dmabuf_state = DmabufState::new();
         let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
+        let xwayland_shell_state = XWaylandShellState::new::<Self>(&dh);
 
         // seat：M0 假设键盘和指针永远存在
         let mut seat: Seat<Self> = seat_state.new_wl_seat(&dh, "mojia");
@@ -276,6 +281,8 @@ impl Mojia {
             seat,
             dmabuf_state,
             layer_shell_state,
+            xwayland_shell_state,
+            xwm: None,
             control: None,
             active_popup: None,
             switcher: None,
@@ -300,7 +307,7 @@ impl Mojia {
 
     fn init_wayland_listener(
         display: Display<Self>,
-        event_loop: &mut EventLoop<crate::CalloopData>,
+        event_loop: &mut EventLoop<'static, Self>,
         socket: &str,
     ) -> OsString {
         let listening_socket = ListeningSocketSource::with_name(socket)
@@ -311,8 +318,8 @@ impl Mojia {
         let loop_handle = event_loop.handle();
 
         loop_handle
-            .insert_source(listening_socket, move |client_stream, _, data| {
-                match data
+            .insert_source(listening_socket, move |client_stream, _, state| {
+                match state
                     .display_handle
                     .insert_client(client_stream, Arc::new(ClientState::default()))
                 {
@@ -325,12 +332,12 @@ impl Mojia {
         loop_handle
             .insert_source(
                 Generic::new(display, Interest::READ, Mode::Level),
-                |_, display, data| {
+                |_, display, state| {
                     tracing::trace!("display fd 可读，开始 dispatch");
                     // SAFETY: display 的所有权在事件循环里，不会被 drop
                     unsafe {
                         let display = display.get_mut();
-                        match display.dispatch_clients(&mut data.state) {
+                        match display.dispatch_clients(state) {
                             Ok(n) => {
                                 tracing::trace!(requests = n, "dispatch 完成")
                             }
@@ -345,7 +352,7 @@ impl Mojia {
 
                     // 客户端销毁 surface（关窗）不会触发 commit，必须在这里清理并重绘，
                     // 否则窗口会"留在屏幕上"。
-                    data.state.sync_windows();
+                    state.sync_windows();
                     Ok(PostAction::Continue)
                 },
             )
