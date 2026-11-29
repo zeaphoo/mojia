@@ -1,4 +1,5 @@
 mod compositor;
+pub(crate) mod screencopy;
 mod dmabuf;
 mod layer_shell;
 mod xdg_shell;

@@ -1,7 +1,10 @@
 # 下一步：窗口缩略图（截图捕获）—— 方案调研与实施计划
 
-> 这一篇是**动手前的调研记录**，不是已完成的功能。目的：把"下一步干什么、
-> 为什么这么干、坑在哪"先钉死，避免边写边改协议。
+![截图验证](images/m4-screencopy.png)
+
+> **状态**：方案 B（`wlr-screencopy`）**已实现并验证**（截图就是本机实测产物）。
+> 下面第 1–3 节是最初的调研记录（保留下来对照"当初怎么判断的"），
+> 第 6 节是落地后的实现笔记与新踩的坑。
 
 ## 1. 需求
 
@@ -84,3 +87,60 @@
 | 截图上下颠倒 | 和 M0 的 `Transform::Flipped180` 是同一个坑，先假设要翻，用图对比 |
 | dmabuf modifier 不支持 | modifier 用 `LINEAR`（`DrmModifier::Linear`），失败就退回 shm |
 | 没有现成客户端 | 仓库里放 `scripts/capture-test.rs`（就是一个最小 wayland 客户端） |
+
+## 6. 实现笔记（落地后补）
+
+### 6.1 代码位置
+
+| 文件 | 内容 |
+|---|---|
+| `crates/mojia-comp/src/handlers/screencopy.rs` | manager + frame 两个接口的 Dispatch、frame 生命周期、拷进 shm |
+| `crates/mojia-comp/src/backend/mod.rs` | `BackendHandle::capture_region()` + `CaptureFrame` |
+| `crates/mojia-comp/src/backend/winit.rs` | 真正渲染：离屏纹理 → `OutputDamageTracker::render_output` → `copy_texture` 读回 |
+| `crates/mojia-capture-test/` | 最小测试客户端（本来想用 grim，本机没装） |
+
+### 6.2 渲染链路（关键 API）
+
+```rust
+// 1) 整块输出的离屏纹理（GL 纹理，不是 dmabuf）
+let mut texture = <GlesRenderer as Offscreen<GlesTexture>>::create_buffer(
+    renderer, Fourcc::Abgr8888, size_in_buffer_coords)?;
+// 2) 绑定它、用和屏幕上完全相同的 scene 渲染
+let mut framebuffer = renderer.bind(&mut texture)?;
+OutputDamageTracker::from_output(&output)
+    .render_output(renderer, &mut framebuffer, 0, &elements, CLEAR_COLOR)?;
+// 3) 读回指定区域
+let mapping = renderer.copy_texture(&texture, region_in_buffer, Fourcc::Argb8888)?;
+let pixels = renderer.map_texture(&mapping)?;
+```
+
+注意 `Offscreen::create_buffer` 要的是 **Buffer 坐标系**的尺寸，
+`copy_texture` 也是 Buffer 坐标 —— 逻辑坐标要乘 `scale` 再取整。
+
+### 6.3 新踩的坑：**垂直翻转**
+
+第一版截图整幅上下颠倒（面板在底部、Dock 在顶部），文字还能读但布局反了。
+原因是 GL 纹理原点在**左下**，`map_texture` 出来的行是自下而上的。
+
+翻转时**只翻行序、不翻列序**（我一开始以为要 180° 旋转，结果文字变成镜像了）——
+验证方法：把 PPM 分别做 `-flip` 和 `-rotate 180` 对比原屏幕截图，只有 `-flip` 是对的。
+
+### 6.4 当前能力与限制
+
+| 项 | 状态 |
+|---|---|
+| `capture_output`（整输出） | ✅ 实测 2560×1600 / stride 10240 |
+| `capture_output_region`（区域） | ✅ 实测 320×220 逻辑区域 → 640×440 像素 |
+| shm + `Argb8888` | ✅ |
+| dmabuf buffer | ❌ 回 `failed`（grim 默认走 shm，不受影响） |
+| `overlay_cursor` 标志 | 忽略：**总是**把光标画进截图 |
+| `copy_with_damage` | 按整帧处理（不发增量 `buffer` 事件） |
+| 多输出 | 只截请求的那个输出；`capture_output_region` 的坐标按该输出的逻辑坐标解释 |
+
+### 6.5 下一步
+
+1. dmabuf buffer 支持（`renderer.bind(&dmabuf)` 直接渲进去，免一次内存拷贝）
+2. `overlay_cursor` 传 1 时不画光标
+3. 有了"渲染到指定 buffer"这块，就可以照 docs 里的方案 A 实现
+   `ext-image-copy-capture` 的 **per-window source** → Dock 悬停预览拿到的就是
+   纯窗口纹理（不受遮挡影响）

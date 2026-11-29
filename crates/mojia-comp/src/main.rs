@@ -82,6 +82,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         })?;
 
+    // ---- 截图（wlr-screencopy）：让 grim 这类工具能用 ----
+    handlers::screencopy::init(&state.display_handle);
+
     // ---- XWayland（X11 应用）：按需启动 ----
     xwayland::start(&mut event_loop, &mut state)?;
 

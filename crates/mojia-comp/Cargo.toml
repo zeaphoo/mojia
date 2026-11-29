@@ -12,6 +12,8 @@ path = "src/main.rs"
 [dependencies]
 # 标题栏文字光栅化（SSD 用）：纯 Rust、无 C 依赖
 ab_glyph = "0.2"
+# wlr-screencopy（截图）：协议定义由 wayland-protocols-wlr 生成
+wayland-protocols-wlr = { version = "0.3", features = ["server"] }
 mojia-core = { path = "../mojia-core" }
 mojia-wm = { path = "../mojia-wm" }
 smithay = { version = "0.7", default-features = false, features = [

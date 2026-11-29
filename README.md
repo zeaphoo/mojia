@@ -30,7 +30,7 @@
 | [docs/12-m4-shell-polish.md](docs/12-m4-shell-polish.md) | **M4（四）Shell 完善**：通知中心、Dock 右键菜单、空闲自动锁，以及两个隐蔽 bug |
 | [docs/13-m4-dock.md](docs/13-m4-dock.md) | **M4（五）Dock**：自动隐藏（三策略）、拖拽重排；X11 焦点判定的坑 |
 | [docs/14-m4-ssd.md](docs/14-m4-ssd.md) | **M4（六）X11 SSD**：自绘标题栏（标题文字 + 关闭/最大化 + 拖动 + 边框缩放） |
-| [docs/15-capture-plan.md](docs/15-capture-plan.md) | **下一步计划**：窗口缩略图/截图捕获的三条路径调研与实施要点 |
+| [docs/15-capture-plan.md](docs/15-capture-plan.md) | **M4（七）截图**：`wlr-screencopy` 实现 + 方案调研（含垂直翻转的坑） |
 
 ## 当前状态
 
@@ -41,7 +41,8 @@
 - Shell：顶栏（工作区指示 / 日期时钟 / **Vitals** / **托盘** / **磁盘菜单** / 窗口列表 popover）、
   底部 Dock（pinned + 运行中的应用）、**Alt-Tab 切换器**、
   **Overview（应用网格 + 搜索 + 窗口缩略图 + 跨工作区拖拽）**、**窗口尺寸/打开动画**
-- **XWayland**（X11 应用，含键盘焦点、自绘标题栏）+ **通知守护**（`org.freedesktop.Notifications`）
+- **XWayland**（X11 应用，含键盘焦点、自绘标题栏 + 边框缩放）
+- **截图**（`wlr-screencopy`：整输出 / 区域，grim 类工具可用）+ **通知守护**（`org.freedesktop.Notifications`）
 - **锁屏**（`Mod+L`，PAM `login` 服务认证，锁定后快捷键与点击全部屏蔽）
 - **通知中心**（历史 + 未读角标 + 勿扰）、**空闲自动锁**（读 gsettings `idle-delay`）、
   **Dock 右键菜单**（切窗口 / 新建窗口 / 固定或移除）、**Dock 自动隐藏**（`dock.conf` 里

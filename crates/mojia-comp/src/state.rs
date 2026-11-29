@@ -134,6 +134,11 @@ pub struct Mojia {
     pub idle_timeout: Option<std::time::Duration>,
     /// 最后一次收到输入的时间（空闲检测用）
     pub last_activity: Instant,
+    /// wlr-screencopy 的 manager global（截图用；持有即可，不需要读）
+    #[allow(dead_code)]
+    pub screencopy_manager: Option<
+        smithay::reexports::wayland_protocols_wlr::screencopy::v1::server::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
+    >,
     /// 是否锁定。**合成器是唯一权威**：锁屏窗口只是"画锁屏界面"的组件，
     /// 它不在（崩了/被杀了）也依然是锁定状态 —— 宁可变黑屏也不能露出窗口。
     pub locked: bool,
@@ -333,6 +338,7 @@ impl Mojia {
             dock_hidden_by_pointer: false,
             idle_timeout: None,
             last_activity: Instant::now(),
+            screencopy_manager: None,
             locked: false,
             shell_token: String::new(),
             components: Vec::new(),

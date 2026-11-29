@@ -1164,6 +1164,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mojia-capture-test"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "memmap2",
+ "tracing",
+ "tracing-subscriber",
+ "wayland-client",
+ "wayland-protocols-wlr",
+]
+
+[[package]]
 name = "mojia-comp"
 version = "0.1.0"
 dependencies = [
@@ -1176,6 +1188,7 @@ dependencies = [
  "smithay",
  "tracing",
  "tracing-subscriber",
+ "wayland-protocols-wlr",
  "xcursor",
 ]
 

@@ -40,6 +40,131 @@ impl BackendHandle for WinitHandle {
         }
     }
 
+    fn capture_region(
+        &self,
+        state: &mut Mojia,
+        region: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
+    ) -> Result<crate::backend::CaptureFrame, String> {
+        use smithay::backend::{
+            allocator::Fourcc,
+            renderer::{
+                damage::OutputDamageTracker, element::AsRenderElements, gles::GlesTexture, Bind,
+                ExportMem, Offscreen,
+            },
+        };
+
+        let mut backend_ref = self
+            .0
+            .try_borrow_mut()
+            .map_err(|_| "渲染器正忙".to_string())?;
+        let window_size = backend_ref.window_size();
+
+        let output = state
+            .space
+            .outputs()
+            .next()
+            .cloned()
+            .ok_or_else(|| "没有输出".to_string())?;
+        let output_geo = state
+            .space
+            .output_geometry(&output)
+            .ok_or_else(|| "输出没有几何".to_string())?;
+        let scale = Scale::from(output.current_scale().fractional_scale().max(1.0));
+        let now = std::time::Instant::now();
+
+        // 先把光标位置算出来（截图里也带光标，和屏幕一致）
+        let cursor_pos = state
+            .seat
+            .get_pointer()
+            .map(|pointer| pointer.current_location())
+            .unwrap_or_default();
+        let cursor_location = (cursor_pos.to_physical(scale)
+            - state.pointer_element.hotspot().to_f64())
+        .to_i32_round();
+
+        let (renderer, _framebuffer) = backend_ref
+            .bind()
+            .map_err(|err| format!("绑定窗口帧缓冲失败：{err}"))?;
+
+        let mut custom: Vec<CustomRenderElements<GlesRenderer>> = Vec::new();
+        custom.extend(
+            state
+                .pointer_element
+                .render_elements(renderer, cursor_location, scale, 1.0),
+        );
+
+        let elements = crate::scene::scene_elements(
+            renderer,
+            &output,
+            output_geo,
+            scale,
+            state,
+            |window| state.window_transform(window, now),
+            custom,
+        );
+
+        // 离屏纹理：整块输出大小
+        let mut texture = <GlesRenderer as Offscreen<GlesTexture>>::create_buffer(
+            renderer,
+            Fourcc::Abgr8888,
+            smithay::utils::Size::<i32, smithay::utils::Buffer>::from((window_size.w, window_size.h)),
+        )
+        .map_err(|err| format!("创建离屏纹理失败：{err}"))?;
+
+        {
+            let mut framebuffer = renderer
+                .bind(&mut texture)
+                .map_err(|err| format!("绑定离屏纹理失败：{err}"))?;
+            let mut tracker = OutputDamageTracker::from_output(&output);
+            tracker
+                .render_output(renderer, &mut framebuffer, 0, &elements, CLEAR_COLOR)
+                .map_err(|err| format!("渲染到离屏纹理失败：{err}"))?;
+        }
+
+        // 请求的区域（逻辑）→ 纹理坐标
+        let physical = smithay::utils::Rectangle::<i32, smithay::utils::Buffer>::new(
+            (
+                (region.loc.x as f64 * scale.x).round() as i32,
+                (region.loc.y as f64 * scale.y).round() as i32,
+            )
+                .into(),
+            (
+                (region.size.w as f64 * scale.x).round().max(1.0) as i32,
+                (region.size.h as f64 * scale.y).round().max(1.0) as i32,
+            )
+                .into(),
+        );
+
+        let mapping = renderer
+            .copy_texture(&texture, physical, Fourcc::Argb8888)
+            .map_err(|err| format!("读回像素失败：{err}"))?;
+        let source = renderer
+            .map_texture(&mapping)
+            .map_err(|err| format!("映射像素失败：{err}"))?;
+
+        // **垂直翻转**：GL 纹理的原点在左下，而截图要的是"左上角是第一行"。
+        // 注意这里只需要上下翻转（不是 180°）：左右顺序本来就是对的。
+        let row_bytes = (physical.size.w as usize) * 4;
+        let height = physical.size.h as usize;
+        let mut pixels = vec![0u8; row_bytes * height];
+        for y in 0..height {
+            let src_row = height - 1 - y;
+            let src_start = src_row * row_bytes;
+            let dst_start = y * row_bytes;
+            if src_start + row_bytes <= source.len() {
+                pixels[dst_start..dst_start + row_bytes]
+                    .copy_from_slice(&source[src_start..src_start + row_bytes]);
+            }
+        }
+
+        Ok(crate::backend::CaptureFrame {
+            stride: physical.size.w * 4,
+            width: physical.size.w,
+            height: physical.size.h,
+            pixels,
+        })
+    }
+
     fn import_dmabuf(&self, dmabuf: &Dmabuf, notifier: ImportNotifier) {
         match self.0.try_borrow_mut() {
             Ok(mut backend) => {

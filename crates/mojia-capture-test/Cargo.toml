@@ -1,0 +1,18 @@
+[package]
+name = "mojia-capture-test"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "截图（wlr-screencopy）的最小测试客户端：把输出存成 PPM"
+
+[[bin]]
+name = "mojia-capture-test"
+path = "src/main.rs"
+
+[dependencies]
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+memmap2 = "0.9"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+libc = "0.2"

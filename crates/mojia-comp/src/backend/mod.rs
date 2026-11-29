@@ -18,4 +18,23 @@ pub trait BackendHandle {
 
     /// 把客户端的 dmabuf 导入渲染器。结果通过 `notifier` 回给客户端。
     fn import_dmabuf(&self, dmabuf: &Dmabuf, notifier: ImportNotifier);
+
+    /// 把输出上的某个区域渲染并读回成 ARGB8888 像素（截图用）。
+    ///
+    /// 返回 `(像素, 宽, 高, 行跨度)`。注意：**不能**直接读窗口后端的主帧缓冲，
+    /// 那个只在渲染某一帧的过程中有效；这里渲染到离屏纹理再读回。
+    fn capture_region(
+        &self,
+        state: &mut crate::state::Mojia,
+        region: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
+    ) -> Result<CaptureFrame, String>;
+}
+
+/// 一帧截图的像素数据
+pub struct CaptureFrame {
+    pub pixels: Vec<u8>,
+    pub width: i32,
+    pub height: i32,
+    /// 行字节数
+    pub stride: i32,
 }
