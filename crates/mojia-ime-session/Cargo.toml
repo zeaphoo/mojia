@@ -10,3 +10,4 @@ description = "Frontend-agnostic input session shared by the IBus and Wayland fr
 mojia-ime-core = { path = "../mojia-ime-core" }
 mojia-ime-config = { path = "../mojia-ime-config" }
 tracing = { workspace = true }
+parking_lot = { workspace = true }

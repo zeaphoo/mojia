@@ -16,6 +16,18 @@ GTK/Qt/Electron 应用
 没有常驻 daemon，没有私有 socket，没有自定义 IPC 协议：**D-Bus 就是 IPC，
 ibus-daemon 就是进程管理器**。
 
+同一个核心还有第二个前端：**`mojia-ime-wayland`**，直接说 Wayland 原生的
+`zwp_input_method_v2`（MOJIA 桌面，以及任何实现该协议的合成器）。两个前端共用
+`mojia-ime-session`，按键语义只有一份实现：
+
+```
+                         ┌── mojia-ime-engine  (IBus / GNOME / KDE)
+PinyinEngine ── Session ─┤
+                         └── mojia-ime-wayland (zwp_input_method_v2 / MOJIA)
+```
+
+设计记录：[docs/wayland-frontend.md](docs/wayland-frontend.md)。
+
 ### 引擎 ↔ 面板同步模型
 
 每个 IBus input context 只有一个 `PinyinEngine`，它是唯一权威状态。
@@ -47,8 +59,9 @@ context 共享；学习只发生在**真正的候选**被选中时（裸编码�
 ```
 crates/mojia-ime-core     输入法核心（librime 架构的 Rust 实现，迁移自 tapkey-core）
 crates/mojia-ime-config   配置与 XDG 路径（`~/.config/mojia/ime`）
+crates/mojia-ime-session  前端无关的 Session：按键进、Action 出、View 投影
 crates/mojia-ime-ibus     IBus 前端：Factory + Engine 对象，只做协议适配（bin: mojia-ime-engine）
-crates/mojia-ime-wayland  Wayland 前端：zwp_input_method_v2 + 候选窗（bin: mojia-ime-wayland）
+crates/mojia-ime-wayland  Wayland 前端：zwp_input_method_v2 + 自绘候选窗（bin: mojia-ime-wayland）
 crates/mojia-ime-cli      离线维护命令（词典编译、数据检查）
 crates/mojia-ime-settings GTK4 首选项对话框
 data/mojia.xml        IBus component 定义

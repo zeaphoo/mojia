@@ -17,6 +17,8 @@
 //! （同样的 Shift 切换、同样的全角标点、同样的密码框保护）。任何一处复制粘贴
 //! 都会让两边的行为慢慢漂移，而这类 bug 用户会立刻发现。
 
+pub mod dict;
+
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use mojia_ime_config::Config;
@@ -82,8 +84,10 @@ pub struct Session {
     config: Arc<Mutex<Config>>,
     /// Alternating state for “ ” / ‘ ’.
     quotes: QuoteState,
-    /// `(purpose, hints)` as reported by the focused field.
+    /// `(purpose, hints)` as reported by the focused field (IBus frontend).
     content_type: (u32, u32),
+    /// Explicit override used by the Wayland frontend, whose enums differ.
+    sensitive_override: Option<bool>,
     /// Mode to restore once a password field loses focus.
     ascii_before_sensitive: Option<bool>,
 }
@@ -115,6 +119,7 @@ impl Session {
             config,
             quotes: QuoteState::default(),
             content_type: (0, 0),
+            sensitive_override: None,
             ascii_before_sensitive: None,
         }
     }
@@ -180,7 +185,8 @@ impl Session {
 
     /// Whether the focused field asked for no composition (password/PIN).
     pub fn is_sensitive(&self) -> bool {
-        is_sensitive_content(self.content_type.0, self.content_type.1)
+        self.sensitive_override
+            .unwrap_or_else(|| is_sensitive_content(self.content_type.0, self.content_type.1))
     }
 
     /// Force ASCII while a sensitive field has focus, then restore the user's
@@ -204,7 +210,19 @@ impl Session {
     pub fn set_content_type(&mut self, purpose: u32, hints: u32) -> bool {
         let was_sensitive = self.is_sensitive();
         self.content_type = (purpose, hints);
-        let sensitive = self.is_sensitive();
+        self.apply_sensitive(is_sensitive_content(purpose, hints), was_sensitive)
+    }
+
+    /// Same, for frontends whose "is this a secret field" bit does not map to
+    /// IBus' `(purpose, hints)` pair (Wayland's `zwp_text_input_v3` has its own
+    /// enums).
+    pub fn set_sensitive(&mut self, sensitive: bool) -> bool {
+        let was_sensitive = self.is_sensitive();
+        self.sensitive_override = Some(sensitive);
+        self.apply_sensitive(sensitive, was_sensitive)
+    }
+
+    fn apply_sensitive(&mut self, sensitive: bool, was_sensitive: bool) -> bool {
         self.apply_forced_ascii();
         if sensitive && !was_sensitive {
             // Never commit a half-typed composition into a password field.

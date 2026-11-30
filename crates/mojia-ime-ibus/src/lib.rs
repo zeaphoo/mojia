@@ -9,8 +9,10 @@
 //! D-Bus is the IPC and `ibus-daemon` is the process manager.
 
 pub mod bus;
-pub mod dict;
 pub mod ibus;
+
+/// 词典发现/加载与 Wayland 前端共用同一份实现。
+pub use mojia_ime_session::dict;
 
 /// Well-known bus name owned by the engine process. Must match the
 /// `<name>` field of the installed IBus component XML.
