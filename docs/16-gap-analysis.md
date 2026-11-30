@@ -15,7 +15,7 @@
 | `mojia-comp` | ~7.3k | 合成器：渲染、输入、WM、XWayland、组件、SSD、截图 |
 | `mojia-shell` | ~4.8k | 面板/Dock/概览/切换器/通知/锁屏/托盘/Vitals/磁盘/缩略图 |
 | `mojia-wm` | ~0.7k | 纯逻辑（吸附/工作区/MRU）+ 21 个单测 |
-| `mojia-core` | ~0.2k | 几何 |
+| `mojia-geom` | ~0.2k | 几何 |
 | `mojia-session` | ~0.25k | 会话启动器 |
 | `mojia-capture-test` | ~0.3k | 截图测试客户端 |
 

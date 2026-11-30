@@ -14,7 +14,7 @@ path = "src/main.rs"
 ab_glyph = "0.2"
 # wlr-screencopy（截图）：协议定义由 wayland-protocols-wlr 生成
 wayland-protocols-wlr = { version = "0.3", features = ["server"] }
-mojia-core = { path = "../mojia-core" }
+mojia-geom = { path = "../mojia-geom" }
 mojia-wm = { path = "../mojia-wm" }
 smithay = { version = "0.7", default-features = false, features = [
     "backend_drm",

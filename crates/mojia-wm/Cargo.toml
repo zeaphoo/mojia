@@ -6,4 +6,4 @@ license.workspace = true
 description = "Mojia 的窗口管理策略（纯逻辑，可单元测试）：吸附、工作区、焦点栈"
 
 [dependencies]
-mojia-core = { path = "../mojia-core" }
+mojia-geom = { path = "../mojia-geom" }

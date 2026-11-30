@@ -371,7 +371,7 @@ impl Mojia {
                             .id_of(&window)
                             .and_then(|id| self.entry(id).map(|entry| entry.managed.rect))
                             .unwrap_or_else(|| {
-                                mojia_core::Rect::new(
+                                mojia_geom::Rect::new(
                                     window_location.x,
                                     window_location.y,
                                     window.geometry().size.w.max(1),

@@ -4,7 +4,7 @@
 //! - `mojia-wm` 决定"应该是什么几何/状态"（纯逻辑、可单测）
 //! - 这里负责"怎么让客户端和 Space 变成那样"（configure、map/unmap、焦点）
 
-use mojia_core::{Point as MjPoint, Rect as MjRect};
+use mojia_geom::{Point as MjPoint, Rect as MjRect};
 use mojia_wm::{detach_rect, detect_zone, Managed, SnapZone, WindowId, WindowKind};
 use smithay::{desktop::Window, utils::IsAlive};
 use tracing::debug;
@@ -102,7 +102,7 @@ impl Mojia {
         let workspace = self.workspaces.active();
         let loc = self.next_cascade_location();
         let geometry = window.geometry();
-        let size = mojia_core::Size::new(geometry.size.w.max(1), geometry.size.h.max(1));
+        let size = mojia_geom::Size::new(geometry.size.w.max(1), geometry.size.h.max(1));
         let rect = MjRect::new(loc.x, loc.y, size.w, size.h);
 
         debug!(id, workspace, %rect, "注册窗口");

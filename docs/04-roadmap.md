@@ -26,7 +26,7 @@ popup 菜单正确渲染、2x HiDPI、空闲 CPU = 0 tick。
 
 **实际结果**（详见 [07-m1-notes.md](07-m1-notes.md)）：dmabuf 已接（GL 客户端可用）、
 半屏/四分之一/最大化吸附（含拖动预览与 restore 几何）、动态工作区、
-MRU 焦点栈与焦点回收全部完成，`mojia-core`/`mojia-wm` 拆分并配 24 个单测，
+MRU 焦点栈与焦点回收全部完成，`mojia-geom`/`mojia-wm` 拆分并配 24 个单测，
 空闲 CPU 0 tick/5s、clippy 0 warning。
 未做：窗口尺寸/工作区切换动画（需要自定义场景渲染，与 M3 Overview 一起做）、
 键盘四分之一吸附（与 ctrl 作修饰键的 nested 场景冲突）、SSD、popup 键盘 grab。
@@ -191,7 +191,7 @@ Wayland 窗口侥幸靠"首次 commit 标题变化"补了一次 publish，X11 �
 | 输入到上屏延迟 | ≤ 1 帧（用 `wp_presentation` 反馈测量） |
 | 动画帧时间 p99 | 60Hz: <8ms；120Hz: <6ms |
 | 冷启动到可交互（DRM） | < 2s |
-| `mojia-core` 测试覆盖率 | > 80%（纯逻辑，无借口） |
+| `mojia-geom` 测试覆盖率 | > 80%（纯逻辑，无借口） |
 | 崩溃率 | M4 起：每会话 < 1 次可自愈崩溃（session 自动重启 Shell） |
 
 ## 阶段性结论（第 41 个提交时的整体盘点）
@@ -217,4 +217,4 @@ Wayland 窗口侥幸靠"首次 commit 标题变化"补了一次 publish，X11 �
 1. 冻结 Smithay 与 gtk4-rs 版本，`cargo vendor` 到仓库（离线环境必需）。
 2. 写 M0：`mojia-comp --nested`，跑通 `gtk4-demo`（先不抽象架构，直接照 `anvil` 骨架）。
 3. 同时开一条"视觉原型"支线：纯 GTK4 做顶栏 + Overview 外观（跑在现有 GNOME/任意合成器上），用于锁定设计语言。
-4. M0 完成后立刻补 `mojia-core`/`mojia-wm` 的抽象与测试，再进入 M1。
+4. M0 完成后立刻补 `mojia-geom`/`mojia-wm` 的抽象与测试，再进入 M1。

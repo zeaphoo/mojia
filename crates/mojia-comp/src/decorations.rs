@@ -253,13 +253,13 @@ impl X11Frame {
     }
 
     /// 标题栏矩形：客户区左上角往上一条
-    pub fn header_rect(client: mojia_core::Rect) -> mojia_core::Rect {
-        mojia_core::Rect::new(client.x, client.y - HEADER_HEIGHT, client.w, HEADER_HEIGHT)
+    pub fn header_rect(client: mojia_geom::Rect) -> mojia_geom::Rect {
+        mojia_geom::Rect::new(client.x, client.y - HEADER_HEIGHT, client.w, HEADER_HEIGHT)
     }
 
     /// 整个外框（标题栏 + 客户区 + 边框）
-    pub fn frame_rect(client: mojia_core::Rect) -> mojia_core::Rect {
-        mojia_core::Rect::new(
+    pub fn frame_rect(client: mojia_geom::Rect) -> mojia_geom::Rect {
+        mojia_geom::Rect::new(
             client.x - BORDER_WIDTH,
             client.y - HEADER_HEIGHT - BORDER_WIDTH,
             client.w + BORDER_WIDTH * 2,
@@ -272,8 +272,8 @@ impl X11Frame {
     /// 注意：标题栏里的**按钮**优先于缩放（关闭按钮就贴着右上角，
     /// 让 6px 的缩放带抢走它就没法点关闭了），所以调用方要先看按钮。
     pub fn resize_hit(
-        client: mojia_core::Rect,
-        pos: mojia_core::Point,
+        client: mojia_geom::Rect,
+        pos: mojia_geom::Point,
     ) -> Option<crate::grabs::resize_grab::ResizeEdge> {
         use crate::grabs::resize_grab::ResizeEdge;
 
@@ -302,7 +302,7 @@ impl X11Frame {
     }
 
     /// 标题栏里命中哪个部位
-    pub fn hit(client: mojia_core::Rect, pos: mojia_core::Point) -> Option<HeaderHit> {
+    pub fn hit(client: mojia_geom::Rect, pos: mojia_geom::Point) -> Option<HeaderHit> {
         let header = Self::header_rect(client);
         if !header.contains(pos) {
             return None;

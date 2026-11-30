@@ -36,7 +36,7 @@ use smithay::{
 
 use crate::{convert, draws::PointerElement, ipc, wm::WindowEntry, Args};
 
-use mojia_core::Rect as MjRect;
+use mojia_geom::Rect as MjRect;
 use mojia_wm::{FocusStack, WindowId, Workspaces};
 
 /// 合成器快捷键使用的修饰键。
@@ -252,8 +252,8 @@ pub enum Hit {
 pub struct RectAnim {
     pub start: Instant,
     pub duration: Duration,
-    pub from: mojia_core::Rect,
-    pub to: mojia_core::Rect,
+    pub from: mojia_geom::Rect,
+    pub to: mojia_geom::Rect,
     /// 动画结束后是否需要把几何真正应用给客户端（尺寸动画需要，纯视觉动画不需要）
     pub commit_geometry: bool,
 }
@@ -267,10 +267,10 @@ impl RectAnim {
         1.0 - (1.0 - t).powi(3)
     }
 
-    pub fn rect_at(&self, now: Instant) -> mojia_core::Rect {
+    pub fn rect_at(&self, now: Instant) -> mojia_geom::Rect {
         let t = self.progress(now);
         let lerp = |a: i32, b: i32| (a as f64 + (b - a) as f64 * t).round() as i32;
-        mojia_core::Rect::new(
+        mojia_geom::Rect::new(
             lerp(self.from.x, self.to.x),
             lerp(self.from.y, self.to.y),
             lerp(self.from.w.max(1), self.to.w.max(1)),

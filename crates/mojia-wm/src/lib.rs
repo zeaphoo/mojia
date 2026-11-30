@@ -15,7 +15,7 @@ pub use focus::FocusStack;
 pub use snap::{detach_rect, detect_zone, SnapZone};
 pub use workspace::Workspaces;
 
-use mojia_core::Rect;
+use mojia_geom::Rect;
 
 /// 窗口在合成器内部的稳定标识（我们自己分配的递增 id）
 pub type WindowId = u64;
@@ -94,13 +94,13 @@ impl Managed {
     }
 
     /// 客户端提交了新尺寸（浮动窗口跟随客户端）
-    pub fn set_client_size(&mut self, size: mojia_core::Size) {
+    pub fn set_client_size(&mut self, size: mojia_geom::Size) {
         if self.kind == WindowKind::Floating {
             self.rect = self.rect.with_size(size);
         }
     }
 
-    pub fn move_to(&mut self, loc: mojia_core::Point) {
+    pub fn move_to(&mut self, loc: mojia_geom::Point) {
         self.rect = self.rect.with_loc(loc);
     }
 }
@@ -138,11 +138,11 @@ mod tests {
     #[test]
     fn client_size_only_affects_floating() {
         let mut m = Managed::new(1, 0, Rect::new(0, 0, 800, 600));
-        m.set_client_size(mojia_core::Size::new(1000, 700));
-        assert_eq!(m.rect.size(), mojia_core::Size::new(1000, 700));
+        m.set_client_size(mojia_geom::Size::new(1000, 700));
+        assert_eq!(m.rect.size(), mojia_geom::Size::new(1000, 700));
 
         m.apply_snap(SnapZone::LeftHalf, OUTPUT);
-        m.set_client_size(mojia_core::Size::new(1000, 700));
-        assert_eq!(m.rect.size(), mojia_core::Size::new(960, 1080), "吸附后尺寸由我们决定");
+        m.set_client_size(mojia_geom::Size::new(1000, 700));
+        assert_eq!(m.rect.size(), mojia_geom::Size::new(960, 1080), "吸附后尺寸由我们决定");
     }
 }

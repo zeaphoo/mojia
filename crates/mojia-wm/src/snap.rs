@@ -3,7 +3,7 @@
 //! 这是 GNOME 式 Stacking 桌面里唯一像 tiling 的部分：
 //! 拖到屏幕左边 → 左半屏；拖到左上角 → 左上四分之一；拖到顶部中间 → 最大化。
 
-use mojia_core::{Point, Rect, Size};
+use mojia_geom::{Point, Rect, Size};
 
 /// 判定"贴着边缘"的阈值（逻辑像素）
 pub const EDGE_THRESHOLD: i32 = 8;

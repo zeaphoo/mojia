@@ -48,13 +48,13 @@ smithay::backend::renderer::element::render_elements! {
 /// `None` = 用窗口自己的几何原样画。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WindowTransform {
-    pub target: Option<mojia_core::Rect>,
+    pub target: Option<mojia_geom::Rect>,
 }
 
 impl WindowTransform {
     pub const IDENTITY: WindowTransform = WindowTransform { target: None };
 
-    pub fn to_rect(rect: mojia_core::Rect) -> Self {
+    pub fn to_rect(rect: mojia_geom::Rect) -> Self {
         WindowTransform { target: Some(rect) }
     }
 }
@@ -115,7 +115,7 @@ where
         let location = location - origin;
 
         let window_transform = transform(window);
-        let actual = mojia_core::Rect::new(
+        let actual = mojia_geom::Rect::new(
             location.x,
             location.y,
             window.geometry().size.w.max(1),

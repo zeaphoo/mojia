@@ -85,9 +85,9 @@ cargo test --workspace
 
 ```
 crates/
-  mojia-core/   几何 + 纯计算（零依赖，可单测）
+  mojia-geom/   几何 + 纯计算（零依赖，可单测）
   mojia-session/ 会话入口：环境变量、D-Bus/systemd 环境导入、组件生命周期
-  mojia-wm/     吸附 / 动态工作区 / MRU 焦点栈 / Managed（只依赖 mojia-core，24 个单测）
+  mojia-wm/     吸附 / 动态工作区 / MRU 焦点栈 / Managed（只依赖 mojia-geom，24 个单测）
   mojia-comp/   合成器：smithay 后端、输入、渲染、协议、layer-shell、控制面 IPC
   mojia-shell/  Shell UI（GTK4 + layer-shell）：顶栏、Dock
 scripts/        env.sh / setup-deps.sh / demo.sh

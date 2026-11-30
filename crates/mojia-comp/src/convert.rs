@@ -1,8 +1,8 @@
 //! 逻辑坐标类型与 smithay 类型之间的转换。
 //!
-//! `mojia-core` 刻意不依赖 smithay，所以边界上做一层薄转换。
+//! `mojia-geom` 刻意不依赖 smithay，所以边界上做一层薄转换。
 
-use mojia_core::{Point as MjPoint, Rect as MjRect, Size as MjSize};
+use mojia_geom::{Point as MjPoint, Rect as MjRect, Size as MjSize};
 use smithay::utils::{Logical, Point, Rectangle, Size};
 
 pub fn point_to_mj(p: Point<i32, Logical>) -> MjPoint {

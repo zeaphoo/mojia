@@ -31,7 +31,7 @@
 ## 2. crate 划分与依赖方向
 
 ```
-                      mojia-core        (纯逻辑，无 IO，可单元测试)
+                      mojia-geom        (纯逻辑，无 IO，可单元测试)
                            ▲
         ┌──────────────────┼──────────────────┐
         │                  │                  │
@@ -48,7 +48,7 @@
 
 | crate | 内容 | 依赖 |
 |---|---|---|
-| `mojia-core` | 几何、`Output`/`Workspace`/`Toplevel` 模型、事件枚举、状态机 | 无（`smithay::utils` 的 `Rect`/`Point` 可复制或直接用） |
+| `mojia-geom` | 几何、`Output`/`Workspace`/`Toplevel` 模型、事件枚举、状态机 | 无（`smithay::utils` 的 `Rect`/`Point` 可复制或直接用） |
 | `mojia-wm` | 布局引擎、焦点栈、吸附、工作区策略、快捷键动作 | core |
 | `mojia-config` | 设置 schema、gsettings 桥、热重载 | core, zbus/glib |
 | `mojia-ipc` | `org.mojia.*` D-Bus 接口（zbus 生成）、`mojia-shell-v1` 客户端/服务端桩 | core, zbus, wayland-* |
@@ -56,7 +56,7 @@
 | `mojia-shell` | GTK4 UI：panel / overview / app grid / quick settings / notifications / OSD / lock | ipc, config |
 | `mojia-control-center` | 设置面板（后期） | config |
 
-**硬规则**：`mojia-core` / `mojia-wm` 里不出现 `wayland_server`、不出现 `std::process`、不出现文件 IO。这样窗口管理逻辑可以用纯单元测试 + 属性测试覆盖，这是这个项目最重要的可维护性保障。
+**硬规则**：`mojia-geom` / `mojia-wm` 里不出现 `wayland_server`、不出现 `std::process`、不出现文件 IO。这样窗口管理逻辑可以用纯单元测试 + 属性测试覆盖，这是这个项目最重要的可维护性保障。
 
 ## 3. 合成器内部结构
 
@@ -87,7 +87,7 @@
 ## 4. 核心数据模型（示意，非最终 API）
 
 ```rust
-// mojia-core
+// mojia-geom
 pub struct World {
     pub outputs: Vec<Output>,          // 物理/虚拟输出，含 scale、transform、当前工作区
     pub workspaces: Vec<Workspace>,    // 属于某个 output（DR-7）
@@ -255,7 +255,7 @@ mojia/
 
 | 手段 | 说明 |
 |---|---|
-| `mojia-core`/`mojia-wm` 单元 + 属性测试 | 输入任意几何/尺寸序列，断言无重叠、无越界、尺寸合法 |
+| `mojia-geom`/`mojia-wm` 单元 + 属性测试 | 输入任意几何/尺寸序列，断言无重叠、无越界、尺寸合法 |
 | Headless 后端 | `mojia-comp --headless --output 1920x1080`，用于 CI 与 golden 渲染测试（截图为 PNG 对比） |
 | 协议集成测试 | 用 `wayland-client` 写"假客户端"，断言 configure 序列、焦点、吸附结果 |
 | 场景录制/回放 | 记录输入事件流 + 时间戳，回放复现 bug（时序类问题唯一可复现的办法） |

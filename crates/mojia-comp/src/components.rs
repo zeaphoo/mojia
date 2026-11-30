@@ -25,7 +25,7 @@
 //! （不进窗口列表、不参与吸附与切换）。token 由合成器生成、只通过环境变量交给
 //! 它自己拉起的 Shell，别的客户端冒充不了。
 
-use mojia_core::Rect;
+use mojia_geom::Rect;
 use smithay::{
     desktop::Window,
     utils::{Logical, Size},

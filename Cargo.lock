@@ -1182,7 +1182,7 @@ version = "0.1.0"
 dependencies = [
  "ab_glyph",
  "bitflags 2.13.2",
- "mojia-core",
+ "mojia-geom",
  "mojia-wm",
  "serde",
  "serde_json",
@@ -1194,7 +1194,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "mojia-core"
+name = "mojia-geom"
 version = "0.1.0"
 
 [[package]]
@@ -1229,7 +1229,7 @@ dependencies = [
 name = "mojia-wm"
 version = "0.1.0"
 dependencies = [
- "mojia-core",
+ "mojia-geom",
 ]
 
 [[package]]
