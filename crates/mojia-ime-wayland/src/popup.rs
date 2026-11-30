@@ -19,7 +19,6 @@ use wayland_client::{
 
 use mojia_ime_session::View;
 
-use crate::app::byte_offset;
 
 const PADDING: i32 = 8;
 const ITEM_PAD_X: i32 = 8;
@@ -475,6 +474,7 @@ fn font_for(db: &fontdb::Database, id: fontdb::ID) -> Option<FontVec> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::byte_offset;
 
     fn view(items: &[&str], cursor: u32) -> View {
         View {
