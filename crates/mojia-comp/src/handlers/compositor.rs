@@ -69,6 +69,15 @@ impl CompositorHandler for Mojia {
             }
         }
 
+        // 输入法候选窗自己提交了新内容（候选翻页、补全变化）
+        if self
+            .ime_popup
+            .as_ref()
+            .is_some_and(|popup| popup.wl_surface() == surface)
+        {
+            self.mark_dirty();
+        }
+
         xdg_shell::handle_commit(&mut self.popups, &self.space, surface);
         self.handle_popup_commit(surface);
         resize_grab::handle_commit(&mut self.space, surface);

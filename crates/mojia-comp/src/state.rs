@@ -157,6 +157,16 @@ pub struct Mojia {
     pub xwayland_keyboard_grab_state:
         Option<smithay::wayland::xwayland_keyboard_grab::XWaylandKeyboardGrabState>,
 
+    // ---- 输入法（见 handlers/text_input.rs）----
+    /// `zwp_text_input_manager_v3`：应用侧的光标/内容类型/提交入口
+    #[allow(dead_code)]
+    pub text_input_manager: smithay::wayland::text_input::TextInputManagerState,
+    /// `zwp_input_method_manager_v2`：输入法侧（按 Shift 组词的就是它）
+    #[allow(dead_code)]
+    pub input_method_manager: smithay::wayland::input_method::InputMethodManagerState,
+    /// 当前输入法的候选窗（不是窗口：无标题栏、不进工作区、不进 Alt-Tab）
+    pub ime_popup: Option<crate::handlers::text_input::ImePopup>,
+
     /// wlr-screencopy 的 manager global（截图用；持有即可，不需要读）
     #[allow(dead_code)]
     pub screencopy_manager: Option<
@@ -374,6 +384,15 @@ impl Mojia {
             activation_state: smithay::wayland::xdg_activation::XdgActivationState::new::<Self>(&dh_for_globals),
             decoration_state: smithay::wayland::shell::xdg::decoration::XdgDecorationState::new::<Self>(&dh_for_globals),
             xwayland_keyboard_grab_state: None,
+            text_input_manager: smithay::wayland::text_input::TextInputManagerState::new::<Self>(
+                &dh_for_globals,
+            ),
+            input_method_manager:
+                smithay::wayland::input_method::InputMethodManagerState::new::<Self, _>(
+                    &dh_for_globals,
+                    |_client| true,
+                ),
+            ime_popup: None,
             screencopy_manager: None,
             locked: false,
             shell_token: String::new(),

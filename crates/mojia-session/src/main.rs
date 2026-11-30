@@ -230,6 +230,8 @@ impl Args {
                            --drm                  用 DRM 后端跑真实会话（尚未实现）\n  \
                            --nested               显式声明 nested 模式（默认）\n  \
                            --keep-session         退出时不要注销会话\n  \
+                           --no-ime               不拉起 Wayland 输入法\n  \
+                           --ime <路径>           指定输入法可执行文件\n  \
                            -h, --help             显示帮助"
                     );
                     std::process::exit(0);

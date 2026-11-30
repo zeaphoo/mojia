@@ -33,6 +33,7 @@
 | [docs/15-capture-plan.md](docs/15-capture-plan.md) | **M4（七）截图**：`wlr-screencopy` 实现 + 方案调研（含垂直翻转的坑） |
 | [docs/16-gap-analysis.md](docs/16-gap-analysis.md) | **整体盘点**：对照 GNOME / 扩展 / portal，还缺什么、按什么顺序补 |
 | [docs/17-compositor-protocols.md](docs/17-compositor-protocols.md) | **合成器补课**：idle-inhibit（修"看视频锁屏"）、最小化、一打日常协议 |
+| [docs/18-input-method.md](docs/18-input-method.md) | **输入法打通**：`text-input-v3` + `input-method-v2`、候选窗、X11 兜底转发 |
 
 ## 当前状态
 
@@ -49,6 +50,9 @@
 - **锁屏**（`Mod+L`，PAM `login` 服务认证，锁定后快捷键与点击全部屏蔽）
 - **日常协议**：`idle-inhibit`（看视频不锁屏）/ `idle-notify` / 指针约束与相对指针 /
   快捷键抑制 / 主选区 / `xdg-activation` / 装饰协商 / X11 键盘抓取
+- **中文输入**：`text-input-v3` + `input-method-v2`（合成器侧），配
+  [`mojia-ime`](../mojia-ime) 的 `mojia-ime-wayland`；候选窗由输入法自绘，
+  会话启动时自动拉起（见 [docs/18](docs/18-input-method.md)）
 - **最小化**（`Mod+H`，Dock 点已聚焦图标也可收起）
 - **通知中心**（历史 + 未读角标 + 勿扰）、**空闲自动锁**（读 gsettings `idle-delay`）、
   **Dock 右键菜单**（切窗口 / 新建窗口 / 固定或移除）、**Dock 自动隐藏**（`dock.conf` 里
@@ -61,7 +65,9 @@ sh scripts/setup-deps.sh    # 一次性：编译系统缺失的 gtk4-layer-shell
 . scripts/env.sh
 cargo build
 
-MOJIA_MOD_KEY=ctrl ./target/debug/mojia-comp --shell   # 带 Shell 起会话
+# 起会话：合成器 + Shell + 输入法（自动找 ../mojia-ime 的 mojia-ime-wayland）
+MOJIA_MOD_KEY=ctrl ./target/debug/mojia-session \
+    --ime ../mojia-ime/target/debug/mojia-ime-wayland
 cargo test --workspace
 ```
 
@@ -79,14 +85,15 @@ cargo test --workspace
 
 > nested 跑在 GNOME 里时 Super 会被宿主占用，用 `MOJIA_MOD_KEY=ctrl`（或 `--mod-key`）。
 
-下一步：M3（popup 打通、panel items 托盘/输入法/Vitals、Dock 完整化、桌面图标、剪贴板历史、Overview）。
+下一步：顶栏输入法指示（中/英 + 候选翻页）、`content_hint`、`delete_surrounding_text`；
+M3 剩余项（panel items / 壁纸 / 剪贴板历史）见 docs/16。
 
 ## 代码结构
 
 ```
 crates/
   mojia-geom/   几何 + 纯计算（零依赖，可单测）
-  mojia-session/ 会话入口：环境变量、D-Bus/systemd 环境导入、组件生命周期
+  mojia-session/ 会话入口：环境变量、D-Bus/systemd 环境导入、合成器 + 输入法生命周期
   mojia-wm/     吸附 / 动态工作区 / MRU 焦点栈 / Managed（只依赖 mojia-geom，24 个单测）
   mojia-comp/   合成器：smithay 后端、输入、渲染、协议、layer-shell、控制面 IPC
   mojia-shell/  Shell UI（GTK4 + layer-shell）：顶栏、Dock

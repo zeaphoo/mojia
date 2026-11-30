@@ -140,6 +140,9 @@ cursor-size         = 24
 坑：`gio::Settings` 不是 `Sync`，而 zbus 的 interface 必须 `Send + Sync`，所以改成用
 `gsettings` CLI 读值（settings portal 调用频率极低，一次子进程完全可以接受）。
 
+**进展（输入法）**：`text-input-v3` + `input-method-v2` 已接入，输入法是普通客户端
+（`mojia-ime-wayland`），会话自动拉起；见 [18-input-method.md](18-input-method.md)。
+
 **进展（第一项）**：XWayland 已接入——`XWayland::spawn` 起 rootless XWayland，
 `XWaylandEvent::Ready` 后创建内置 `X11Wm`，X11 窗口走 `XwmHandler`
 （map/configure/unmap/destroy）并复用同一套 `register_window`。

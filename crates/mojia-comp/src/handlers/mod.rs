@@ -1,5 +1,6 @@
 mod compositor;
 pub(crate) mod protocols;
+pub(crate) mod text_input;
 pub(crate) mod screencopy;
 mod dmabuf;
 mod layer_shell;
@@ -83,3 +84,9 @@ delegate_primary_selection!(Mojia);
 delegate_xdg_activation!(Mojia);
 delegate_xdg_decoration!(Mojia);
 delegate_xwayland_keyboard_grab!(Mojia);
+
+// ---- 输入法：text-input-v3 + input-method-v2 ----
+use smithay::{delegate_input_method_manager, delegate_text_input_manager};
+
+delegate_text_input_manager!(Mojia);
+delegate_input_method_manager!(Mojia);

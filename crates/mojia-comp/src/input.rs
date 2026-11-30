@@ -120,6 +120,14 @@ impl Mojia {
             }
 
             if !state.mod_key.is_active(modifiers) {
+                // 走到这里说明按键该交给应用。但输入法一旦抓了键盘，
+                // smithay 会把所有键都送给输入法 —— 包括 X11 应用这种
+                // 根本没有 text-input-v3 的客户端。所以在没有"活跃的
+                // text-input"时自己投递，别让按键凭空消失。
+                if state.ime_swallows_keys() {
+                    state.forward_key_past_ime(key, key_state, serial, time, modifiers);
+                    return FilterResult::Intercept(());
+                }
                 return FilterResult::Forward;
             }
             // 用"未加 Shift 的符号"匹配，这样 Mod+Shift+1 也能命中数字
@@ -128,6 +136,9 @@ impl Mojia {
             };
             tracing::trace!(sym = sym.raw(), ?modifiers, "快捷键");
             if state.handle_shortcut(sym, modifiers) {
+                FilterResult::Intercept(())
+            } else if state.ime_swallows_keys() {
+                state.forward_key_past_ime(key, key_state, serial, time, modifiers);
                 FilterResult::Intercept(())
             } else {
                 FilterResult::Forward

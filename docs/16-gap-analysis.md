@@ -35,7 +35,7 @@ Dock（pinned+运行中 / 右键菜单 / 自动隐藏 / 拖拽重排 / 悬停缩
 | 能力 | mutter | mojia | 影响 |
 |---|---|---|---|
 | `xdg-shell` / `wlr-layer-shell` / dmabuf | ✅ | ✅ | 已够跑 GTK/Qt/Eg（大部分）应用 |
-| **`text-input-v3` + `input-method-v2`** | ✅ | ❌ | **中文打不了字**（fcitx5/ibus 完全用不了）→ 对中文用户是硬伤 |
+| **`text-input-v3` + `input-method-v2`** | ✅ | ✅（18） | ~~中文打不了字~~ 已通；配 `mojia-ime-wayland`，fcitx5 理论可用（未实测） |
 | **`ext-idle-notify-v1` + `idle-inhibit`** | ✅ | ✅（17） | ~~看视频/演示时会自动锁屏~~ 已修，实测验证 |
 | `pointer-constraints` + `relative-pointer` | ✅ | ✅（17） | 协议已提供；锁定语义用绝对位移近似（真机接 libinput 后改原值） |
 | `keyboard-shortcuts-inhibit` | ✅ | ✅（17） | 已提供（一律批准，没有"问用户"这层） |
@@ -119,7 +119,7 @@ Dock（pinned+运行中 / 右键菜单 / 自动隐藏 / 拖拽重排 / 悬停缩
 | Vitals | CPU/内存/温度 | ✅ |
 | Removable Drive Menu | 挂载/弹出磁盘 | ✅（UDisks2） |
 | Clipboard Indicator | 剪贴板历史 | ❌ 需要 `ext-data-control-v1` |
-| Customize IBus | 输入法指示/切换 | ❌ **连输入法协议都没有**（这条最要紧） |
+| Customize IBus | 输入法指示/切换 | ⏳ 协议已通（18），缺顶栏指示器 |
 | Unblank lock screen | 锁屏时不熄屏 | ✅（锁定期间不重复锁、不计空闲） |
 | Tiling Assistant | 更好的吸附 | ✅ 半屏/四分之一/最大化 + 预览；⚠️ 缺"吸附辅助建议"（Snap Assist） |
 

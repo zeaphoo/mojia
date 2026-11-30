@@ -15,6 +15,7 @@ use smithay::{
         element::{
             utils::RescaleRenderElement,
             AsRenderElements,
+            surface::render_elements_from_surface_tree,
         },
         gles::GlesRenderer,
         ImportAll, ImportMem,
@@ -240,6 +241,32 @@ where
         &[WlrLayer::Top, WlrLayer::Overlay],
         &mut elements,
     );
+
+    // ---- 4.5) 输入法候选窗 ----
+    //
+    // 它既不是窗口也不是 layer surface：位置每帧按父窗口 + 光标矩形重算，
+    // 这样窗口拖动、滚动、切换焦点都不需要谁去通知我们"该重算了"。
+    if let Some(popup) = &state.ime_popup {
+        if popup.surface.alive() {
+            if let Some(location) = popup.location(state) {
+                let location = (location - origin).to_physical_precise_round(scale);
+                let rendered = render_elements_from_surface_tree::<
+                    GlesRenderer,
+                    smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement<
+                        GlesRenderer,
+                    >,
+                >(
+                    renderer,
+                    popup.wl_surface(),
+                    location,
+                    scale,
+                    1.0,
+                    smithay::backend::renderer::element::Kind::Unspecified,
+                );
+                elements.extend(rendered.into_iter().map(SceneElement::Surface));
+            }
+        }
+    }
 
     // ---- 5) 光标、吸附预览等 ----
     elements.extend(custom.into_iter().map(SceneElement::Custom));
