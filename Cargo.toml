@@ -1,10 +1,10 @@
 [workspace]
 members = [
-  "crates/mojia-core",
-  "crates/mojia-engine",
-  "crates/mojia-cli",
-  "crates/mojia-config",
-  "crates/mojia-settings",
+  "crates/mojia-ime-core",
+  "crates/mojia-ime-ibus",
+  "crates/mojia-ime-cli",
+  "crates/mojia-ime-config",
+  "crates/mojia-ime-settings",
 ]
 resolver = "2"
 

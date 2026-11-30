@@ -7,10 +7,10 @@
 GTK/Qt/Electron 应用
         │  IBus
         ▼
-   ibus-daemon ── spawn ──► mojia-engine (D-Bus 组件)
+   ibus-daemon ── spawn ──► mojia-ime-engine (D-Bus 组件)
                                  │
                                  ▼
-                            mojia-core（引擎逻辑）
+                            mojia-ime-core（引擎逻辑）
 ```
 
 没有常驻 daemon，没有私有 socket，没有自定义 IPC 协议：**D-Bus 就是 IPC，
@@ -28,7 +28,7 @@ ibus-daemon 就是进程管理器**。
 这与 ibus-rime 的形状一致：`process_key` → `update_ui()`，UI 是状态投影而不是
 事件流。按键路径上不做磁盘 I/O，也不等待后台线程。
 
-用户词库（`~/.local/share/mojia/userdb`）在进程内只有一份，由所有 input
+用户词库（`~/.local/share/mojia/ime/userdb`）在进程内只有一份，由所有 input
 context 共享；学习只发生在**真正的候选**被选中时（裸编码上屏不学习），落盘由
 后台线程每秒检查脏标记后完成。
 
@@ -45,9 +45,12 @@ context 共享；学习只发生在**真正的候选**被选中时（裸编码�
 ## 仓库结构
 
 ```
-crates/mojia-core     输入法核心（librime 架构的 Rust 实现，迁移自 tapkey-core）
-crates/mojia-engine   IBus 组件：Factory + Engine 对象，只做协议适配
-crates/mojia-cli      离线维护命令（词典编译、数据检查）
+crates/mojia-ime-core     输入法核心（librime 架构的 Rust 实现，迁移自 tapkey-core）
+crates/mojia-ime-config   配置与 XDG 路径（`~/.config/mojia/ime`）
+crates/mojia-ime-ibus     IBus 前端：Factory + Engine 对象，只做协议适配（bin: mojia-ime-engine）
+crates/mojia-ime-wayland  Wayland 前端：zwp_input_method_v2 + 候选窗（bin: mojia-ime-wayland）
+crates/mojia-ime-cli      离线维护命令（词典编译、数据检查）
+crates/mojia-ime-settings GTK4 首选项对话框
 data/mojia.xml        IBus component 定义
 data/mini.dict.yaml    最小词库，保证 clone 下来即可跑
 docs/                  设计记录
@@ -57,7 +60,7 @@ docs/                  设计记录
 
 ```bash
 cargo build --release
-cargo test -p mojia-engine          # 协议/编码 + 端到端拼音冒烟测试
+cargo test -p mojia-ime-ibus          # 协议/编码 + 端到端拼音冒烟测试
 ```
 
 依赖：Rust 1.75+，Linux 下运行需要 `ibus`（`ibus-daemon`）。
@@ -67,28 +70,28 @@ cargo test -p mojia-engine          # 协议/编码 + 端到端拼音冒烟测�
 sudo apt install libgtk-4-dev
 ```
 
-核心不依赖 GTK/Qt，也不依赖 X11/Wayland 头文件；只有 `mojia-settings` 链接 GTK4。
+核心不依赖 GTK/Qt，也不依赖 X11/Wayland 头文件；只有 `mojia-ime-settings` 链接 GTK4。
 
 ## 运行（本地开发，无需 root）
 
 ```bash
-# 1. 编译词典到 ~/.local/share/mojia
-cargo run -p mojia-cli -- deploy --mini
+# 1. 编译词典到 ~/.local/share/mojia/ime
+cargo run -p mojia-ime-cli -- deploy --mini
 #    或者使用自己的 rime 词典：
-#    cargo run -p mojia-cli -- deploy --dict path/to/rime_ice.dict.yaml
+#    cargo run -p mojia-ime-cli -- deploy --dict path/to/rime_ice.dict.yaml
 
 # 2. 启动引擎并注册到当前 ibus-daemon
 #    这是开发用的自注册；正式安装见下一节
-cargo run -p mojia-engine -- --register
+cargo run -p mojia-ime-ibus -- --register
 
 # 3. 切换引擎
 ibus engine mojia
 
 # 4. 端到端自检（模拟普通应用经由 ibus-daemon 输入 nihao）
-mojia-cli selftest
+mojia-ime-cli selftest
 ```
 
-`mojia-engine --print-bus-address` 会打印它找到的 IBus 私有总线地址
+`mojia-ime-engine --print-bus-address` 会打印它找到的 IBus 私有总线地址
 （IBus 默认不用 session bus，而是 `~/.cache/ibus/dbus-*`）。
 
 ## 安装（系统级）
@@ -106,10 +109,10 @@ GNOME 设置 → 键盘 → 输入源 → 添加「中文 (墨家输入法)」�
 
 ```bash
 cargo build --release
-sudo install -Dm755 target/release/mojia-engine /usr/local/bin/mojia-engine
-sudo install -Dm755 target/release/mojia-cli    /usr/local/bin/mojia-cli
+sudo install -Dm755 target/release/mojia-ime-engine /usr/local/bin/mojia-ime-engine
+sudo install -Dm755 target/release/mojia-ime-cli    /usr/local/bin/mojia-ime-cli
 sudo install -Dm644 data/mojia.xml              /usr/share/ibus/component/mojia.xml
-mojia-cli deploy --mini
+mojia-ime-cli deploy --mini
 ibus restart
 ```
 
@@ -118,7 +121,7 @@ ibus restart
 >
 > Ubuntu 上的 ibus 只扫描 `/usr/share/ibus/component`（不扫描
 > `~/.local/share/ibus/component`），所以系统注册需要 root。
-> `mojia-engine --register` 是无 root 的开发用替代，**只在本次
+> `mojia-ime-engine --register` 是无 root 的开发用替代，**只在本次
 > ibus-daemon 生命周期内有效**。
 
 ## 中英切换
@@ -138,7 +141,7 @@ ibus restart
 则保留原始 ASCII 预览，组合结束后自动退回中文模式。
 
 切换按键绑定目前硬编码在
-`crates/mojia-core/src/gear/ascii_composer.rs`（rime-ice 默认值），
+`crates/mojia-ime-core/src/gear/ascii_composer.rs`（rime-ice 默认值），
 后续接入配置系统后可读取 `default.yaml` 的 `ascii_composer/switch_key`。
 
 ## 输入选项菜单
@@ -150,12 +153,12 @@ ibus restart
 | `InputMode` | `拼音` / `Abc` | 中英模式，顶栏 symbol 为 `墨` / `A` |
 | `mode.full` | `Ａａ` / `Aa` | 全角字母与数字（提交 `a` → `ａ`） |
 | `mode.full_punct` | `，。` / `,.` | 中文模式下 `, . ? !` → `，。？！`，引号自动交替 |
-| `setup` | `首选项` | 启动 `mojia-settings` 对话框 |
+| `setup` | `首选项` | 启动 `mojia-ime-settings` 对话框 |
 
 标点映射取 rime `symbols.yaml` 中 `half_shape`/`full_shape` 的第一个候选；
 `mode.full` 打开时使用 `full_shape` 表并额外把 ASCII 转全角。
 
-配置保存在 `~/.config/mojia/config.yaml`，是墨家自己的格式（不读取
+配置保存在 `~/.config/mojia/ime/config.yaml`，是墨家自己的格式（不读取
 rime-ice 的 `default.yaml` / `*.schema.yaml`）：
 
 ```yaml
@@ -269,11 +272,11 @@ emoji:
 | 路径 | 内容 |
 |---|---|
 | `$MOJIA_DATA_DIR` | 覆盖数据目录（测试用） |
-| `$XDG_DATA_HOME/mojia` | 默认数据目录（通常 `~/.local/share/mojia`） |
+| `$XDG_DATA_HOME/mojia/ime` | 默认数据目录（通常 `~/.local/share/mojia/ime`） |
 | `<name>.prism.bin` / `<name>.table.bin` | 每部词典一对：`rime_ice`、`melt_eng`、`custom_phrase`（旧部署的 `pinyin.*` 仍会被识别） |
 | `dicts/*.dict.yaml` | 源词典（从 rime-ice 复制进来，不从其配置目录读取） |
 | `symbols_v.yaml` / `punctuation.yaml` | 符号与标点表（rime 同名数据文件，放在数据目录根部） |
-| `grammar.bin` | bigram 语言模型（`mojia-cli grammar build` 生成，约 11 MB） |
+| `grammar.bin` | bigram 语言模型（`mojia-ime-cli grammar build` 生成，约 11 MB） |
 | `user_grammar.tsv` | 个人词对（上屏时自动累积，可随时删除） |
 | `essay.txt` | 训练语料：rime 的词频表（`词<TAB>频次`） |
 | `build/` / `userdb/` / `opencc/` | 预留：编译产物、用户词典、转换表 |
@@ -281,12 +284,12 @@ emoji:
 导入 rime-ice 的数据（只复制词典、custom_phrase、opencc，不复制它的配置）：
 
 ```bash
-mojia-cli data import --from ~/.config/ibus/rime
-mojia-cli deploy
+mojia-ime-cli data import --from ~/.config/ibus/rime
+mojia-ime-cli deploy
 ```
 
 `data import` 会把 `cn_dicts/`、`en_dicts/`、`*.dict.yaml`、`custom_phrase.txt`、
-`opencc/*.txt|json` 复制到 `~/.local/share/mojia`，`symbols_v.yaml` /
+`opencc/*.txt|json` 复制到 `~/.local/share/mojia/ime`，`symbols_v.yaml` /
 `punctuation.yaml` / `essay.txt` 复制到数据目录根部，之后引擎只读这个目录。
 重复执行默认跳过已存在文件，`--force` 覆盖。
 
@@ -385,7 +388,7 @@ score = Σ ln(weight)　−　word_penalty × 词数
 - 这个代价不是凑出来的数字：`ln(weight)` 不是概率，切得越碎和越大，所以每个词
   要付一份代价；它同时顶替了「减去 `ln(总权重)`」这一步归一化，所以量级在几十
   而不是个位数。实测把它调到 14，`nihaozaishanghai` 会变成「你哈哦在上还」。
-- 句子组合的回归基线在 `crates/mojia-engine/tests/sentences.rs`：43 句里 39 句
+- 句子组合的回归基线在 `crates/mojia-ime-ibus/tests/sentences.rs`：43 句里 39 句
   是 rime-ice 也给对的答案，另外几行标了 `known error`（它和我们都错），
   每次改打分都逐条看是不是变好。
 
@@ -395,7 +398,7 @@ score = Σ ln(weight)　−　word_penalty × 词数
 `grammar.bin`：
 
 ```bash
-mojia-cli grammar build          # 默认读 <data>/essay.txt，找不到则用 /usr/share/rime-data/essay.txt
+mojia-ime-cli grammar build          # 默认读 <data>/essay.txt，找不到则用 /usr/share/rime-data/essay.txt
 ```
 
 - 语料是 rime 的 `essay.txt`（31 万条 `词<TAB>频次`）。不需要散文语料：每个多字词在
@@ -461,9 +464,9 @@ rime-ice（或任意 rime `.dict.yaml`）：
 
 ```bash
 # 推荐：聚合词典（含 8105 字表、base/ext/tencent 等）
-mojia-cli deploy --dict ~/rime-ice/rime_ice.dict.yaml
+mojia-ime-cli deploy --dict ~/rime-ice/rime_ice.dict.yaml
 # 或单个分表：
-mojia-cli deploy --dict ~/rime-ice/cn_dicts/base.dict.yaml
+mojia-ime-cli deploy --dict ~/rime-ice/cn_dicts/base.dict.yaml
 ```
 
 聚合词典的 `import_tables` 会递归展开；`text + weight` 形式的无 code 词库
@@ -474,15 +477,15 @@ mmap 后引擎常驻内存约 16 MB。
 
 ## 架构要点
 
-- **一个进程、多个 Engine 对象**：`ibus-daemon` 启动一次 `mojia-engine`，
+- **一个进程、多个 Engine 对象**：`ibus-daemon` 启动一次 `mojia-ime-ibus`，
   每个输入上下文对应一个 `org.freedesktop.IBus.Engine` 对象。
 - **词典共享**：所有 Engine 共享同一个 `Arc<DictionarySet>`（`rime_ice` /
   `melt_eng` / `custom_phrase`），不会按上下文克隆几十 MB 的 prism/table。
 - **Table 使用 mmap**：二进制词典是偏移式扁平布局，运行时直接 `mmap`
   查询，不再解析成几十万个小 `Vec`。542k 词条时加载从 0.77s / 144MB RSS
   降到 ~0s / 13MB（见 `docs/migration-from-tapkey.md`）。
-- **按键/UI 解耦**：`mojia-core` 只认自己的 `KeyEvent`/`KeyAction`；
-  keyval、修饰键、IBus 信号全部在 `mojia-engine/src/ibus` 里转换。
+- **按键/UI 解耦**：`mojia-ime-core` 只认自己的 `KeyEvent`/`KeyAction`；
+  keyval、修饰键、IBus 信号全部在 `mojia-ime-ibus/src/ibus` 里转换。
 - **候选分页**：一次按键物化 `page_size × 4` 条候选（`menu.max_candidates`
   可覆盖）。引擎把**整份候选表**发给面板：GNOME Shell 的候选窗自己按
   `page_size` 切页（`nPages = ceil(candidates / page_size)`），并且只有
@@ -505,9 +508,9 @@ mmap 后引擎常驻内存约 16 MB。
   其他输入上下文的 engine 对象在上下文销毁时通过
   `org.freedesktop.IBus.Service.Destroy` 回收。
 - 用户词典、云同步尚未接入；emoji / 简繁转换需要在配置里打开对应开关。
-- `mojia-core` 仍有大量移植期的 dead code 警告。
+- `mojia-ime-core` 仍有大量移植期的 dead code 警告。
 
 ## 协议/许可
 
-MIT OR Apache-2.0。`mojia-core` 是 librime（BSD-3-Clause）架构的再实现，
+MIT OR Apache-2.0。`mojia-ime-core` 是 librime（BSD-3-Clause）架构的再实现，
 保留上游归属说明。

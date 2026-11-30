@@ -829,14 +829,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "mojia-cli"
+name = "mojia-ime-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "mojia-config",
- "mojia-core",
- "mojia-engine",
+ "mojia-ime-config",
+ "mojia-ime-core",
+ "mojia-ime-ibus",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -845,7 +845,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "mojia-config"
+name = "mojia-ime-config"
 version = "0.1.0"
 dependencies = [
  "serde",
@@ -854,7 +854,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "mojia-core"
+name = "mojia-ime-core"
 version = "0.1.0"
 dependencies = [
  "bitflags",
@@ -872,13 +872,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "mojia-engine"
+name = "mojia-ime-ibus"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "mojia-config",
- "mojia-core",
+ "mojia-ime-config",
+ "mojia-ime-core",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -887,11 +887,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "mojia-settings"
+name = "mojia-ime-settings"
 version = "0.1.0"
 dependencies = [
  "gtk4",
- "mojia-config",
+ "mojia-ime-config",
  "x11-dl",
 ]
 

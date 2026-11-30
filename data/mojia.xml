@@ -13,11 +13,11 @@
 <component>
     <name>im.mojia.Mojia</name>
     <description>Mojia Input Method</description>
-    <exec>/usr/local/bin/mojia-engine --ibus</exec>
+    <exec>/usr/local/bin/mojia-ime-engine --ibus</exec>
     <version>0.1.0</version>
     <author>mojia developers</author>
     <license>MIT OR Apache-2.0</license>
-    <homepage>https://github.com/zeaphoo/mojia_ime</homepage>
+    <homepage>https://github.com/zeaphoo/mojia-ime</homepage>
     <textdomain>mojia</textdomain>
     <engines>
         <engine>
