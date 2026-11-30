@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  IBus component definition for Mojia.
+
+  Development install:
+    mkdir -p ~/.local/share/ibus/component
+    cp data/mojia.xml ~/.local/share/ibus/component/
+    ibus restart
+
+  System install:
+    /usr/share/ibus/component/mojia.xml
+-->
+<component>
+    <name>im.mojia.Mojia</name>
+    <description>Mojia Input Method</description>
+    <exec>/usr/local/bin/mojia-ime-engine --ibus</exec>
+    <version>0.1.0</version>
+    <author>mojia developers</author>
+    <license>MIT OR Apache-2.0</license>
+    <homepage>https://github.com/zeaphoo/mojia-ime</homepage>
+    <textdomain>mojia</textdomain>
+    <engines>
+        <engine>
+            <name>mojia</name>
+            <language>zh_CN</language>
+            <license>MIT OR Apache-2.0</license>
+            <author>mojia developers</author>
+            <layout>us</layout>
+            <longname>墨家输入法</longname>
+            <description>Mojia IME</description>
+            <rank>1</rank>
+            <symbol>墨</symbol>
+        </engine>
+    </engines>
+</component>

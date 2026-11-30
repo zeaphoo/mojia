@@ -1,0 +1,23 @@
+[package]
+name = "mojia-ime-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Mojia maintenance CLI (deploy / info)"
+
+[[bin]]
+name = "mojia-ime-cli"
+path = "src/main.rs"
+
+[dependencies]
+mojia-ime-core = { path = "../mojia-ime-core" }
+mojia-ime-ibus = { path = "../mojia-ime-ibus" }
+mojia-ime-config = { path = "../mojia-ime-config" }
+anyhow = { workspace = true }
+clap = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+tokio = { workspace = true }
+zbus = { workspace = true }
+zvariant = { workspace = true }

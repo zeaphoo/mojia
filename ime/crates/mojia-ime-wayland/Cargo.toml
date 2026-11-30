@@ -1,0 +1,27 @@
+[package]
+name = "mojia-ime-wayland"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Mojia input method for Wayland compositors (zwp_input_method_v2)"
+
+[[bin]]
+name = "mojia-ime-wayland"
+path = "src/main.rs"
+
+[dependencies]
+mojia-ime-core = { path = "../mojia-ime-core" }
+mojia-ime-config = { path = "../mojia-ime-config" }
+mojia-ime-session = { path = "../mojia-ime-session" }
+anyhow = { workspace = true }
+clap = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+serde_yaml = { workspace = true }
+wayland-client = "0.31"
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+xkbcommon = "0.8"
+ab_glyph = "0.2"
+fontdb = "0.23"
+libc = "0.2"

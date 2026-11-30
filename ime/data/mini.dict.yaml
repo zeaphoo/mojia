@@ -1,0 +1,48 @@
+# Mojia bundled mini dictionary.
+#
+# Only meant to make a fresh checkout usable before a real rime-ice dictionary
+# is deployed. Format is a rime .dict.yaml subset: `text <tab> code <tab> weight`.
+---
+name: mini
+version: "0.1"
+sort: by_weight
+columns:
+  - text
+  - code
+  - weight
+...
+
+你好	ni hao	1000
+您好	nin hao	990
+你	ni	950
+好	hao	900
+你们	ni men	880
+我们	wo men	870
+世界	shi jie	860
+时间	shi jian	850
+中国	zhong guo	840
+中文	zhong wen	830
+人民	ren min	820
+输入法	shu ru fa	810
+鼠标	shu biao	800
+墨子	mo zi	790
+今天	jin tian	770
+明天	ming tian	760
+再见	zai jian	750
+谢谢	xie xie	740
+对	dui	730
+不	bu	720
+是	shi	710
+的	de	700
+了	le	690
+我	wo	680
+在	zai	670
+有	you	660
+人	ren	650
+这	zhe	640
+中	zhong	630
+国	guo	620
+大	da	610
+小	xiao	600
+学	xue	590
+生	sheng	580
