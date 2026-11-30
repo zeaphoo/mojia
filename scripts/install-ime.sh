@@ -24,7 +24,7 @@ sudo install -Dm755 "$ROOT/target/release/mojia-ime-settings" "$BINDIR/mojia-ime
 
 echo "==> installing IBus component to $COMPONENT_DIR"
 # ibus-daemon spawns <exec> without PATH lookup, so the path must be absolute.
-sed "s#/usr/local/bin#$BINDIR#g" "$ROOT/data/mojia.xml" \
+sed "s#/usr/local/bin#$BINDIR#g" "$ROOT/data/ime/mojia.xml" \
     | sudo tee "$COMPONENT_DIR/mojia.xml" >/dev/null
 sudo chmod 644 "$COMPONENT_DIR/mojia.xml"
 

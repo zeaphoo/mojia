@@ -142,7 +142,7 @@ ibus engine mojia
 ```
 
 `--register` 通过 `org.freedesktop.IBus.RegisterComponent` 注册组件，仅用于开发；
-正式安装仍应把 `data/mojia.xml` 放进 `/usr/share/ibus/component/`。
+正式安装仍应把 `data/ime/mojia.xml` 放进 `/usr/share/ibus/component/`。
 
 已验证：
 

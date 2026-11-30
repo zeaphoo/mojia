@@ -687,7 +687,7 @@ mod tests {
     };
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    const MINI_DICT: &str = include_str!("../../../../data/mini.dict.yaml");
+    const MINI_DICT: &str = include_str!("../../../../data/ime/mini.dict.yaml");
     static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
     fn mini_dictionary() -> Arc<mojia_ime_core::Dictionary> {

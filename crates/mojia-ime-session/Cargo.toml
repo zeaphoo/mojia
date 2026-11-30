@@ -3,7 +3,7 @@ name = "mojia-ime-session"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
-license.workspace = true
+license = "MIT OR Apache-2.0"
 description = "Frontend-agnostic input session shared by the IBus and Wayland frontends"
 
 [dependencies]

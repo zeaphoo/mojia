@@ -1,6 +1,9 @@
 # mojia
 
 > 一个用 Rust + GTK4 编写的、GNOME 风格的 Linux 桌面环境（未来可能演进为完整发行版）。
+>
+> **单仓库**：合成器 / Shell / 会话 / 输入法（引擎 + IBus 前端 + Wayland 前端）/
+> 维护工具都在这里。一次 `cargo build`、一次 `cargo test --workspace` 全部覆盖。
 
 ## 定位
 
@@ -34,6 +37,7 @@
 | [docs/16-gap-analysis.md](docs/16-gap-analysis.md) | **整体盘点**：对照 GNOME / 扩展 / portal，还缺什么、按什么顺序补 |
 | [docs/17-compositor-protocols.md](docs/17-compositor-protocols.md) | **合成器补课**：idle-inhibit（修"看视频锁屏"）、最小化、一打日常协议 |
 | [docs/18-input-method.md](docs/18-input-method.md) | **输入法打通**：`text-input-v3` + `input-method-v2`、候选窗、X11 兜底转发 |
+| [docs/ime/README.md](docs/ime/README.md) | **输入法子系统的完整文档**（引擎、词典、配置、两个前端、安装） |
 
 ## 当前状态
 
@@ -50,9 +54,9 @@
 - **锁屏**（`Mod+L`，PAM `login` 服务认证，锁定后快捷键与点击全部屏蔽）
 - **日常协议**：`idle-inhibit`（看视频不锁屏）/ `idle-notify` / 指针约束与相对指针 /
   快捷键抑制 / 主选区 / `xdg-activation` / 装饰协商 / X11 键盘抓取
-- **中文输入**：`text-input-v3` + `input-method-v2`（合成器侧），配
-  [`mojia-ime`](../mojia-ime) 的 `mojia-ime-wayland`；候选窗由输入法自绘，
-  会话启动时自动拉起（见 [docs/18](docs/18-input-method.md)）
+- **中文输入**：`text-input-v3` + `input-method-v2`（合成器侧）+ 自研输入法
+  （`crates/mojia-ime-*`，同一仓库）；候选窗由输入法自绘，会话启动时自动拉起
+  （见 [docs/18](docs/18-input-method.md)、[docs/ime](docs/ime/README.md)）
 - **最小化**（`Mod+H`，Dock 点已聚焦图标也可收起）
 - **通知中心**（历史 + 未读角标 + 勿扰）、**空闲自动锁**（读 gsettings `idle-delay`）、
   **Dock 右键菜单**（切窗口 / 新建窗口 / 固定或移除）、**Dock 自动隐藏**（`dock.conf` 里
@@ -65,10 +69,9 @@ sh scripts/setup-deps.sh    # 一次性：编译系统缺失的 gtk4-layer-shell
 . scripts/env.sh
 cargo build
 
-# 起会话：合成器 + Shell + 输入法（自动找 ../mojia-ime 的 mojia-ime-wayland）
-MOJIA_MOD_KEY=ctrl ./target/debug/mojia-session \
-    --ime ../mojia-ime/target/debug/mojia-ime-wayland
-cargo test --workspace
+# 起会话：合成器 + Shell + 输入法（同一个 target/，自动拉起 mojia-ime-wayland）
+MOJIA_MOD_KEY=ctrl ./target/debug/mojia-session
+cargo test --workspace        # 桌面 + 输入法，487 个测试
 ```
 
 ![M2](docs/images/m2-shell.png)
@@ -92,13 +95,23 @@ M3 剩余项（panel items / 壁纸 / 剪贴板历史）见 docs/16。
 
 ```
 crates/
-  mojia-geom/   几何 + 纯计算（零依赖，可单测）
-  mojia-session/ 会话入口：环境变量、D-Bus/systemd 环境导入、合成器 + 输入法生命周期
-  mojia-wm/     吸附 / 动态工作区 / MRU 焦点栈 / Managed（只依赖 mojia-geom，24 个单测）
-  mojia-comp/   合成器：smithay 后端、输入、渲染、协议、layer-shell、控制面 IPC
-  mojia-shell/  Shell UI（GTK4 + layer-shell）：顶栏、Dock
-scripts/        env.sh / setup-deps.sh / demo.sh
-docs/
+  # 桌面
+  mojia-geom/      几何 + 纯计算（零依赖，可单测）
+  mojia-wm/        吸附 / 动态工作区 / MRU 焦点栈 / Managed（只依赖 mojia-geom）
+  mojia-comp/      合成器：smithay 后端、输入、渲染、协议、layer-shell、控制面 IPC
+  mojia-shell/     Shell UI（GTK4 + layer-shell）：顶栏、Dock、概览、锁屏
+  mojia-session/   会话入口：环境变量、D-Bus/systemd 导入、合成器 + 输入法生命周期
+  # 输入法（见 docs/ime/README.md）
+  mojia-ime-core/    引擎核心（librime 架构的 Rust 实现）
+  mojia-ime-config/  配置 + XDG 路径（~/.config/mojia/ime）
+  mojia-ime-session/ 前端无关的 Session：按键进、Action 出、View 投影
+  mojia-ime-ibus/    IBus 前端（GNOME/KDE，bin: mojia-ime-engine）
+  mojia-ime-wayland/ Wayland 前端（zwp_input_method_v2 + 自绘候选窗）
+  mojia-ime-cli/     词典编译 / 数据检查
+  mojia-ime-settings/GTK4 首选项
+data/            systemd / wayland-sessions / ime（IBus component、mini 词典）
+docs/            01..18 设计文档 + docs/ime/ 输入法文档
+scripts/         env.sh / setup-deps.sh / demo.sh / install-ime.sh
 ```
 
 ## 环境要求（构建）

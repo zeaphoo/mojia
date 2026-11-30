@@ -1,5 +1,11 @@
 # 墨家输入法 / Mojia IME
 
+> 这是输入法子系统的文档。代码在本仓库的 `crates/mojia-ime-*`（原来的
+> `mojia_ime` 仓库已经并入 `mojia`，历史保留）。
+>
+> 输入法和桌面共享一个 Cargo workspace：`cargo build` 一次全编，
+> `cargo test --workspace` 一次全测。
+
 跨平台中文输入法，Linux 首发。Linux 前端是 **IBus 引擎**（GNOME 首选），
 候选窗交给系统面板，不做自绘。
 
@@ -64,16 +70,18 @@ crates/mojia-ime-ibus     IBus 前端：Factory + Engine 对象，只做协议�
 crates/mojia-ime-wayland  Wayland 前端：zwp_input_method_v2 + 自绘候选窗（bin: mojia-ime-wayland）
 crates/mojia-ime-cli      离线维护命令（词典编译、数据检查）
 crates/mojia-ime-settings GTK4 首选项对话框
-data/mojia.xml        IBus component 定义
-data/mini.dict.yaml    最小词库，保证 clone 下来即可跑
+data/ime/mojia.xml      IBus component 定义
+data/ime/mini.dict.yaml 最小词库，保证 clone 下来即可跑
 docs/                  设计记录
 ```
 
 ## 构建
 
 ```bash
+# 在仓库根目录
 cargo build --release
 cargo test -p mojia-ime-ibus          # 协议/编码 + 端到端拼音冒烟测试
+cargo test -p mojia-ime-core          # 引擎核心（292 个）
 ```
 
 依赖：Rust 1.75+，Linux 下运行需要 `ibus`（`ibus-daemon`）。
@@ -124,8 +132,8 @@ WAYLAND_DISPLAY=mojia-0 WAYLAND_DEBUG=1 cargo run -p mojia-ime-wayland 2>&1 | gr
 ## 安装（系统级）
 
 ```bash
-./scripts/install.sh                        # 使用内置 mini 词库
-./scripts/install.sh path/to/rime_ice.dict.yaml
+./scripts/install-ime.sh                    # 使用内置 mini 词库
+./scripts/install-ime.sh path/to/rime_ice.dict.yaml
 ```
 
 脚本会：装二进制到 `/usr/local/bin`、写 `/usr/share/ibus/component/mojia.xml`、
@@ -138,13 +146,13 @@ GNOME 设置 → 键盘 → 输入源 → 添加「中文 (墨家输入法)」�
 cargo build --release
 sudo install -Dm755 target/release/mojia-ime-engine /usr/local/bin/mojia-ime-engine
 sudo install -Dm755 target/release/mojia-ime-cli    /usr/local/bin/mojia-ime-cli
-sudo install -Dm644 data/mojia.xml              /usr/share/ibus/component/mojia.xml
+sudo install -Dm644 data/ime/mojia.xml          /usr/share/ibus/component/mojia.xml
 mojia-ime-cli deploy --mini
 ibus restart
 ```
 
 > `ibus-daemon` 启动组件时**不查 PATH**，所以 component XML 里的 `<exec>`
-> 必须是绝对路径；换 `PREFIX` 时请同步改 `data/mojia.xml` 或让脚本替你做。
+> 必须是绝对路径；换 `PREFIX` 时请同步改 `data/ime/mojia.xml` 或让脚本替你做。
 >
 > Ubuntu 上的 ibus 只扫描 `/usr/share/ibus/component`（不扫描
 > `~/.local/share/ibus/component`），所以系统注册需要 root。
@@ -486,7 +494,7 @@ mojia-ime-cli grammar build          # 默认读 <data>/essay.txt，找不到则
 
 ### 词典大小
 
-仓库自带的 `data/mini.dict.yaml` 只有 34 条，只用于冒烟测试。正式使用请部署
+仓库自带的 `data/ime/mini.dict.yaml` 只有 34 条，只用于冒烟测试。正式使用请部署
 rime-ice（或任意 rime `.dict.yaml`）：
 
 ```bash

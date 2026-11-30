@@ -1,17 +1,13 @@
 [package]
-name = "mojia-ime-ibus"
+name = "mojia-ime-wayland"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
-license.workspace = true
-description = "Mojia IBus engine (D-Bus component)"
-
-[lib]
-name = "mojia_ime_ibus"
-path = "src/lib.rs"
+license = "MIT OR Apache-2.0"
+description = "Mojia input method for Wayland compositors (zwp_input_method_v2)"
 
 [[bin]]
-name = "mojia-ime-engine"
+name = "mojia-ime-wayland"
 path = "src/main.rs"
 
 [dependencies]
@@ -22,6 +18,10 @@ anyhow = { workspace = true }
 clap = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-zbus = { workspace = true }
-zvariant = { workspace = true }
-tokio = { workspace = true, features = ["sync"] }
+serde_yaml = { workspace = true }
+wayland-client = "0.31"
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+xkbcommon = "0.8"
+ab_glyph = "0.2"
+fontdb = "0.23"
+libc = "0.2"

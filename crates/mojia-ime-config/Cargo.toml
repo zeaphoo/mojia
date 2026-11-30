@@ -3,7 +3,7 @@ name = "mojia-ime-config"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
-license.workspace = true
+license = "MIT OR Apache-2.0"
 description = "Mojia configuration file (read by engine and settings app)"
 
 [dependencies]

@@ -1,7 +1,7 @@
 # 18 · 输入法：`text-input-v3` + `input-method-v2`
 
-> 状态：**打通**。合成器提供两条协议，输入法（`mojia-ime` 仓库的
-> `mojia-ime-wayland`）是普通 Wayland 客户端；`mojia-session` 负责把它拉起来。
+> 状态：**打通**。合成器提供两条协议，输入法（本仓库的
+> `crates/mojia-ime-wayland`）是普通 Wayland 客户端；`mojia-session` 负责把它拉起来。
 > 本文记录"为什么是这样、坑在哪、怎么验"。
 
 ## 1. 之前缺的是什么
@@ -94,13 +94,11 @@ Ime 只负责画，位置由合成器算：
 ## 6. 怎么验
 
 ```bash
-# 1. 两个仓库都编好
-(cd ../mojia-ime && cargo build)
+# 1. 一次编完全部（合成器 + Shell + 输入法）
 cargo build
 
-# 2. 起会话（自动拉起输入法；不在 PATH 里就显式指定）
-MOJIA_MOD_KEY=ctrl ./target/debug/mojia-session \
-    --ime ../mojia-ime/target/debug/mojia-ime-wayland
+# 2. 起会话（同一个 target/ 下的输入法会被自动拉起）
+MOJIA_MOD_KEY=ctrl ./target/debug/mojia-session
 
 # 3. 在里面开 gedit / gtk4-demo，点进输入框，敲 nihao
 ```

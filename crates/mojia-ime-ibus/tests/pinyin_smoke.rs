@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use mojia_ime_core::{compile_dict, save_compiled_dict};
 use mojia_ime_core::{Dictionary, Engine as _, KeyAction, PinyinEngine, Schema};
 
-const MINI_DICT: &str = include_str!("../../../data/mini.dict.yaml");
+const MINI_DICT: &str = include_str!("../../../data/ime/mini.dict.yaml");
 
 fn temp_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("mojia-test-{tag}-{}", std::process::id()));

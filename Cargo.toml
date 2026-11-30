@@ -1,14 +1,54 @@
 [workspace]
 resolver = "2"
-members = ["crates/mojia-geom", "crates/mojia-wm", "crates/mojia-comp", "crates/mojia-shell", "crates/mojia-session", "crates/mojia-capture-test"]
+members = [
+    # 桌面：合成器 / Shell / 会话 / 纯逻辑
+    "crates/mojia-geom",
+    "crates/mojia-wm",
+    "crates/mojia-comp",
+    "crates/mojia-shell",
+    "crates/mojia-session",
+    "crates/mojia-capture-test",
+    # 输入法：核心 / 会话 / 两个前端 / 工具
+    "crates/mojia-ime-core",
+    "crates/mojia-ime-config",
+    "crates/mojia-ime-session",
+    "crates/mojia-ime-ibus",
+    "crates/mojia-ime-wayland",
+    "crates/mojia-ime-cli",
+    "crates/mojia-ime-settings",
+]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+authors = ["mojia developers"]
+# 默认许可。**每个 crate 可以覆盖**：输入法核心与共享层是宽松许可，
+# 见各 crate 的 `license` 字段（这是刻意保留的，别改成继承）。
 license = "GPL-3.0-or-later"
 rust-version = "1.79"
 
-# 合成器是交互式程序：依赖用 opt-level=3，自身用 1（编译快、运行也够快）
+[workspace.dependencies]
+anyhow = "1"
+bitflags = "2"
+chrono = "0.4"
+clap = { version = "4.5", features = ["derive", "env"] }
+crc32fast = "1"
+log = "0.4"
+memmap2 = "0.9"
+parking_lot = "0.12"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+thiserror = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+zvariant = "5"
+
+# 交互式程序：依赖用 opt-level=3，自身用 1（编译快、运行也够快）
 [profile.dev]
 opt-level = 1
 

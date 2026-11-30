@@ -17,7 +17,7 @@ mod selftest;
 use mojia_ime_ibus::dict::{data_dir, deployed_names, prism_path, table_path};
 
 /// Minimal dictionary shipped for smoke tests / first run.
-const MINI_DICT: &str = include_str!("../../../data/mini.dict.yaml");
+const MINI_DICT: &str = include_str!("../../../data/ime/mini.dict.yaml");
 
 #[derive(Parser, Debug)]
 #[command(name = "mojia-ime-cli", about = "Mojia maintenance CLI", version = mojia_ime_ibus::VERSION)]
