@@ -1,7 +1,12 @@
 # Linux 前端选型：IBus vs 自绘候选窗
 
 记录做出 "Linux 首发走 IBus、GNOME 优先、暂不自绘候选窗" 这一决定的依据。
-若将来要支持 fcitx5 / 自绘 UI，从这里接着讨论。
+
+> **2026-11 更新**：MOJIA 桌面需要的 `zwp_input_method_v2` 前端已经落地
+> （`crates/mojia-ime-wayland`），它**自绘候选窗**——因为 Wayland 下没有
+> "系统面板"可以代劳，而普通窗口又无法自己定位。IBus 前端保持不变。
+> 两个前端共用 `mojia-ime-session`。见 [wayland-frontend.md](wayland-frontend.md)。
+> 下文的"三条路线"仍然是当时的历史判断，第 3 条（自绘 UI）已被 MOJIA 采用。
 
 ## 关键认识
 

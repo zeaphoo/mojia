@@ -107,6 +107,20 @@ mojia-ime-cli selftest
 `mojia-ime-engine --print-bus-address` 会打印它找到的 IBus 私有总线地址
 （IBus 默认不用 session bus，而是 `~/.cache/ibus/dbus-*`）。
 
+## 运行（MOJIA / 原生 Wayland 合成器）
+
+不需要 `ibus-daemon`，直接说 `zwp_input_method_v2`：
+
+```bash
+# MOJIA 会话会自动拉起它；手动跑：
+WAYLAND_DISPLAY=mojia-0 cargo run -p mojia-ime-wayland
+# 看协议流
+WAYLAND_DISPLAY=mojia-0 WAYLAND_DEBUG=1 cargo run -p mojia-ime-wayland 2>&1 | grep zwp_input
+```
+
+候选窗由输入法自绘（wl_shm + ab_glyph），位置由合成器按光标矩形决定。
+设计、限制与排错见 [docs/wayland-frontend.md](docs/wayland-frontend.md)。
+
 ## 安装（系统级）
 
 ```bash
