@@ -1,4 +1,4 @@
-# 从 tapkey 迁移到 mozi_ime
+# 从 tapkey 迁移到 mojia_ime
 
 记录迁移时的决策、丢弃的东西、以及对 `tapkey-core` 做的必要修复。
 
@@ -24,8 +24,8 @@
 2. **删掉独立 daemon 与私有 IPC**。`ibus-daemon` 负责拉起/重启引擎进程，
    D-Bus 负责通信。Flatpak 应用也能通过 session/IBus 总线访问引擎，
    私有 `$XDG_RUNTIME_DIR/tapkey/daemon.sock` 做不到这一点。
-3. 保留进程边界在 D-Bus：一个 `mozi-engine` 进程，多个 Engine 对象。
-4. 词典编译是离线操作，放进 `mozi-cli deploy`，不进引擎启动路径。
+3. 保留进程边界在 D-Bus：一个 `mojia-engine` 进程，多个 Engine 对象。
+4. 词典编译是离线操作，放进 `mojia-cli deploy`，不进引擎启动路径。
 5. 跨平台复用只做在 core：Windows TSF / macOS IMKit 将来各自包一层，
    core 不出现 IBus/X11 类型。
 
@@ -68,7 +68,7 @@ IBus 每个对象的 wire 格式是
 `(GTypeName, a{sv} attachments, <类字段…>)`。tapkey 的 `types.rs` 用普通
 `#[derive(Type)]` struct 直接编码，字段全部错位。
 
-修复：`mozi-engine/src/ibus/wire.rs` 用 `StructureBuilder` 手写精确布局，
+修复：`mojia-engine/src/ibus/wire.rs` 用 `StructureBuilder` 手写精确布局，
 并加了签名断言测试。注意 zvariant 的 `Value::new()` 对 `Value` 类型会再包一层
 variant，所以 attachments 字段必须直接传 `HashMap<String, Value>` 而不是
 `Value::from(HashMap)`。
@@ -100,7 +100,7 @@ variant，所以 attachments 字段必须直接传 `HashMap<String, Value>` 而�
 `tests/librime_tests.rs` 用
 `CARGO_MANIFEST_DIR/../../../.links/librime/data/test` 找 fixture，
 迁移后路径失效，13 个 config 测试从"通过"变成"失败"。
-修复：把 fixture（120K）复制到 `crates/mozi-core/tests/data/`，路径改为
+修复：把 fixture（120K）复制到 `crates/mojia-core/tests/data/`，路径改为
 `CARGO_MANIFEST_DIR/tests/data`，仓库自包含。
 
 ### 7. Table 改为 mmap 扁平布局
@@ -131,18 +131,18 @@ EntryList、Trunk/Tail 节点。`Table::build` 在内存里生成同样的字节
   可以选择第 10 个以后的候选（数字键只覆盖 1-9）。
 - 删掉 `main.rs` 里的 socket 路径/信号处理，改成 `tokio::signal`。
 - `ScriptTranslation` 等移植期 scaffolding 仍有很多 dead code；
-  `mozi-core/src/lib.rs` 暂时 `#![allow(dead_code, ...)]`，后续清理。
+  `mojia-core/src/lib.rs` 暂时 `#![allow(dead_code, ...)]`，后续清理。
 
 ## 端到端验证方式（无需 root）
 
 ```bash
-mozi-cli deploy --mini           # 写 ~/.local/share/mozi/*.bin
-mozi-engine --register &         # 启动并注册到 ibus-daemon
-ibus engine mozi
+mojia-cli deploy --mini           # 写 ~/.local/share/mojia/*.bin
+mojia-engine --register &         # 启动并注册到 ibus-daemon
+ibus engine mojia
 ```
 
 `--register` 通过 `org.freedesktop.IBus.RegisterComponent` 注册组件，仅用于开发；
-正式安装仍应把 `data/mozi.xml` 放进 `/usr/share/ibus/component/`。
+正式安装仍应把 `data/mojia.xml` 放进 `/usr/share/ibus/component/`。
 
 已验证：
 
@@ -151,7 +151,7 @@ ibus engine mozi
   `UpdatePreeditText("nihao")` 与 `UpdateLookupTable(["你好","你","你们"])`；
 - 候选顺序正确（「你好」优先于「你」）；
 - 空格提交后发出 `CommitText("你好")`；
-- `RegisterComponent` 后 `SetGlobalEngine mozi` 成功，`GlobalEngine`
+- `RegisterComponent` 后 `SetGlobalEngine mojia` 成功，`GlobalEngine`
   返回正确的 `IBusEngineDesc`。
 
 ## 后续
@@ -162,16 +162,16 @@ ibus engine mozi
    schema 名首字或 `A`），GNOME 顶栏随之更新。切换按键绑定待接入配置系统。
 2. 输入选项属性已加：`mode.full`（全角字母/数字）、`mode.full_punct`
    （中文标点，映射取 rime `symbols.yaml` 首个候选）、`setup`（拉起
-   `mozi-settings` GTK4 对话框）。配置在
-   `~/.config/mozi/config.yaml`，FocusIn 时重新加载。
+   `mojia-settings` GTK4 对话框）。配置在
+   `~/.config/mojia/config.yaml`，FocusIn 时重新加载。
 3. `org.freedesktop.IBus.Service` 已补：用 `ServiceIface` 包装类型与
    Engine/Factory 注册在同一路径，`Destroy` 时在独立 task 里 unexport，
    规避 zbus "每类型单 interface" 限制与自删除死锁。已实测上下文关闭后
    engine 对象消失（全局引擎对象例外，属正常）。
-4. `mozi-cli selftest`：以普通应用身份走 ibus-daemon 验证端到端输入
+4. `mojia-cli selftest`：以普通应用身份走 ibus-daemon 验证端到端输入
    （信号用 `gdbus monitor` 观察，因为 ibus 转发的信号 sender 字段是
    well-known name，zbus 的严格解析会拒绝）。
 5. table 已 mmap；后续可在词库更大（或 schema 更多）时评估 prism mmap。
-6. 用户词典（`~/.local/share/mozi/userdb`）+ 与 core 的 `user_dictionary` 对接。
+6. 用户词典（`~/.local/share/mojia/userdb`）+ 与 core 的 `user_dictionary` 对接。
 7. 简/繁转换（需要 OpenCC 或字表数据）；候选页大小、模糊音等更多配置项。
 8. Windows TSF / macOS IMKit 适配器；届时应保持 `ibus/wire.rs` 之外零平台依赖。

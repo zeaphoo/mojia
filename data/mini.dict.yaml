@@ -1,4 +1,4 @@
-# Mozi bundled mini dictionary.
+# Mojia bundled mini dictionary.
 #
 # Only meant to make a fresh checkout usable before a real rime-ice dictionary
 # is deployed. Format is a rime .dict.yaml subset: `text <tab> code <tab> weight`.

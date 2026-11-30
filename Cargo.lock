@@ -829,14 +829,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "mozi-cli"
+name = "mojia-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "mozi-config",
- "mozi-core",
- "mozi-engine",
+ "mojia-config",
+ "mojia-core",
+ "mojia-engine",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -845,7 +845,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "mozi-config"
+name = "mojia-config"
 version = "0.1.0"
 dependencies = [
  "serde",
@@ -854,7 +854,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "mozi-core"
+name = "mojia-core"
 version = "0.1.0"
 dependencies = [
  "bitflags",
@@ -872,13 +872,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "mozi-engine"
+name = "mojia-engine"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "mozi-config",
- "mozi-core",
+ "mojia-config",
+ "mojia-core",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -887,11 +887,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "mozi-settings"
+name = "mojia-settings"
 version = "0.1.0"
 dependencies = [
  "gtk4",
- "mozi-config",
+ "mojia-config",
  "x11-dl",
 ]
 

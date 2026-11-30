@@ -1,0 +1,26 @@
+[package]
+name = "mojia-engine"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Mojia IBus engine (D-Bus component)"
+
+[lib]
+name = "mojia_engine"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mojia-engine"
+path = "src/main.rs"
+
+[dependencies]
+mojia-core = { path = "../mojia-core" }
+mojia-config = { path = "../mojia-config" }
+anyhow = { workspace = true }
+clap = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+zbus = { workspace = true }
+zvariant = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }

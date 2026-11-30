@@ -1,17 +1,17 @@
 [workspace]
 members = [
-  "crates/mozi-core",
-  "crates/mozi-engine",
-  "crates/mozi-cli",
-  "crates/mozi-config",
-  "crates/mozi-settings",
+  "crates/mojia-core",
+  "crates/mojia-engine",
+  "crates/mojia-cli",
+  "crates/mojia-config",
+  "crates/mojia-settings",
 ]
 resolver = "2"
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-authors = ["mozi developers"]
+authors = ["mojia developers"]
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
