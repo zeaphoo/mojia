@@ -879,11 +879,21 @@ dependencies = [
  "clap",
  "mojia-ime-config",
  "mojia-ime-core",
+ "mojia-ime-session",
  "tokio",
  "tracing",
  "tracing-subscriber",
  "zbus",
  "zvariant",
+]
+
+[[package]]
+name = "mojia-ime-session"
+version = "0.1.0"
+dependencies = [
+ "mojia-ime-config",
+ "mojia-ime-core",
+ "tracing",
 ]
 
 [[package]]

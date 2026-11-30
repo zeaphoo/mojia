@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use mojia_ime_config::Config;
 use mojia_ime_core::{Engine, KeyAction, PinyinEngine};
 use mojia_ime_ibus::dict;
-use mojia_ime_ibus::ibus::engine::schema_from_config;
+use mojia_ime_ibus::ibus::schema_from_config;
 
 const INPUTS: &[&str] = &[
     "ni",

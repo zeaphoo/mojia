@@ -17,6 +17,7 @@ path = "src/main.rs"
 [dependencies]
 mojia-ime-core = { path = "../mojia-ime-core" }
 mojia-ime-config = { path = "../mojia-ime-config" }
+mojia-ime-session = { path = "../mojia-ime-session" }
 anyhow = { workspace = true }
 clap = { workspace = true }
 tracing = { workspace = true }

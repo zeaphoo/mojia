@@ -1,6 +1,7 @@
 [workspace]
 members = [
   "crates/mojia-ime-core",
+  "crates/mojia-ime-session",
   "crates/mojia-ime-ibus",
   "crates/mojia-ime-cli",
   "crates/mojia-ime-config",

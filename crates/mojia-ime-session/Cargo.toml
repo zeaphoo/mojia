@@ -1,0 +1,12 @@
+[package]
+name = "mojia-ime-session"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Frontend-agnostic input session shared by the IBus and Wayland frontends"
+
+[dependencies]
+mojia-ime-core = { path = "../mojia-ime-core" }
+mojia-ime-config = { path = "../mojia-ime-config" }
+tracing = { workspace = true }

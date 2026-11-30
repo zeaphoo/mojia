@@ -16,7 +16,7 @@ use mojia_ime_core::dict::user_dictionary::UserDictionary;
 use mojia_ime_core::gear::PersonalGrammar;
 use mojia_ime_core::PinyinEngine;
 use mojia_ime_ibus::dict;
-use mojia_ime_ibus::ibus::engine::schema_from_config;
+use mojia_ime_ibus::ibus::schema_from_config;
 
 /// (input, expected first candidate, expectation without a language model,
 /// whether the expectation is a known error)

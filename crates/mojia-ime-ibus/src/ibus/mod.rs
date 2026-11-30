@@ -6,6 +6,7 @@ pub mod service;
 pub mod wire;
 
 pub use engine::MojiaEngine;
+pub use mojia_ime_session::schema_from_config;
 pub use factory::MojiaFactory;
 pub use service::ServiceIface;
 
