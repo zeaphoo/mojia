@@ -32,6 +32,7 @@
 | [docs/14-m4-ssd.md](docs/14-m4-ssd.md) | **M4（六）X11 SSD**：自绘标题栏（标题文字 + 关闭/最大化 + 拖动 + 边框缩放） |
 | [docs/15-capture-plan.md](docs/15-capture-plan.md) | **M4（七）截图**：`wlr-screencopy` 实现 + 方案调研（含垂直翻转的坑） |
 | [docs/16-gap-analysis.md](docs/16-gap-analysis.md) | **整体盘点**：对照 GNOME / 扩展 / portal，还缺什么、按什么顺序补 |
+| [docs/17-compositor-protocols.md](docs/17-compositor-protocols.md) | **合成器补课**：idle-inhibit（修"看视频锁屏"）、最小化、一打日常协议 |
 
 ## 当前状态
 
@@ -46,6 +47,9 @@
 - **截图**（`wlr-screencopy`：整输出 / 区域，grim 类工具可用）+
   **Dock 悬停缩略图** + **Alt-Tab 缩略图**+ **通知守护**（`org.freedesktop.Notifications`）
 - **锁屏**（`Mod+L`，PAM `login` 服务认证，锁定后快捷键与点击全部屏蔽）
+- **日常协议**：`idle-inhibit`（看视频不锁屏）/ `idle-notify` / 指针约束与相对指针 /
+  快捷键抑制 / 主选区 / `xdg-activation` / 装饰协商 / X11 键盘抓取
+- **最小化**（`Mod+H`，Dock 点已聚焦图标也可收起）
 - **通知中心**（历史 + 未读角标 + 勿扰）、**空闲自动锁**（读 gsettings `idle-delay`）、
   **Dock 右键菜单**（切窗口 / 新建窗口 / 固定或移除）、**Dock 自动隐藏**（`dock.conf` 里
   `autohide=never|intelligent|always`）、**Dock 拖拽重排**

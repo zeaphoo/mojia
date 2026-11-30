@@ -298,6 +298,53 @@ impl Mojia {
         self.publish_state();
     }
 
+    /// 最小化 / 还原。
+    ///
+    /// 最小化只是"从 Space 里摘下来"（不再渲染、不再命中测试），窗口对象和
+    /// `Managed` 状态都保留 —— 所以还原后仍然是原来的吸附几何、原来的工作区。
+    /// 焦点会按 MRU 顺序交给下一个窗口；没有别的窗口就交给顶栏（焦点置空）。
+    pub fn toggle_minimize(&mut self, id: WindowId) {
+        let Some(window) = self.window_of(id) else {
+            return;
+        };
+        let minimized = self
+            .entry(id)
+            .map(|entry| entry.managed.minimized)
+            .unwrap_or(false);
+
+        if let Some(entry) = self.entry_mut(id) {
+            entry.managed.minimized = !minimized;
+        }
+
+        if minimized {
+            // 还原：放回当前工作区（如果它属于别的区，先切过去）
+            if let Some(entry) = self.entry(id) {
+                let workspace = entry.managed.workspace;
+                if workspace != self.workspaces.active() {
+                    self.switch_workspace(workspace);
+                }
+            }
+            if let Some(entry) = self.entry(id) {
+                let loc = convert::point_from_mj(entry.managed.rect.loc());
+                self.space.map_element(entry.window.clone(), loc, false);
+            }
+            self.focus_window(Some(window));
+            tracing::debug!(id, "还原窗口");
+        } else {
+            self.space.unmap_elem(&window);
+            // 焦点交给 MRU 的下一个（不含自己）
+            let next = self
+                .mru_windows()
+                .into_iter()
+                .find(|candidate| *candidate != id)
+                .and_then(|next| self.window_of(next));
+            self.focus_window(next);
+            tracing::debug!(id, "最小化窗口");
+        }
+        self.mark_dirty();
+        self.publish_state();
+    }
+
     pub fn snap_focused(&mut self, zone: SnapZone) {
         if let Some(id) = self.focused_id() {
             self.snap_window(id, zone);
@@ -395,7 +442,7 @@ impl Mojia {
         let mut to_unmap = Vec::new();
         let mut to_map = Vec::new();
         for entry in &self.windows {
-            let on_active = entry.managed.workspace == active;
+            let on_active = entry.managed.workspace == active && !entry.managed.minimized;
             let mapped = self.space.element_location(&entry.window).is_some();
             match (on_active, mapped) {
                 (true, false) => to_map.push((
@@ -716,6 +763,7 @@ impl Mojia {
                     self.focus_window(Some(window));
                 }
             }
+            ipc::Request::ToggleMinimize { id } => self.toggle_minimize(id),
             ipc::Request::Close { id } => {
                 if let Some(window) = self.window_of(id) {
                     crate::state::close_window(&window);
@@ -1034,6 +1082,12 @@ impl Mojia {
             self.last_activity = std::time::Instant::now();
             return;
         }
+        // 有客户端在抑制空闲（看视频/演示/游戏）就绝不动锁屏 —— 之前没有这条，
+        // 结果"看视频看到一半被锁屏"是必然会发生的。
+        if self.idle_inhibited() {
+            self.last_activity = std::time::Instant::now();
+            return;
+        }
         if self.last_activity.elapsed() >= timeout {
             tracing::info!(?timeout, "空闲超时，自动锁定");
             self.set_locked(true);
@@ -1084,7 +1138,16 @@ impl Mojia {
     /// 当前工作区、按 MRU 顺序排列的窗口
     fn mru_windows(&self) -> Vec<WindowId> {
         let active = self.workspaces.active();
-        let visible = self.visible_on(active);
+        // 最小化的窗口不参与 Alt-Tab
+        let visible: Vec<WindowId> = self
+            .visible_on(active)
+            .into_iter()
+            .filter(|id| {
+                self.entry(*id)
+                    .map(|entry| !entry.managed.minimized)
+                    .unwrap_or(false)
+            })
+            .collect();
         let mut ordered: Vec<WindowId> = Vec::new();
         for id in self.focus_stack.order_snapshot() {
             if visible.contains(&id) {

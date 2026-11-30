@@ -1,4 +1,5 @@
 mod compositor;
+pub(crate) mod protocols;
 pub(crate) mod screencopy;
 mod dmabuf;
 mod layer_shell;
@@ -65,3 +66,20 @@ delegate_data_device!(Mojia);
 impl OutputHandler for Mojia {}
 
 delegate_output!(Mojia);
+
+// ---- 一批日常应用会用到的协议：只做 delegate，逻辑在 protocols.rs ----
+use smithay::{
+    delegate_idle_inhibit, delegate_idle_notify, delegate_keyboard_shortcuts_inhibit,
+    delegate_pointer_constraints, delegate_primary_selection, delegate_relative_pointer,
+    delegate_xdg_activation, delegate_xdg_decoration, delegate_xwayland_keyboard_grab,
+};
+
+delegate_idle_inhibit!(Mojia);
+delegate_idle_notify!(Mojia);
+delegate_pointer_constraints!(Mojia);
+delegate_relative_pointer!(Mojia);
+delegate_keyboard_shortcuts_inhibit!(Mojia);
+delegate_primary_selection!(Mojia);
+delegate_xdg_activation!(Mojia);
+delegate_xdg_decoration!(Mojia);
+delegate_xwayland_keyboard_grab!(Mojia);

@@ -134,6 +134,29 @@ pub struct Mojia {
     pub idle_timeout: Option<std::time::Duration>,
     /// 最后一次收到输入的时间（空闲检测用）
     pub last_activity: Instant,
+    // ---- 日常协议（见 handlers/protocols.rs）----
+    /// `zwp_idle_inhibit_manager_v1`
+    pub idle_inhibit_manager: Option<smithay::wayland::idle_inhibit::IdleInhibitManagerState>,
+    /// `ext_idle_notifier_v1`（需要 loop handle，在 main 里创建）
+    pub idle_notifier: Option<smithay::wayland::idle_notify::IdleNotifierState<Self>>,
+    /// 正在抑制空闲的表面（看视频/演示的客户端）
+    pub inhibited_surfaces: Vec<WlSurface>,
+    /// 正在抑制合成器快捷键的表面（虚拟机/远程桌面）
+    pub shortcut_inhibitors: Vec<WlSurface>,
+    /// 上一次指针位置（算相对位移给 relative-pointer 用）
+    pub last_pointer_location: smithay::utils::Point<f64, smithay::utils::Logical>,
+    pub pointer_constraints_state: Option<smithay::wayland::pointer_constraints::PointerConstraintsState>,
+    pub relative_pointer_state: Option<smithay::wayland::relative_pointer::RelativePointerManagerState>,
+    pub keyboard_shortcuts_inhibit_state:
+        Option<smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState>,
+    pub primary_selection_state: smithay::wayland::selection::primary_selection::PrimarySelectionState,
+    pub activation_state: smithay::wayland::xdg_activation::XdgActivationState,
+    /// 只持有 global，delegate 宏负责派发；不直接读
+    #[allow(dead_code)]
+    pub decoration_state: smithay::wayland::shell::xdg::decoration::XdgDecorationState,
+    pub xwayland_keyboard_grab_state:
+        Option<smithay::wayland::xwayland_keyboard_grab::XWaylandKeyboardGrabState>,
+
     /// wlr-screencopy 的 manager global（截图用；持有即可，不需要读）
     #[allow(dead_code)]
     pub screencopy_manager: Option<
@@ -291,6 +314,7 @@ impl Mojia {
     pub fn new(event_loop: &mut EventLoop<'static, Self>, display: Display<Self>, args: &Args) -> Self {
         let start_time = Instant::now();
         let dh = display.handle();
+        let dh_for_globals = dh.clone();
 
         let compositor_state = CompositorState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
@@ -338,6 +362,18 @@ impl Mojia {
             dock_hidden_by_pointer: false,
             idle_timeout: None,
             last_activity: Instant::now(),
+            idle_inhibit_manager: None,
+            idle_notifier: None,
+            inhibited_surfaces: Vec::new(),
+            shortcut_inhibitors: Vec::new(),
+            last_pointer_location: smithay::utils::Point::from((0.0, 0.0)),
+            pointer_constraints_state: None,
+            relative_pointer_state: None,
+            keyboard_shortcuts_inhibit_state: None,
+            primary_selection_state: smithay::wayland::selection::primary_selection::PrimarySelectionState::new::<Self>(&dh_for_globals),
+            activation_state: smithay::wayland::xdg_activation::XdgActivationState::new::<Self>(&dh_for_globals),
+            decoration_state: smithay::wayland::shell::xdg::decoration::XdgDecorationState::new::<Self>(&dh_for_globals),
+            xwayland_keyboard_grab_state: None,
             screencopy_manager: None,
             locked: false,
             shell_token: String::new(),

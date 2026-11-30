@@ -42,6 +42,8 @@ pub struct Managed {
     pub rect: Rect,
     /// 吸附/最大化之前保存的几何，用于脱离时恢复
     pub restore: Option<Rect>,
+    /// 是否最小化（吸附状态不丢：还原后回到原来的吸附几何）
+    pub minimized: bool,
 }
 
 impl Managed {
@@ -52,6 +54,7 @@ impl Managed {
             kind: WindowKind::Floating,
             rect,
             restore: None,
+            minimized: false,
         }
     }
 

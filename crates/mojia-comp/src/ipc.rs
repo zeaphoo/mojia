@@ -56,6 +56,8 @@ pub struct Snapshot {
 pub enum Request {
     Activate { id: u64 },
     Close { id: u64 },
+    /// 最小化/还原某个窗口（Dock 点击已聚焦窗口就是这条）
+    ToggleMinimize { id: u64 },
     SwitchWorkspace { index: usize },
     CycleWindow { forward: bool },
     /// Shell 关闭 Overview（Esc / 点击空白处）

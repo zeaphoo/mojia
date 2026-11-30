@@ -85,6 +85,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     // ---- 截图（wlr-screencopy）：让 grim 这类工具能用 ----
     handlers::screencopy::init(&state.display_handle);
 
+    // ---- 日常协议：idle / 指针约束 / 快捷键抑制 / 主选区 / 激活 / 装饰 ----
+    handlers::protocols::init(&mut state, event_loop.handle());
+
     // ---- XWayland（X11 应用）：按需启动 ----
     xwayland::start(&mut event_loop, &mut state)?;
 

@@ -36,13 +36,13 @@ Dock（pinned+运行中 / 右键菜单 / 自动隐藏 / 拖拽重排 / 悬停缩
 |---|---|---|---|
 | `xdg-shell` / `wlr-layer-shell` / dmabuf | ✅ | ✅ | 已够跑 GTK/Qt/Eg（大部分）应用 |
 | **`text-input-v3` + `input-method-v2`** | ✅ | ❌ | **中文打不了字**（fcitx5/ibus 完全用不了）→ 对中文用户是硬伤 |
-| **`ext-idle-notify-v1` + `idle-inhibit`** | ✅ | ❌ | **看视频/演示时会自动锁屏**（现在只按"有没有输入"判断空闲）→ 现存 bug |
-| `pointer-constraints` + `relative-pointer` | ✅ | ❌ | 游戏、3D 软件、远程桌面里"锁定指针"用不了 |
-| `keyboard-shortcuts-inhibit` | ✅ | ❌ | 虚拟机/远程桌面里快捷键会被宿主抢走 |
+| **`ext-idle-notify-v1` + `idle-inhibit`** | ✅ | ✅（17） | ~~看视频/演示时会自动锁屏~~ 已修，实测验证 |
+| `pointer-constraints` + `relative-pointer` | ✅ | ✅（17） | 协议已提供；锁定语义用绝对位移近似（真机接 libinput 后改原值） |
+| `keyboard-shortcuts-inhibit` | ✅ | ✅（17） | 已提供（一律批准，没有"问用户"这层） |
 | `wp_presentation` | ✅ | ❌ | 视频播放器没法对齐 vsync（观众能看到轻微抖动/丢帧） |
-| `primary-selection` | ✅ | ❌ | 终端里的中键粘贴没了 |
-| `xdg-activation` | ✅ | ❌ | 应用之间"把这个窗口提到前面"失效（浏览器点链接打开已有实例） |
-| `xdg-decoration` | ✅ | ❌ | 客户端没法请求服务端装饰 |
+| `primary-selection` | ✅ | ✅（17） | 已提供（未逐场景验证中键粘贴） |
+| `xdg-activation` | ✅ | ✅（17） | 已提供（没有校验"用户手势"） |
+| `xdg-decoration` | ✅ | ✅（17） | 一律回 ClientSide（Wayland 客户端自己画） |
 | `tablet` / `tablet-pad` | ✅ | ❌ | 数位板/压力笔不支持 |
 | `content-type` / `commit-timing` / `fifo` | ✅ | ❌ | 视频零拷贝直通、精确 tearing 控制 |
 | `session-lock` | ✅ | 自研等价物 | 安全语义自己实现了，但第三方锁屏用不了 |
@@ -73,10 +73,8 @@ Dock（pinned+运行中 / 右键菜单 / 自动隐藏 / 拖拽重排 / 悬停缩
 | 无障碍（AT-SPI、屏幕阅读器、缩放、虚拟键盘） | ❌ | 长期缺口，短期内不排期，但要知道这是"残疾用户完全用不了" |
 | 会话恢复 / Shell 崩溃自动重启 | ❌ | 现在 Shell 挂了面板和 Dock 就没了，只能重开会话 |
 
-**一个结构性缺口：没有"最小化"概念。**
-WM 里只有 `Floating / Snapped / Fullscreen`，没有 minimized 状态。
-所以 GNOME 里"点 Dock 图标把窗口收起"这种行为现在做不到 —— 这不仅是缺个功能，
-它让 Dock 的交互语义和 GNOME 不一致（我们点了已聚焦的图标毫无反应）。
+**~~一个结构性缺口：没有"最小化"概念~~** —— 已在 [17](17-compositor-protocols.md) 补上：
+`Managed.minimized` 与 `kind` 正交，最小化=从 Space 摘下，Dock 点已聚焦图标即可收起。
 
 ## 4. 对照 gnome-settings-daemon 系列（后台守护）
 

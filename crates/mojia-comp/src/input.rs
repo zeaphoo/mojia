@@ -11,7 +11,10 @@ use smithay::{
     },
     input::{
         keyboard::{keysyms, FilterResult, Keysym, ModifiersState},
-        pointer::{AxisFrame, ButtonEvent, Focus, GrabStartData as PointerGrabStartData, MotionEvent},
+        pointer::{
+            AxisFrame, ButtonEvent, Focus, GrabStartData as PointerGrabStartData, MotionEvent,
+            RelativeMotionEvent,
+        },
     },
     utils::{Logical, Point, SERIAL_COUNTER},
 };
@@ -30,6 +33,8 @@ impl Mojia {
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
         // 任何输入都重置空闲计时（包括锁定期间的输入：锁屏里动鼠标不该算"我走了"）
         self.last_activity = std::time::Instant::now();
+        // 同时告诉 ext-idle-notify 的客户端"用户还在"
+        self.notify_activity();
         match event {
             InputEvent::Keyboard { event, .. } => self.on_keyboard::<I>(&event),
             InputEvent::PointerMotionAbsolute { event, .. } => {
@@ -100,6 +105,11 @@ impl Mojia {
                 return FilterResult::Forward;
             }
 
+            // 客户端（虚拟机/远程桌面）请求独占键盘时，合成器快捷键一律让路
+            if state.shortcuts_inhibited() {
+                return FilterResult::Forward;
+            }
+
             // 有 popup grab 时，Esc 由合成器负责关掉菜单
             // （不依赖客户端自己处理，也不允许它漏到下面的窗口）
             if key.modified_sym() == Keysym::from(keysyms::KEY_Escape) && state.active_popup.is_some()
@@ -132,6 +142,11 @@ impl Mojia {
 
         match raw {
             keysyms::KEY_q => self.close_focused(),
+            keysyms::KEY_h => {
+                if let Some(id) = self.focused_id() {
+                    self.toggle_minimize(id);
+                }
+            }
             keysyms::KEY_Tab => self.open_or_advance_switcher(!shift),
             keysyms::KEY_a => self.toggle_overview(),
             keysyms::KEY_l => self.set_locked(true),
@@ -191,6 +206,24 @@ impl Mojia {
         }
 
         let serial = SERIAL_COUNTER.next_serial();
+
+        // relative-pointer：用绝对位移算相对位移（nested 后端拿不到原始相对事件）
+        let delta = location - self.last_pointer_location;
+        self.last_pointer_location = location;
+        if delta.x != 0.0 || delta.y != 0.0 {
+            if let Some(pointer) = self.seat.get_pointer() {
+                let under = self.surface_under(location);
+                pointer.relative_motion(
+                    self,
+                    under.clone(),
+                    &RelativeMotionEvent {
+                        delta,
+                        delta_unaccel: delta,
+                        utime: (event.time_msec() as u64) * 1000,
+                    },
+                );
+            }
+        }
 
         let pointer = self.seat.get_pointer().unwrap();
         let under = self.surface_under(location);

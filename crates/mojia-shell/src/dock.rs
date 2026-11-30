@@ -161,14 +161,17 @@ impl Dock {
                 .unwrap_or_else(|| desktop_id.clone());
             button.set_tooltip_text(Some(&name));
 
-            // 运行中 → 激活；没运行 → 启动
+            // 运行中 → 激活（已聚焦则最小化）；没运行 → 启动
             let client = self.client.clone();
+            let focused_already = running_app.map(|app| app.focused).unwrap_or(false);
             let running_ids: Vec<u64> = running_app
                 .map(|app| app.windows.iter().map(|(id, _)| *id).collect())
                 .unwrap_or_default();
             let first_id = running_app.and_then(|app| app.windows.first().map(|(id, _)| *id));
             let entry_for_launch = entry.clone();
             button.connect_clicked(move |_| match first_id {
+                // GNOME 的手感：点已经聚焦的图标 = 收起窗口
+                Some(id) if focused_already => client.request(&Request::ToggleMinimize { id }),
                 Some(id) => client.request(&Request::Activate { id }),
                 None => {
                     if let Some(entry) = entry_for_launch.as_ref() {
@@ -246,11 +249,16 @@ impl Dock {
             };
             button.set_tooltip_text(Some(&tooltip));
 
-            // 点击：激活该 app 最近的一个窗口
+            // 点击：激活该 app 最近的一个窗口；已聚焦则最小化（和 GNOME 一致）
             let client = self.client.clone();
             let first = app.windows[0].0;
+            let focused_already = app.focused;
             button.connect_clicked(move |_| {
-                client.request(&Request::Activate { id: first });
+                if focused_already {
+                    client.request(&Request::ToggleMinimize { id: first });
+                } else {
+                    client.request(&Request::Activate { id: first });
+                }
             });
 
             // 右键：菜单（找不到对应 .desktop 时也能关窗口，只是不能固定）

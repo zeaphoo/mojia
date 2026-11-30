@@ -19,6 +19,9 @@ use wayland_client::{
     protocol::{wl_buffer, wl_output, wl_registry, wl_shm, wl_shm_pool},
     Connection, Dispatch, QueueHandle,
 };
+use wayland_protocols::wp::idle_inhibit::zv1::client::{
+    zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
+};
 use wayland_protocols_wlr::screencopy::v1::client::{
     zwlr_screencopy_frame_v1::{self, ZwlrScreencopyFrameV1},
     zwlr_screencopy_manager_v1::{self, ZwlrScreencopyManagerV1},
@@ -35,6 +38,16 @@ fn main() {
     let path = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "/tmp/mojia-capture.ppm".to_string());
+
+    // `--inhibit <秒>`：只做一个"禁止空闲"的客户端，用来验证看视频不会被锁屏
+    if let Some(pos) = std::env::args().position(|arg| arg == "--inhibit") {
+        let seconds: u64 = std::env::args()
+            .nth(pos + 1)
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(10);
+        inhibit_idle(seconds);
+        return;
+    }
 
     let connection = Connection::connect_to_env().expect("连不上 Wayland");
     let (globals, mut queue) =
@@ -157,6 +170,46 @@ fn main() {
     manager.destroy();
 }
 
+/// 拿一个 idle inhibitor 然后睡一会儿（没有客户端能抑制空闲的话，合成器会锁屏）
+fn inhibit_idle(seconds: u64) {
+    let connection = Connection::connect_to_env().expect("连不上 Wayland");
+    let (globals, mut queue) = registry_queue_init::<State>(&connection).expect("读全局失败");
+    let qh = queue.handle();
+
+    let manager = globals
+        .bind::<ZwpIdleInhibitManagerV1, _, _>(&qh, 1..=1, ())
+        .expect("合成器没有 idle-inhibit");
+    let compositor = globals
+        .bind::<wayland_client::protocol::wl_compositor::WlCompositor, _, _>(&qh, 4..=6, ())
+        .expect("没有 wl_compositor");
+
+    let surface = compositor.create_surface(&qh, ());
+    let inhibitor = manager.create_inhibitor(&surface, &qh, ());
+    connection.flush().expect("flush 失败");
+    let mut state = State {
+        shm: globals
+            .bind::<wl_shm::WlShm, _, _>(&qh, 1..=1, ())
+            .expect("没有 wl_shm"),
+        ..State {
+            shm: globals.bind(&qh, 1..=1, ()).unwrap(),
+            output: None,
+            manager: None,
+            frame: None,
+            info: None,
+            buffer: None,
+            ready: false,
+            failed: false,
+        }
+    };
+    queue.roundtrip(&mut state).expect("roundtrip 失败");
+
+    println!("已持有 idle inhibitor，睡 {seconds} 秒（这期间不应锁屏）");
+    std::thread::sleep(std::time::Duration::from_secs(seconds));
+    inhibitor.destroy();
+    surface.destroy();
+    let _ = connection.flush();
+}
+
 #[derive(Clone, Debug)]
 struct BufferInfo {
     width: u32,
@@ -214,6 +267,54 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
         _: &wl_registry::WlRegistry,
         _: wl_registry::Event,
         _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<wayland_client::protocol::wl_compositor::WlCompositor, ()> for State {
+    fn event(
+        _: &mut Self,
+        _: &wayland_client::protocol::wl_compositor::WlCompositor,
+        _: wayland_client::protocol::wl_compositor::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<wayland_client::protocol::wl_surface::WlSurface, ()> for State {
+    fn event(
+        _: &mut Self,
+        _: &wayland_client::protocol::wl_surface::WlSurface,
+        _: wayland_client::protocol::wl_surface::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ZwpIdleInhibitManagerV1, ()> for State {
+    fn event(
+        _: &mut Self,
+        _: &ZwpIdleInhibitManagerV1,
+        _: <ZwpIdleInhibitManagerV1 as wayland_client::Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ZwpIdleInhibitorV1, ()> for State {
+    fn event(
+        _: &mut Self,
+        _: &ZwpIdleInhibitorV1,
+        _: <ZwpIdleInhibitorV1 as wayland_client::Proxy>::Event,
+        _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {

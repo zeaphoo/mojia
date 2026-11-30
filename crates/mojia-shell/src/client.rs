@@ -53,6 +53,8 @@ pub struct Snapshot {
 pub enum Request {
     Activate { id: u64 },
     Close { id: u64 },
+    /// 最小化 / 还原（点击已聚焦的 Dock 图标时用）
+    ToggleMinimize { id: u64 },
     SwitchWorkspace { index: usize },
     CycleWindow { forward: bool },
     CloseOverview,
