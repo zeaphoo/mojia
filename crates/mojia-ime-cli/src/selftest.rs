@@ -296,6 +296,25 @@ async fn async_main() -> Result<()> {
     }
     context.property_activate("mode.full_punct", 0).await?;
 
+    // ── No auto-fill: typing after a punctuation mark keeps composing ──
+    let seen_before = monitor.snapshot().len();
+    for ch in "nihao,".chars() {
+        if !context.process_key_event(ch as u32, 0, 0).await? {
+            bail!("engine did not consume '{ch}' before the punctuation check");
+        }
+    }
+    if !context.process_key_event(b'a' as u32, 0, 0).await? {
+        bail!("engine did not consume 'a' typed after ','");
+    }
+    if monitor.snapshot()[seen_before..]
+        .iter()
+        .any(|line| line.contains("CommitText"))
+    {
+        let seen = monitor.snapshot()[seen_before..].join("\n");
+        bail!("typing after ',' committed the composition; monitor saw:\n{seen}");
+    }
+    context.process_key_event(0xff1b, 0, 0).await.ok(); // Escape
+
     // ── Full-width ASCII ─────────────────────────────────────────────
     context.property_activate("mode.full", 0).await?;
     context.process_key_event(SHIFT_L, 0, 0).await?;

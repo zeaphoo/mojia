@@ -42,8 +42,11 @@ impl Composition {
         // (`ni hao` for the input `nihao`).
         let mut spans: Vec<(usize, usize, usize, usize)> = Vec::new();
 
+        // Punctuation hugs the text around it: `ni hao，ma`, not `ni hao ， ma`.
+        let mut previous_is_mark = false;
         for seg in self.segments.segments() {
-            if !text.is_empty() {
+            let is_mark = seg.has_tag("punct");
+            if !text.is_empty() && !is_mark && !previous_is_mark {
                 text.push(' ');
             }
             let seg_text_start = text.len();
@@ -103,6 +106,7 @@ impl Composition {
                 }
             }
             spans.push((seg.start, seg.end, seg_text_start, text.len()));
+            previous_is_mark = is_mark;
         }
 
         // The engine keeps the caret at the end of the input, so a caret that

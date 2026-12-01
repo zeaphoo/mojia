@@ -33,6 +33,9 @@ pub struct PinyinEngine {
     // ── Pipeline components (instantiated from Registry) ──
     processors: Vec<Box<dyn Processor>>,
     segmentors: Vec<Box<dyn Segmentor>>,
+    /// Index of the `fallback_segmentor` (it swallows the rest of the input
+    /// and therefore runs last, not in every segmentation round).
+    fallback_segmentor: Option<usize>,
     translators: Vec<Box<dyn Translator>>,
     filters: Vec<Arc<dyn Filter>>,
 
@@ -107,7 +110,7 @@ impl PinyinEngine {
     fn build(dictionaries: Arc<DictionarySet>, schema: Schema) -> Self {
         crate::setup::initialize();
 
-        let (processors, segmentors, translators, filters) =
+        let (processors, segmentors, fallback_segmentor, translators, filters) =
             Self::instantiate_components(&schema, &dictionaries, None);
 
         let pipeline_active =
@@ -116,6 +119,7 @@ impl PinyinEngine {
         PinyinEngine {
             processors,
             segmentors,
+            fallback_segmentor,
             translators,
             filters,
             schema,
@@ -140,6 +144,7 @@ impl PinyinEngine {
     ) -> (
         Vec<Box<dyn Processor>>,
         Vec<Box<dyn Segmentor>>,
+        Option<usize>,
         Vec<Box<dyn Translator>>,
         Vec<Arc<dyn Filter>>,
     ) {
@@ -172,15 +177,18 @@ impl PinyinEngine {
             })
             .collect();
 
-        let mut segmentors: Vec<Box<dyn Segmentor>> = schema
-            .engine_segmentors
-            .iter()
-            .filter_map(|name| {
-                let (klass, ns) = parse_prescription(name);
-                let ticket = Ticket::null_with_class(&klass, &ns);
-                reg.create_segmentor(&klass, ticket)
-            })
-            .collect();
+        let mut segmentors: Vec<Box<dyn Segmentor>> = Vec::new();
+        let mut fallback_segmentor = None;
+        for name in &schema.engine_segmentors {
+            let (klass, ns) = parse_prescription(name);
+            let ticket = Ticket::null_with_class(&klass, &ns);
+            if let Some(segmentor) = reg.create_segmentor(&klass, ticket) {
+                if klass == "fallback_segmentor" && fallback_segmentor.is_none() {
+                    fallback_segmentor = Some(segmentors.len());
+                }
+                segmentors.push(segmentor);
+            }
+        }
 
         // The recognizer has to run *after* the segmentors to tag the segments
         // they just produced (`vfh` → tag `punct`, URLs, numbers), so it joins
@@ -308,7 +316,13 @@ impl PinyinEngine {
             })
             .collect();
 
-        (processors, segmentors, translators, filters)
+        (
+            processors,
+            segmentors,
+            fallback_segmentor,
+            translators,
+            filters,
+        )
     }
 
     // ── Pipeline: process key through processors ─────────────────────
@@ -373,6 +387,66 @@ impl PinyinEngine {
         }
     }
 
+    /// Segment the input in rounds, like librime: a round starts where the
+    /// last segment ended.
+    ///
+    /// Most segmentors match one run at the current position (`abc` for a
+    /// pinyin run, the literal mark step for a punctuation character), so the
+    /// round repeats until the input is covered. The fallback segmentor is the
+    /// last resort — it swallows whatever is left — and therefore runs only
+    /// when nothing else can make progress. That is what lets pinyin continue
+    /// after a punctuation mark (`nihao，ma` → `ni hao` + `，` + `ma`).
+    fn segment_input(&mut self) {
+        let input_len = self.ctx.input.len();
+        loop {
+            let end_before = self.ctx.composition.segments().get_current_end_position();
+            for (index, segmentor) in self.segmentors.iter().enumerate() {
+                if Some(index) == self.fallback_segmentor {
+                    continue;
+                }
+                let _ = segmentor.proceed(self.ctx.composition.segments_mut());
+            }
+            self.push_literal_mark();
+            let end_after = self.ctx.composition.segments().get_current_end_position();
+            if end_after == end_before {
+                // Nothing matched at this position: the fallback (and whatever
+                // follows it, e.g. the recognizer) gets the rest of the input.
+                if let Some(index) = self.fallback_segmentor {
+                    for segmentor in &self.segmentors[index..] {
+                        let _ = segmentor.proceed(self.ctx.composition.segments_mut());
+                    }
+                }
+                break;
+            }
+            if end_after >= input_len {
+                break;
+            }
+        }
+    }
+
+    /// A punctuation mark the frontend appended to the composition is not part
+    /// of a pinyin run: it becomes its own segment, already confirmed (the
+    /// user typed it), so its text is committed verbatim and input after it
+    /// starts a new run.
+    fn push_literal_mark(&mut self) {
+        let input = self.ctx.input.clone();
+        let start = self.ctx.composition.segments().get_current_end_position();
+        let Some(rest) = input.get(start..) else {
+            return;
+        };
+        let Some(ch) = rest.chars().next() else {
+            return;
+        };
+        let is_mark = !ch.is_ascii() || crate::resource::shared_punct_table().contains_key(ch);
+        if !is_mark {
+            return;
+        }
+        let mut segment = Segment::new(start, start + ch.len_utf8());
+        segment.status = crate::segmentation::SegmentStatus::Confirmed;
+        segment.tags.insert("punct".to_string());
+        self.ctx.composition.segments_mut().add_segment(segment);
+    }
+
     /// Full librime pipeline: segmentors → translators → filters → Menu.
     fn compose_pipeline(&mut self) {
         // 1. Reset segmentation, keeping the confirmed prefix.
@@ -401,12 +475,8 @@ impl PinyinEngine {
                 .push_back(Segment::new(start, start));
         }
 
-        // 2. Run segmentors. Each one contributes its own segments; a
-        // segmentor returning "no progress" must not stop the later ones
-        // (ascii_segmentor does not match pure pinyin, abc_segmentor does).
-        for segmentor in &self.segmentors {
-            let _ = segmentor.proceed(self.ctx.composition.segments_mut());
-        }
+        // 2. Segment the input in rounds (see `segment_input`).
+        self.segment_input();
 
         // 3. For each segment, run translators → collect into Menu
         let num_segments = self.ctx.composition.segments().len();
@@ -889,7 +959,9 @@ impl PinyinEngine {
             self.reset();
             KeyAction::Commit(text)
         } else if index == 0 && self.candidates.is_empty() && !self.input.is_empty() {
-            let text = self.input.clone();
+            // Nothing left to pick (every segment is confirmed, e.g. a phrase
+            // followed by a queued mark): commit what the composition holds.
+            let text = self.ctx.get_commit_text();
             self.reset();
             KeyAction::Commit(text)
         } else {
@@ -1115,13 +1187,15 @@ impl PinyinEngine {
 
     /// Set the schema and rebuild pipeline.
     pub fn set_schema(&mut self, schema: Schema) {
-        let (processors, segmentors, translators, filters) = Self::instantiate_components(
-            &schema,
-            &self.dictionaries,
-            self.personal_grammar.as_ref(),
-        );
+        let (processors, segmentors, fallback_segmentor, translators, filters) =
+            Self::instantiate_components(
+                &schema,
+                &self.dictionaries,
+                self.personal_grammar.as_ref(),
+            );
         self.processors = processors;
         self.segmentors = segmentors;
+        self.fallback_segmentor = fallback_segmentor;
         self.translators = translators;
         self.filters = filters;
         self.pipeline_active = !self.processors.is_empty()
@@ -1272,6 +1346,27 @@ impl PinyinEngine {
     /// different inputs.
     pub fn process_key_fast(&mut self, keyval: u32, state: u32, is_press: bool) -> KeyAction {
         self.process_key_inner(keyval, state, is_press, false)
+    }
+
+    /// Append literal text (the punctuation the frontend resolved) to the
+    /// composition and recompose.
+    ///
+    /// Nothing is committed: the mark becomes part of what the user will
+    /// commit, so continuing to type after a punctuation mark does not fill in
+    /// the half-finished phrase.
+    pub fn append_text(&mut self, text: &str) -> KeyAction {
+        if text.is_empty() {
+            return KeyAction::Consumed;
+        }
+        self.input.push_str(text);
+        self.ctx.input = self.input.clone();
+        self.ctx.caret_pos = self.input.len();
+        self.compose();
+        KeyAction::Update {
+            preedit: self.preedit_display.clone(),
+            caret: self.caret,
+            candidates: self.candidate_texts.clone(),
+        }
     }
 
     /// Recompute candidates for the current input and return the UI update.
@@ -2258,5 +2353,32 @@ mod tests {
             KeyAction::Commit(text) => assert_eq!(text, "1"),
             other => panic!("Return must commit the raw input, got {other:?}"),
         }
+    }
+
+    /// The frontend appends punctuation to the composition instead of
+    /// committing the phrase: typing after the mark keeps composing
+    /// (`ni，hao`), so a queued mark never fills in a half-typed code.
+    #[test]
+    fn punctuation_mark_joins_the_composition() {
+        let mut engine = PinyinEngine::new(make_test_dictionary());
+        for ch in "ni".chars() {
+            engine.process_key(ch as u32, 0, true);
+        }
+        assert!(matches!(engine.append_text("，"), KeyAction::Update { .. }));
+        assert_eq!(engine.input, "ni，");
+
+        for ch in "hao".chars() {
+            let action = engine.process_key(ch as u32, 0, true);
+            assert!(
+                !matches!(action, KeyAction::Commit(_)),
+                "typing {ch:?} must not commit: {action:?}"
+            );
+        }
+        assert_eq!(engine.input, "ni，hao");
+        assert!(
+            engine.context().get_preedit().text.contains('，'),
+            "the mark stays visible: {:?}",
+            engine.context().get_preedit().text
+        );
     }
 }

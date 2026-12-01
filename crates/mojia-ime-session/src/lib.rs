@@ -459,37 +459,19 @@ impl Session {
         }
     }
 
-    /// The user typed something after the queued punctuation: commit the
-    /// phrase they were composing (with the highlighted candidate) and the
-    /// punctuation, then let the key start the next composition.
+    /// The user typed something after the queued punctuation: the mark joins
+    /// the composition and the key is processed normally.
+    ///
+    /// Nothing is committed — the phrase and the mark stay in the composition
+    /// until the user picks a candidate (digit, Space, Return or a click).
     fn finalize_pending(&mut self, keyval: u32, state: u32, is_press: bool) -> Action {
-        let Some(pending) = self.pending_punct.take() else {
-            let action = self.engine.process_key(keyval, state, is_press);
-            return self.post_process(keyval, is_press, action);
-        };
-
-        // Go through the normal selection path so the phrase is learned in the
-        // user dictionary exactly as if the user had pressed Space.
-        let index = self.engine.selected_candidate_index();
-        let mut text = match self.engine.choose_candidate(index) {
-            KeyAction::Commit(text) => text,
-            // A candidate that covers only a prefix: commit what the
-            // composition would commit today, keeping the raw remainder.
-            _ => self.engine.context().get_commit_text(),
-        };
-        text = if self.full_width() {
-            to_full_width(&text)
-        } else {
-            text
-        };
-        text.push_str(&pending.text);
-
-        self.engine.reset();
-        let action = self.engine.process_key(keyval, state, is_press);
-        if let Action::Commit(more) = self.post_process(keyval, is_press, action) {
-            text.push_str(&more);
+        if let Some(pending) = self.pending_punct.take() {
+            // The mark is real input now, so the quote alternation stays
+            // advanced (it is only rolled back when the mark is dropped).
+            self.engine.append_text(&pending.text);
         }
-        Action::Commit(text)
+        let action = self.engine.process_key(keyval, state, is_press);
+        self.post_process(keyval, is_press, action)
     }
 }
 
@@ -819,18 +801,30 @@ mod tests {
         assert_eq!(view.items.first().map(String::as_str), Some("你好"));
     }
 
-    /// Continuing to type after the mark means the phrase is finished: it is
-    /// committed (with the highlighted candidate) before the next key starts a
-    /// new composition.
+    /// Continuing to type after the mark keeps everything in the composition:
+    /// the mark moves into the input and the next key extends it. Nothing is
+    /// committed until the user picks a candidate.
     #[test]
-    fn typing_after_punctuation_commits_the_phrase_first() {
+    fn typing_after_punctuation_keeps_the_composition() {
         let mut session = mini_session(false);
         type_keys(&mut session, "nihao,");
-        assert_eq!(
-            session.key(b'm' as u32, 0, true),
-            Action::Commit("你好，".into())
+        for ch in "hao".chars() {
+            assert_eq!(session.key(ch as u32, 0, true), Action::Consumed);
+        }
+        let view = session.view();
+        assert_eq!(view.preedit, "ni hao，hao");
+        assert!(
+            !view.items.is_empty(),
+            "candidates for the first run stay open"
         );
-        assert_eq!(session.view().preedit, "m");
+
+        // Pick 你好, then 好: one commit with the mark in between.
+        assert_eq!(session.key(0x20, 0, true), Action::Consumed);
+        assert_eq!(session.view().preedit, "你好，hao");
+        assert_eq!(
+            session.key(0x20, 0, true),
+            Action::Commit("你好，好".into())
+        );
     }
 
     /// Without a composition there is nothing to hold back, so the mark (and
