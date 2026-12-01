@@ -276,13 +276,13 @@ impl Processor for ExpressEditor {
             return ProcessResult::Accepted;
         }
 
-        // Char handler (ExpressEditor uses DirectCommit by default)
-        if !key_event.ctrl() && !key_event.alt() && !key_event.super_() && ch > 0x20 && ch < 0x7f {
-            // DirectCommit: commit current composition, then reject key
-            ctx.commit();
-            return ProcessResult::Rejected;
-        }
-
+        // Char handler (ExpressEditor uses DirectCommit by default).
+        //
+        // Mojia never commits here: a printable key is either part of the
+        // input code, queued punctuation or literal text, and the engine
+        // decides that after the processors. rime's direct commit is what
+        // turned `ni` + `,` into `ni` (a half-typed code the user never asked
+        // for) and `nihao` + `A` into `nihao` while dropping the `A`.
         ProcessResult::Noop
     }
 }

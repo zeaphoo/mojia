@@ -78,12 +78,29 @@ impl View {
     }
 }
 
+/// A punctuation key typed while composing.
+///
+/// Nothing is committed yet: rime's punctuator commits the composition as
+/// soon as a punctuation key arrives, which turns a half-typed code into text
+/// the user never asked for. Mojia holds the punctuation here and appends it
+/// when the user commits the composition (digit, Space, Return or a click).
+#[derive(Debug, Clone)]
+struct PendingPunct {
+    /// The text to append to the committed composition.
+    text: String,
+    /// Quote alternation state *before* this key: a queued `'` that gets
+    /// dropped (Backspace/Escape) must not flip the next quote to `’`.
+    quotes: QuoteState,
+}
+
 /// A single input context: the only authoritative state of one focus owner.
 pub struct Session {
     engine: PinyinEngine,
     config: Arc<Mutex<Config>>,
     /// Alternating state for “ ” / ‘ ’.
     quotes: QuoteState,
+    /// Punctuation waiting for the composition to be committed.
+    pending_punct: Option<PendingPunct>,
     /// `(purpose, hints)` as reported by the focused field (IBus frontend).
     content_type: (u32, u32),
     /// Explicit override used by the Wayland frontend, whose enums differ.
@@ -118,6 +135,7 @@ impl Session {
             engine,
             config,
             quotes: QuoteState::default(),
+            pending_punct: None,
             content_type: (0, 0),
             sensitive_override: None,
             ascii_before_sensitive: None,
@@ -226,7 +244,7 @@ impl Session {
         self.apply_forced_ascii();
         if sensitive && !was_sensitive {
             // Never commit a half-typed composition into a password field.
-            self.engine.reset();
+            self.reset();
             true
         } else {
             false
@@ -241,6 +259,29 @@ impl Session {
     /// * `state`   – IBus modifier bits (`1<<0` shift, `1<<2` control, …)
     /// * `is_press`– releases matter: `ascii_composer` toggles on lone Shift
     pub fn key(&mut self, keyval: u32, state: u32, is_press: bool) -> Action {
+        // A queued punctuation only makes sense at the end of the pending text:
+        // selection keys commit it through the normal path, anything that would
+        // add to the input commits the phrase first (see `finalize_pending`).
+        if is_press && self.pending_punct.is_some() {
+            match keyval {
+                // Backspace takes the queued punctuation back first.
+                0xFF08 | 0x0008 => {
+                    self.drop_pending_punct();
+                    return Action::Consumed;
+                }
+                0xFF1B => self.drop_pending_punct(),
+                // Selection keys: the core commits, `post_process` appends.
+                0x0020 | 0xFF20 | 0x000D | 0xFF0D => {}
+                // A digit past the last candidate becomes literal text in the
+                // composition, so it finishes the queued phrase first.
+                0x0030..=0x0039 if self.digit_selects(keyval) => {}
+                // `-` / `=` page the menu; they are punctuation only without one.
+                0x002D | 0x003D if self.engine.context().has_menu() => {}
+                // Navigation and modifier keys leave the composition alone.
+                keyval if keeps_pending_punct(keyval) => {}
+                _ => return self.finalize_pending(keyval, state, is_press),
+            }
+        }
         let action = self.engine.process_key(keyval, state, is_press);
         self.post_process(keyval, is_press, action)
     }
@@ -257,13 +298,14 @@ impl Session {
         let highlighted = self.engine.selected_candidate_index();
         let page_start = (highlighted / page_size) * page_size;
         match self.engine.choose_candidate(page_start + page_index) {
-            KeyAction::Commit(text) => Action::Commit(text),
+            KeyAction::Commit(text) => Action::Commit(self.append_pending(text)),
             KeyAction::Forward => Action::Forward,
             _ => Action::Consumed,
         }
     }
 
     pub fn reset(&mut self) {
+        self.drop_pending_punct();
         self.engine.reset();
     }
 
@@ -289,18 +331,43 @@ impl Session {
         self.engine.candidate_strings()
     }
 
+    /// Whether a digit key picks an existing candidate, as opposed to joining
+    /// the composition as literal text.
+    fn digit_selects(&self, keyval: u32) -> bool {
+        let index = match keyval {
+            0x0030 => 9,
+            digit => (digit - 0x0031) as usize,
+        };
+        index < self.engine.candidate_strings().len()
+    }
+
     /// The whole UI state, projected from the core.
     pub fn view(&self) -> View {
-        render(&self.engine)
+        render(
+            &self.engine,
+            self.pending_punct
+                .as_ref()
+                .map(|pending| pending.text.as_str()),
+        )
     }
 
     // ── Internals ──────────────────────────────────────────────────────
 
-    /// Apply the full-width transformation to committed text, and turn keys
-    /// the core rejected into explicit commits (full-width/punctuation).
+    /// Turn keys the core rejected into punctuation, and attach a queued
+    /// punctuation to whatever the core committed.
     fn post_process(&mut self, keyval: u32, is_press: bool, action: KeyAction) -> Action {
         let action = if is_press && matches!(action, KeyAction::Forward) {
-            match self.direct_commit(keyval) {
+            let quotes_before = self.quotes;
+            match self.punctuation_text(keyval) {
+                Some(text) if self.engine.context().is_composing() => {
+                    // No auto-fill: hold the punctuation until the user picks
+                    // a candidate. The view shows it behind the composition.
+                    self.pending_punct = Some(PendingPunct {
+                        text,
+                        quotes: quotes_before,
+                    });
+                    return Action::Consumed;
+                }
                 Some(text) => KeyAction::Commit(text),
                 None => action,
             }
@@ -309,20 +376,17 @@ impl Session {
         };
         match action {
             KeyAction::Forward => Action::Forward,
-            KeyAction::Commit(text) => Action::Commit(if self.full_width() {
-                to_full_width(&text)
-            } else {
-                text
-            }),
+            KeyAction::Commit(text) => Action::Commit(self.append_pending(text)),
             // `Update` payloads are ignored on purpose: the frontend renders
             // from `view()`, not from whatever the core happened to return.
             KeyAction::Consumed | KeyAction::Update { .. } => Action::Consumed,
         }
     }
 
-    /// Convert a printable key the core rejected into an explicit commit
-    /// (full-width ASCII or full-width punctuation).
-    fn direct_commit(&mut self, keyval: u32) -> Option<String> {
+    /// Text a printable key the core rejected stands for: full-width ASCII in
+    /// ASCII mode, an ASCII mark when punctuation is set to `ascii`, otherwise
+    /// the Chinese mark from the punctuation table.
+    fn punctuation_text(&mut self, keyval: u32) -> Option<String> {
         if !(0x20..=0x7e).contains(&keyval) {
             return None;
         }
@@ -340,16 +404,21 @@ impl Session {
         let ascii_mode = self.engine.context().get_option("ascii_mode");
 
         if ascii_mode {
-            if full_width {
-                return Some(to_full_width(&ch.to_string()));
-            }
-            return None;
+            return full_width.then(|| to_full_width(&ch.to_string()));
         }
 
         if !full_punct {
-            return None;
+            // ASCII punctuation keeps its own shape even when queued; letters
+            // and digits are never marks (only the table knows punctuation).
+            let table = mojia_ime_core::resource::shared_punct_table();
+            let is_mark = table.contains_key(ch);
+            return is_mark.then_some(ch.to_string());
         }
-        let mapped = if let Some(extra) = if full_width { full_override } else { half_override } {
+        let mapped = if let Some(extra) = if full_width {
+            full_override
+        } else {
+            half_override
+        } {
             // User override from `punctuator.half_shape` / `full_shape`.
             extra
         } else if ch == '\'' || ch == '"' {
@@ -359,21 +428,76 @@ impl Session {
             let table = mojia_ime_core::resource::shared_punct_table();
             punctuation_commit(&table, ch, full_width)?
         };
-
-        let mut text = String::new();
-        if self.engine.context().is_composing() {
-            // Commit the pending selection (or the raw code) first, like
-            // rime's punctuator does.
-            if let Some(first) = self.engine.candidate_strings().first().cloned() {
-                text.push_str(&first);
-            } else {
-                text.push_str(&self.engine.context().input);
-            }
-            self.engine.reset();
-        }
-        text.push_str(&mapped);
-        Some(text)
+        Some(mapped)
     }
+
+    /// Attach the queued punctuation to a text the user just committed.
+    fn append_pending(&mut self, text: String) -> String {
+        let mut text = if self.full_width() {
+            to_full_width(&text)
+        } else {
+            text
+        };
+        if let Some(pending) = self.pending_punct.take() {
+            text.push_str(&pending.text);
+        }
+        text
+    }
+
+    /// Drop the queued punctuation without committing anything (Backspace,
+    /// Escape, reset).
+    fn drop_pending_punct(&mut self) {
+        if let Some(pending) = self.pending_punct.take() {
+            self.quotes = pending.quotes;
+        }
+    }
+
+    /// The user typed something after the queued punctuation: commit the
+    /// phrase they were composing (with the highlighted candidate) and the
+    /// punctuation, then let the key start the next composition.
+    fn finalize_pending(&mut self, keyval: u32, state: u32, is_press: bool) -> Action {
+        let Some(pending) = self.pending_punct.take() else {
+            let action = self.engine.process_key(keyval, state, is_press);
+            return self.post_process(keyval, is_press, action);
+        };
+
+        // Go through the normal selection path so the phrase is learned in the
+        // user dictionary exactly as if the user had pressed Space.
+        let index = self.engine.selected_candidate_index();
+        let mut text = match self.engine.choose_candidate(index) {
+            KeyAction::Commit(text) => text,
+            // A candidate that covers only a prefix: commit what the
+            // composition would commit today, keeping the raw remainder.
+            _ => self.engine.context().get_commit_text(),
+        };
+        text = if self.full_width() {
+            to_full_width(&text)
+        } else {
+            text
+        };
+        text.push_str(&pending.text);
+
+        self.engine.reset();
+        let action = self.engine.process_key(keyval, state, is_press);
+        if let Action::Commit(more) = self.post_process(keyval, is_press, action) {
+            text.push_str(&more);
+        }
+        Action::Commit(text)
+    }
+}
+
+/// Keys that never touch the composition text: navigation, editing, function
+/// and modifier keys. Return, Space, Backspace and Escape are handled by the
+/// caller (commit or cancel) and are listed here only for completeness.
+fn keeps_pending_punct(keyval: u32) -> bool {
+    const COMMIT_KEYS: &[u32] = &[
+        0xFF08, // BackSpace
+        0xFF0A, // Linefeed
+        0xFF0D, // Return
+        0xFF1B, // Escape
+        0xFF20, // Space (IBus' keysym for Space)
+    ];
+    keyval >= 0xFF00 && !COMMIT_KEYS.contains(&keyval)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -412,16 +536,22 @@ pub fn punctuation_commit(
 ///
 /// The page is derived from the highlighted candidate, which the core's
 /// selector keeps inside the current page, so no frontend needs paging state
-/// of its own.
-pub fn render(engine: &PinyinEngine) -> View {
+/// of its own. `pending_punct` is the punctuation queued behind the
+/// composition (see [`Session::key`]): it is shown at the end of the preedit
+/// and after every candidate, which is exactly what a selection will commit.
+pub fn render(engine: &PinyinEngine, pending_punct: Option<&str>) -> View {
     let ctx = engine.context();
     let preedit = ctx.get_preedit();
-    let (text, caret_bytes) = if preedit.text.is_empty() {
+    let (mut text, mut caret_bytes) = if preedit.text.is_empty() {
         (ctx.input.clone(), ctx.input.len())
     } else {
         let caret = preedit.caret_pos.min(preedit.text.len());
         (preedit.text, caret)
     };
+    if let Some(punct) = pending_punct {
+        text.push_str(punct);
+        caret_bytes = text.len();
+    }
     if text.is_empty() {
         return View::default();
     }
@@ -443,11 +573,15 @@ pub fn render(engine: &PinyinEngine) -> View {
         .iter()
         .enumerate()
         .map(|(index, text)| {
+            let mut display = text.clone();
+            if let Some(punct) = pending_punct {
+                display.push_str(punct);
+            }
             let comment = comments.get(index).map(String::as_str).unwrap_or("");
             if comment.is_empty() || comment == text {
-                text.clone()
+                display
             } else {
-                format!("{text}  {comment}")
+                format!("{display}  {comment}")
             }
         })
         .collect();
@@ -598,5 +732,180 @@ mod tests {
         // panicking (a caret inside a 3-byte CJK glyph reports 0).
         assert_eq!(caret_chars("你好", 2), 0);
         assert_eq!(caret_chars("你好", 4), 1);
+    }
+
+    // ── Punctuation waits for the user ────────────────────────────────
+
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    const MINI_DICT: &str = include_str!("../../../data/ime/mini.dict.yaml");
+    static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+    /// A session backed by the bundled mini dictionary; `ascii_punct` picks
+    /// ASCII marks instead of Chinese ones.
+    fn mini_session(ascii_punct: bool) -> Session {
+        use mojia_ime_core::Dictionary;
+        use std::sync::Arc;
+
+        let unique = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "mojia-session-test-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("mini.dict.yaml");
+        std::fs::write(&source, MINI_DICT).unwrap();
+        let compiled = mojia_ime_core::compile_dict(&source, &dir).unwrap();
+        let dictionary = Arc::new(Dictionary::from_compiled(&compiled));
+        let dictionaries = Arc::new(DictionarySet::single(dictionary));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut config = Config::default();
+        config.set_full_punct(!ascii_punct);
+        Session::new(
+            Some(dictionaries),
+            None,
+            None,
+            Arc::new(std::sync::Mutex::new(config)),
+        )
+    }
+
+    fn type_keys(session: &mut Session, keys: &str) -> Vec<Action> {
+        keys.chars()
+            .map(|ch| session.key(ch as u32, 0, true))
+            .collect()
+    }
+
+    /// Typing `,` while composing must not fill in the half-typed code: the
+    /// mark is queued, shown behind the composition, and committed together
+    /// with the candidate the user picks.
+    #[test]
+    fn punctuation_waits_for_the_composition() {
+        let mut session = mini_session(false);
+        let actions = type_keys(&mut session, "nihao,");
+        assert!(
+            actions
+                .iter()
+                .all(|action| !matches!(action, Action::Commit(_))),
+            "nothing may be committed while typing: {actions:?}"
+        );
+
+        let view = session.view();
+        assert_eq!(view.preedit, "ni hao，");
+        assert_eq!(view.items.first().map(String::as_str), Some("你好，"));
+
+        assert_eq!(
+            session.key(0x20, 0, true), // Space
+            Action::Commit("你好，".into())
+        );
+        assert!(session.view().is_empty());
+    }
+
+    /// Backspace takes the queued mark back first, then the code.
+    #[test]
+    fn backspace_takes_the_queued_punctuation_back() {
+        let mut session = mini_session(false);
+        type_keys(&mut session, "nihao,");
+        assert_eq!(session.key(0xFF08, 0, true), Action::Consumed);
+        let view = session.view();
+        assert_eq!(view.preedit, "ni hao");
+        assert_eq!(view.items.first().map(String::as_str), Some("你好"));
+    }
+
+    /// Continuing to type after the mark means the phrase is finished: it is
+    /// committed (with the highlighted candidate) before the next key starts a
+    /// new composition.
+    #[test]
+    fn typing_after_punctuation_commits_the_phrase_first() {
+        let mut session = mini_session(false);
+        type_keys(&mut session, "nihao,");
+        assert_eq!(
+            session.key(b'm' as u32, 0, true),
+            Action::Commit("你好，".into())
+        );
+        assert_eq!(session.view().preedit, "m");
+    }
+
+    /// Without a composition there is nothing to hold back, so the mark (and
+    /// nothing else) is committed right away.
+    #[test]
+    fn punctuation_without_a_composition_is_committed() {
+        let mut session = mini_session(false);
+        assert_eq!(
+            session.key(b',' as u32, 0, true),
+            Action::Commit("，".into())
+        );
+        // Quotes alternate and keep their state across commits.
+        assert_eq!(
+            session.key(b'\'' as u32, 0, true),
+            Action::Commit("‘".into())
+        );
+        assert_eq!(
+            session.key(b'\'' as u32, 0, true),
+            Action::Commit("’".into())
+        );
+    }
+
+    /// A dropped quote restores the alternation state, so Backspace does not
+    /// silently flip the next quote to the closing one.
+    #[test]
+    fn dropped_quote_does_not_advance_the_alternation() {
+        let mut session = mini_session(false);
+        type_keys(&mut session, "ni");
+        // `"` is not a speller delimiter: while composing it is queued.
+        assert_eq!(session.key(b'"' as u32, 0, true), Action::Consumed);
+        assert_eq!(session.view().preedit, "ni“");
+
+        assert_eq!(session.key(0xFF08, 0, true), Action::Consumed);
+        assert_eq!(session.view().preedit, "ni");
+
+        // The next quote typed is still the opening one.
+        assert_eq!(session.key(0x20, 0, true), Action::Commit("你".into()));
+        assert_eq!(
+            session.key(b'"' as u32, 0, true),
+            Action::Commit("“".into())
+        );
+    }
+
+    /// `ascii_punct` keeps the ASCII mark, queued exactly the same way.
+    #[test]
+    fn ascii_punctuation_is_queued_too() {
+        let mut session = mini_session(true);
+        type_keys(&mut session, "nihao,");
+        let view = session.view();
+        assert_eq!(view.preedit, "ni hao,");
+        assert_eq!(view.items.first().map(String::as_str), Some("你好,"));
+        assert_eq!(session.key(0x20, 0, true), Action::Commit("你好,".into()));
+    }
+
+    // ── Mixed input: the user's own characters are never rewritten ────
+
+    /// A capital letter is literal text: it enters the composition as typed
+    /// and is committed with it (never lowercased, committed behind the
+    /// user's back or swallowed).
+    #[test]
+    fn uppercase_letter_stays_in_the_composition() {
+        let mut session = mini_session(false);
+        type_keys(&mut session, "ni");
+        assert_eq!(session.key(b'A' as u32, 0, true), Action::Consumed);
+        assert_eq!(session.view().preedit, "ni A");
+
+        // Space picks 你; the `A` keeps composing; the next Space commits it.
+        assert_eq!(session.key(0x20, 0, true), Action::Consumed);
+        assert_eq!(session.view().preedit, "你 A");
+        assert_eq!(session.key(0x20, 0, true), Action::Commit("你A".into()));
+    }
+
+    /// A digit past the last candidate is shown as literal text instead of
+    /// being swallowed by the selector.
+    #[test]
+    fn digit_past_the_candidates_is_shown() {
+        let mut session = mini_session(false);
+        type_keys(&mut session, "ni");
+        assert_eq!(session.key(b'5' as u32, 0, true), Action::Consumed);
+        assert_eq!(session.view().preedit, "ni 5");
+
+        assert_eq!(session.key(0x20, 0, true), Action::Consumed);
+        assert_eq!(session.key(0x20, 0, true), Action::Commit("你5".into()));
     }
 }

@@ -1517,27 +1517,30 @@ impl PinyinEngine {
                 }
             }
 
-            // Number keys 1-9
+            // Number keys 1-9. A digit past the last candidate is still the
+            // user's input: it joins the composition as literal text instead
+            // of being swallowed (Mojia mixes Chinese and literal text).
             keyval if Self::is_digit(keyval) && keyval != b'0' as u32 => {
                 if !self.input.is_empty() {
                     let index = (keyval - b'1' as u32) as usize;
                     if index < self.candidates.len() {
                         self.select_candidate(index)
                     } else {
-                        KeyAction::Forward
+                        let ch = char::from_u32(keyval).unwrap_or('0');
+                        self.append_literal_char(ch, compose)
                     }
                 } else {
                     KeyAction::Forward
                 }
             }
 
-            // 0 key: select 10th candidate
+            // 0 key: select 10th candidate, otherwise literal text as well.
             keyval if keyval == b'0' as u32 => {
                 if !self.input.is_empty() {
                     if self.candidates.len() > 9 {
                         self.select_candidate(9)
                     } else {
-                        KeyAction::Forward
+                        self.append_literal_char('0', compose)
                     }
                 } else {
                     KeyAction::Forward
@@ -1577,8 +1580,34 @@ impl PinyinEngine {
                 }
             }
 
+            // Anything else printable that the frontend does not punctuate is
+            // literal input: typing `A` inside a composition keeps the capital
+            // `A` (Mojia is a mixed input method, it never rewrites what the
+            // user typed) and the raw segment offers it as a candidate.
+            keyval if self.is_literal_key(keyval) => {
+                let ch = char::from_u32(keyval).unwrap_or(' ');
+                self.append_literal_char(ch, compose)
+            }
+
             _ => KeyAction::Forward,
         }
+    }
+
+    /// Whether a key the processors did not take is literal text rather than
+    /// punctuation (which the frontend queues) or an app shortcut.
+    fn is_literal_key(&self, keyval: u32) -> bool {
+        if !self.ctx.is_composing() || !(0x21..=0x7e).contains(&keyval) {
+            return false;
+        }
+        // Lowercase letters, digits and the editing keys already have their
+        // own branches; punctuation belongs to the frontend.
+        if Self::is_ascii_letter(keyval) || Self::is_digit(keyval) {
+            return false;
+        }
+        let Some(ch) = char::from_u32(keyval) else {
+            return false;
+        };
+        !crate::resource::shared_punct_table().contains_key(ch)
     }
 }
 
@@ -2089,5 +2118,122 @@ mod tests {
         assert_eq!(engine.selected_candidate_index(), 1);
         engine.process_key(keys::UP, 0, true);
         assert_eq!(engine.selected_candidate_index(), 0);
+    }
+
+    /// `'` is the speller delimiter: typed after a syllable it belongs to the
+    /// input code (`ni'hao`), it must not leave the processor chain as an
+    /// unhandled key. Reaching the frontend as `Forward` is what used to make
+    /// the session/rime's punctuator commit the preceding text.
+    #[test]
+    fn apostrophe_separates_syllables() {
+        let mut engine = PinyinEngine::new(make_test_dictionary());
+
+        for ch in "ni'hao".chars() {
+            let action = engine.process_key(ch as u32, 0, true);
+            assert!(
+                !matches!(action, KeyAction::Forward | KeyAction::Commit(_)),
+                "typing {ch:?} must stay in the composition, got {action:?}"
+            );
+        }
+        assert_eq!(engine.input, "ni'hao");
+        assert!(
+            engine.candidate_texts.iter().any(|text| text == "你好"),
+            "candidates: {:?}",
+            engine.candidate_texts
+        );
+    }
+
+    /// A delimiter still cannot *start* a syllable: at the beginning of an
+    /// empty composition the apostrophe is punctuation for the frontend.
+    #[test]
+    fn leading_apostrophe_is_left_to_the_frontend() {
+        let mut engine = PinyinEngine::new(make_test_dictionary());
+        assert!(matches!(
+            engine.process_key(b'\'' as u32, 0, true),
+            KeyAction::Forward
+        ));
+        assert!(engine.input.is_empty());
+    }
+
+    /// A trailing delimiter keeps the composition alive (the user may still
+    /// add a syllable), so it must not commit either.
+    #[test]
+    fn trailing_apostrophe_does_not_commit() {
+        let mut engine = PinyinEngine::new(make_test_dictionary());
+        for ch in "nihao".chars() {
+            engine.process_key(ch as u32, 0, true);
+        }
+        assert!(matches!(
+            engine.process_key(b'\'' as u32, 0, true),
+            KeyAction::Update { .. }
+        ));
+        assert_eq!(engine.input, "nihao'");
+    }
+
+    /// Punctuation keys are left to the frontend while composing. rime's
+    /// `express_editor` direct-commit used to turn `ni` + `,` into `ni`
+    /// (the half-typed code), which is exactly the auto-fill the frontend is
+    /// supposed to prevent.
+    #[test]
+    fn punctuation_does_not_commit_the_composition() {
+        let mut schema = Schema::default_pinyin();
+        schema.engine_processors = vec![
+            "speller".to_string(),
+            "punctuator".to_string(),
+            "selector".to_string(),
+            "navigator".to_string(),
+            "express_editor".to_string(),
+        ];
+        schema.engine_segmentors = vec![
+            "abc_segmentor".to_string(),
+            "fallback_segmentor".to_string(),
+        ];
+        schema.engine_translators = vec!["script_translator".to_string()];
+        schema.engine_filters = vec!["uniquifier".to_string()];
+        let mut engine = PinyinEngine::with_schema(Some(make_test_dictionary()), schema);
+
+        for ch in "ni".chars() {
+            engine.process_key(ch as u32, 0, true);
+        }
+        assert!(matches!(
+            engine.process_key(b',' as u32, 0, true),
+            KeyAction::Forward
+        ));
+        assert_eq!(engine.input, "ni");
+    }
+
+    /// Mojia is a mixed input method: a capital letter is the user's own
+    /// text, not pinyin, so it joins the composition instead of committing
+    /// the code and swallowing the key.
+    #[test]
+    fn uppercase_letter_stays_in_the_composition() {
+        let mut engine = PinyinEngine::new(make_test_dictionary());
+        for ch in "ni".chars() {
+            engine.process_key(ch as u32, 0, true);
+        }
+        assert!(matches!(
+            engine.process_key(b'A' as u32, 0, true),
+            KeyAction::Update { .. }
+        ));
+        assert_eq!(engine.input, "niA");
+    }
+
+    /// A digit past the last candidate is literal text too: the key must
+    /// neither select nor be swallowed.
+    #[test]
+    fn digit_past_the_last_candidate_is_literal() {
+        let mut engine = PinyinEngine::new(make_test_dictionary());
+        for ch in "ni".chars() {
+            engine.process_key(ch as u32, 0, true);
+        }
+        let candidates = engine.candidate_texts.len();
+        assert!(candidates < 5, "candidates: {candidates}");
+
+        let action = engine.process_key(b'5' as u32, 0, true);
+        assert!(
+            !matches!(action, KeyAction::Commit(_)),
+            "digit 5 must not commit: {action:?}"
+        );
+        assert_eq!(engine.input, "ni5");
     }
 }

@@ -95,21 +95,26 @@ impl AsciiComposer {
         composer
     }
 
-    /// Defaults match rime-ice's `default.yaml`:
+    /// Defaults follow rime-ice's `default.yaml`, except for the Shift tap:
     ///
     /// ```yaml
     /// ascii_composer:
     ///   good_old_caps_lock: true
     ///   switch_key:
     ///     Caps_Lock: clear
-    ///     Shift_L: commit_code
+    ///     Shift_L: noop        # rime-ice: commit_code
     ///     Shift_R: noop
     ///     Control_L: noop
     ///     Control_R: noop
     /// ```
+    ///
+    /// rime-ice commits the raw code when Shift is tapped alone (`commit_code`),
+    /// which is exactly the auto-fill Mojia avoids: nothing may reach the
+    /// application unless the user picks a candidate. `noop` still switches
+    /// the mode and keeps the composition editable (inline ASCII in ASCII mode).
     fn load_config(&mut self) {
         self.bindings
-            .insert(XK_SHIFT_L, AsciiModeSwitchStyle::CommitCode);
+            .insert(XK_SHIFT_L, AsciiModeSwitchStyle::Noop);
         self.bindings.insert(XK_SHIFT_R, AsciiModeSwitchStyle::Noop);
         self.bindings
             .insert(XK_CONTROL_L, AsciiModeSwitchStyle::Noop);
@@ -405,16 +410,18 @@ mod tests {
     }
 
     #[test]
-    fn commit_code_commits_raw_input() {
+    fn shift_switches_mode_without_committing() {
         let composer = composer();
         let mut ctx = Context::new();
         ctx.push_input_str("nihao");
 
         shift(&composer, &mut ctx);
 
+        // No auto-fill: the mode flips, the composition stays editable (and
+        // turns into inline ASCII input) until the user commits it.
         assert!(ctx.get_option("ascii_mode"));
-        assert_eq!(ctx.take_commit_text(), "nihao");
-        assert!(ctx.input.is_empty());
+        assert_eq!(ctx.take_commit_text(), "");
+        assert_eq!(ctx.input, "nihao");
     }
 
     #[test]

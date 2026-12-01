@@ -86,7 +86,12 @@ impl Speller {
 
     fn expecting_an_initial(&self, ctx: &Context) -> bool {
         let caret_pos = ctx.caret_pos;
-        if caret_pos == 0 || caret_pos == ctx.composition.get_current_start_position() {
+        // The text being edited starts after the last confirmed segment.
+        // `Segmentation::get_current_start_position()` cannot be used here:
+        // it is the position the next segmentor pass starts from (the *end*
+        // of the last segment), which after composing `ni` equals the caret
+        // and would make the speller reject `'` as if it began a syllable.
+        if caret_pos == 0 || caret_pos == ctx.composition.get_confirmed_position() {
             return true;
         }
         let input = &ctx.input;

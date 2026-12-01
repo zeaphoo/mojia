@@ -355,13 +355,12 @@ impl Processor for Selector {
             if self.select_candidate_at(ctx, i) {
                 return ProcessResult::Accepted;
             }
-            // A digit beyond the candidates in a mixed literal segment is
-            // text, not a swallowed key: `40ge` + `3` becomes `40ge3`.
-            if is_raw {
-                if let Some(c) = char::from_u32(ch) {
-                    ctx.push_input(c);
-                    ctx.begin_editing();
-                }
+            // A digit past the last candidate is the user's own input, not a
+            // failed selection: keep it as literal text (Mojia mixes Chinese
+            // with literal text) instead of swallowing the key.
+            if let Some(c) = char::from_u32(ch) {
+                ctx.push_input(c);
+                ctx.begin_editing();
             }
             return ProcessResult::Accepted;
         }

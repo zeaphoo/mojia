@@ -100,6 +100,13 @@ impl PunctTable {
         }
     }
 
+    /// Whether `ch` is a key this table punctuates (in either shape). Used to
+    /// tell punctuation (the frontend's job) from literal input.
+    pub fn contains_key(&self, ch: char) -> bool {
+        let key = ch.to_string();
+        self.half_shape.contains_key(&key) || self.full_shape.contains_key(&key)
+    }
+
     /// Candidates for a symbol trigger such as `vfh`.
     pub fn symbol_candidates(&self, trigger: &str) -> Option<&[String]> {
         self.symbols.get(trigger).map(Vec::as_slice)

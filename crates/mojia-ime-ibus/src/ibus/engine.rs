@@ -777,6 +777,51 @@ mod tests {
         assert_eq!(rendered.cursor, 0);
     }
 
+    /// Some users separate syllables with `'` (`ni'hao`). The apostrophe is
+    /// part of the input code: it must neither commit the preceding text nor
+    /// be swallowed as punctuation. `express_editor`'s direct-commit used to
+    /// do exactly that once the speller had rejected the key.
+    #[test]
+    fn apostrophe_separates_syllables() {
+        for (typed, expected) in [("ni'hao", "你好"), ("zhong'guo", "中国")] {
+            let engine = test_engine(None);
+            let mut guard = engine.session();
+            for ch in typed.chars() {
+                let action = guard.key(ch as u32, 0, true);
+                assert!(
+                    !matches!(action, Action::Commit(_)),
+                    "typing {ch:?} of {typed:?} committed the composition: {action:?}"
+                );
+            }
+            drop(guard);
+
+            let rendered = render_now(&engine);
+            assert!(rendered.preedit_visible, "composition stays open");
+            assert_eq!(
+                rendered.items.first().map(String::as_str),
+                Some(expected),
+                "{typed:?} → {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn punctuation_waits_for_the_user() {
+        let engine = test_engine(None);
+        type_str(&engine, "nihao,");
+
+        // The mark is shown behind the composition instead of committing the
+        // half-typed code (express_editor's direct commit is off for it).
+        let rendered = render_now(&engine);
+        assert_eq!(rendered.preedit, "ni hao，");
+        assert_eq!(rendered.items.first().map(String::as_str), Some("你好，"));
+
+        assert_eq!(
+            key(&engine, wire::keyval::SPACE),
+            Action::Commit("你好，".into())
+        );
+    }
+
     #[test]
     fn render_is_empty_after_reset() {
         let engine = test_engine(None);
