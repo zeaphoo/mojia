@@ -548,18 +548,6 @@ impl PinyinEngine {
         }
     }
 
-    /// Highlighted candidate index when the current segment is literal/raw.
-    fn raw_selected_index(&self) -> Option<usize> {
-        self.ctx
-            .composition
-            .segments()
-            .segments()
-            .iter()
-            .find(|segment| segment.status != SegmentStatus::Confirmed)
-            .filter(|segment| segment.has_tag("raw") && segment.menu.is_some())
-            .map(|segment| segment.selected_index)
-    }
-
     /// Rebuild the segmentation from the current input, keeping the prefix the
     /// user has already confirmed (partial candidate selection).
     ///
@@ -1448,17 +1436,13 @@ impl PinyinEngine {
 
         // Basic key handling (fallback / keys not handled by processors)
         match keyval {
-            // Return — in a literal segment it chooses the highlighted
-            // candidate (so `40ge` can confirm `40` and keep composing `ge`).
-            // Everywhere else it commits the composition: confirmed segments
-            // contribute their candidate text, the rest their raw input.
+            // Return commits the composition: segments the user picked
+            // contribute their candidate text, everything else its raw input.
+            // It is *not* a candidate-selection key, so a highlighted but
+            // unselected candidate must not win over what was typed (`1`
+            // commits `1`, not the suggested `1Password`).
             0xFF0D | 0x000D => {
                 if !self.input.is_empty() {
-                    if let Some(index) = self.raw_selected_index() {
-                        if index < self.candidates.len() {
-                            return self.select_candidate(index);
-                        }
-                    }
                     let text = self.ctx.get_commit_text();
                     self.reset();
                     if text.is_empty() {
@@ -2235,5 +2219,44 @@ mod tests {
             "digit 5 must not commit: {action:?}"
         );
         assert_eq!(engine.input, "ni5");
+    }
+
+    /// Return commits what the user already chose plus the raw code. A
+    /// highlighted (but unselected) candidate must not win: `1` commits `1`,
+    /// not the English completion `1password` that heads the candidate list.
+    #[test]
+    fn return_commits_raw_input_not_the_highlighted_candidate() {
+        let dict = make_word_dictionary(&["1password"]);
+        let mut schema = Schema::default_pinyin();
+        schema.engine_processors = vec![
+            "recognizer".to_string(),
+            "key_binder".to_string(),
+            "speller".to_string(),
+            "punctuator".to_string(),
+            "selector".to_string(),
+            "navigator".to_string(),
+            "express_editor".to_string(),
+        ];
+        schema.engine_segmentors = vec![
+            "abc_segmentor".to_string(),
+            "fallback_segmentor".to_string(),
+        ];
+        schema.engine_translators = vec!["table_translator".to_string()];
+        schema.engine_filters = vec!["uniquifier".to_string()];
+        schema.translator_options.enable_completion = true;
+        let mut engine = PinyinEngine::with_schema(Some(dict), schema);
+
+        engine.process_key(b'1' as u32, 0, true);
+        assert_eq!(
+            engine.candidate_texts.first().map(String::as_str),
+            Some("1password"),
+            "the English word heads the list: {:?}",
+            engine.candidate_texts
+        );
+
+        match engine.process_key(0xFF0D, 0, true) {
+            KeyAction::Commit(text) => assert_eq!(text, "1"),
+            other => panic!("Return must commit the raw input, got {other:?}"),
+        }
     }
 }

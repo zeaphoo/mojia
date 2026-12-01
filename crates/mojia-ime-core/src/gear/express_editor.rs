@@ -176,23 +176,10 @@ impl ExpressEditor {
     }
 
     fn commit_raw_input(&self, ctx: &mut Context) -> bool {
-        // In a literal/raw segment Return chooses the highlighted candidate
-        // rather than discarding the segment: there is no pinyin to commit,
-        // and `40ge` must be able to confirm `40` and continue with `ge`.
-        let raw_index = ctx
-            .composition
-            .segments()
-            .segments()
-            .iter()
-            .find(|segment| segment.status != crate::segmentation::SegmentStatus::Confirmed)
-            .filter(|segment| segment.has_tag("raw") && segment.menu.is_some())
-            .map(|segment| segment.selected_index);
-        if let Some(index) = raw_index {
-            if ctx.select(index) {
-                return true;
-            }
-        }
-        ctx.clear_previous_segment();
+        // Return is not a candidate-selection key: it commits what the user has
+        // already picked plus the raw code, even when a literal segment offers
+        // candidates (`1` commits `1`, not the suggested `1Password`; `40ge`
+        // commits `40ge`, not the highlighted `40`).
         ctx.commit();
         true
     }

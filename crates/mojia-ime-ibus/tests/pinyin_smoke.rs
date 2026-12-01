@@ -449,18 +449,17 @@ fn literal_prefix_selection_keeps_remaining_pinyin() {
 
 /// In a literal segment Return chooses the highlighted candidate instead of
 /// committing the whole raw string.
+/// Return is not a candidate-selection key: it commits what the user already
+/// chose plus the raw code, even when a literal segment offers candidates.
 #[test]
-fn literal_prefix_return_chooses_candidate() {
+fn literal_segment_return_commits_raw_input() {
     for (tag, with_editor) in [("literal-return", false), ("literal-return-editor", true)] {
         let (mut engine, dir) = literal_test_engine(tag, with_editor);
         type_str(&mut engine, "40ge");
 
         match engine.process_key(0xFF0D, 0, true) {
-            KeyAction::Update { candidates, .. } => assert!(
-                candidates.iter().any(|candidate| candidate == "个"),
-                "Return should confirm 40 and offer ge candidates: {candidates:?}"
-            ),
-            other => panic!("Return should choose the 40 candidate, got {other:?}"),
+            KeyAction::Commit(text) => assert_eq!(text, "40ge", "schema: {tag}"),
+            other => panic!("Return should commit the raw input, got {other:?}"),
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
