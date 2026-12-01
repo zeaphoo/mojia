@@ -38,6 +38,7 @@
 | [docs/17-compositor-protocols.md](docs/17-compositor-protocols.md) | **合成器补课**：idle-inhibit（修"看视频锁屏"）、最小化、一打日常协议 |
 | [docs/18-input-method.md](docs/18-input-method.md) | **输入法打通**：`text-input-v3` + `input-method-v2`、候选窗、X11 兜底转发 |
 | [docs/19-terminal-plan.md](docs/19-terminal-plan.md) | **终端（mojia-terminal）规划**：VTE 4 选型、可移植档位、gnome-terminal 样式对照、里程碑 T0–T5 |
+| [docs/20-file-manager-plan.md](docs/20-file-manager-plan.md) | **文件管理器（mojia-files）规划**：gio 而非 notify、GridView/ColumnView、Nautilus 46 实测对照、缩略图与操作队列分档、里程碑 F0–F6 |
 | [docs/ime/README.md](docs/ime/README.md) | **输入法子系统的完整文档**（引擎、词典、配置、两个前端、安装） |
 
 ## 当前状态
@@ -111,6 +112,23 @@ cargo build
 `scheme = "auto"` 跟随系统深浅色。下一步 T4（单实例 `--tab` / 默认终端注册），
 路线见 [docs/19-terminal-plan.md](docs/19-terminal-plan.md)。
 
+文件管理器 `mojia-files` 的 **F0 完成**（[docs/20](docs/20-file-manager-plan.md)）：
+GTK4 + `gio`（`gio` 只在 `mojia-files-core` 里，UI 层零 gio 文件系统 API；不用 libadwaita、不用 `notify`），
+现在是可独立运行的只读浏览器 —— 四列列表视图（点表头排序、目录优先）、面包屑、侧栏、
+前进/后退、`Ctrl+H` 显示隐藏项、回收站可浏览、空/错/加载三态，状态栏计项。
+
+```bash
+cargo run -p mojia-files              # 主目录
+cargo run -p mojia-files /usr/share   # 指定目录（给文件则打开它所在目录）
+cargo test -p mojia-files-core        # 52 个单测，不需要 display
+```
+
+实测 `/usr/lib/x86_64-linux-gnu`（4284 项）首批 137 ms、全量 495 ms（dev profile）。
+`Alt+←/→/↑`、`F5`、`Ctrl+H` 是快捷键。下一步 F1：图标网格视图、标签页、地址栏补全、
+排序菜单与类型预选；F2：回收站还原、重命名、新建（含操作安全规则）。
+
+![F0](docs/images/f0-files.png)
+
 ## 代码结构
 
 ```
@@ -124,6 +142,9 @@ crates/
   # 终端（见 docs/19-terminal-plan.md）
   mojia-terminal-core/ 终端纯逻辑：调色板 / profile / 命令行 / 键位 / 启动参数（零 GTK）
   mojia-terminal/      终端 UI（GTK4 + VTE 4，bin: mojia-terminal）
+  # 文件管理器（见 docs/20-file-manager-plan.md）
+  mojia-files-core/  文件管理器平台层 + 纯逻辑：gio 枚举/属性/回收站 + 排序/面包屑/历史（零 GTK）
+  mojia-files/       文件管理器 UI（GTK4，bin: mojia-files；Cargo.toml 里没有 gio）
   # 输入法（见 docs/ime/README.md）
   mojia-ime-core/    引擎核心（librime 架构的 Rust 实现）
   mojia-ime-config/  配置 + XDG 路径（~/.config/mojia/ime）

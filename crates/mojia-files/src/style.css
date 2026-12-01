@@ -1,0 +1,51 @@
+/* mojia-files：只写"数值与层级"，颜色一律用 GTK 命名色，
+   这样深色/浅色主题都跟着走（docs/20 的 R6）。 */
+
+.folder-view {
+    font-size: 0.95rem;
+}
+
+/* 行高：列表视图的节奏 */
+.folder-view row,
+.folder-view listview > row {
+    min-height: 32px;
+}
+
+.folder-view :selected {
+    border-radius: 6px;
+}
+
+/* 面包屑：按钮之间只留一点空气，别把 headerbar 撑高 */
+.path-bar {
+    margin: 0 6px;
+}
+
+.path-bar .path-button {
+    padding: 2px 8px;
+    min-height: 24px;
+    border-radius: 6px;
+}
+
+.path-bar .path-button.current {
+    font-weight: bold;
+}
+
+/* 状态栏 */
+.status-bar {
+    font-size: 0.85rem;
+}
+
+/* 提示页的标题与说明 */
+.title-2 {
+    font-size: 1.15rem;
+    font-weight: bold;
+}
+
+.navigation-sidebar {
+    padding: 6px;
+}
+
+.navigation-sidebar > row {
+    border-radius: 6px;
+    min-height: 32px;
+}

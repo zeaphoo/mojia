@@ -1,0 +1,16 @@
+[package]
+name = "mojia-files-core"
+version.workspace = true
+edition.workspace = true
+# 公共逻辑层：双许可（见 README「许可证」）
+license = "MIT OR Apache-2.0"
+description = "mojia-files 的核心：gio 枚举/属性/回收站/集成 + 排序/路径/历史/格式化，零 GTK"
+
+[dependencies]
+# 文件系统语义只在 core：UI 层不直接依赖 gio（见 docs/20 §4.6）
+gio = { version = "0.22", features = ["v2_76"] }
+glib = "0.22"
+async-channel = "2"
+thiserror = { workspace = true }
+serde = { workspace = true }
+toml = "0.8"
