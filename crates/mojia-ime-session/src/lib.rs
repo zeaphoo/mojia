@@ -357,9 +357,10 @@ impl Session {
     /// punctuation to whatever the core committed.
     fn post_process(&mut self, keyval: u32, is_press: bool, action: KeyAction) -> Action {
         let action = if is_press && matches!(action, KeyAction::Forward) {
+            let quoting = self.engine.context().is_composing();
             let quotes_before = self.quotes;
-            match self.punctuation_text(keyval) {
-                Some(text) if self.engine.context().is_composing() => {
+            match self.punctuation_text(keyval, quoting) {
+                Some(text) if quoting => {
                     // No auto-fill: hold the punctuation until the user picks
                     // a candidate. The view shows it behind the composition.
                     self.pending_punct = Some(PendingPunct {
@@ -386,7 +387,10 @@ impl Session {
     /// Text a printable key the core rejected stands for: full-width ASCII in
     /// ASCII mode, an ASCII mark when punctuation is set to `ascii`, otherwise
     /// the Chinese mark from the punctuation table.
-    fn punctuation_text(&mut self, keyval: u32) -> Option<String> {
+    ///
+    /// `composing` tells whether there is a composition to queue the mark
+    /// behind. Without one, ASCII punctuation is left to the application.
+    fn punctuation_text(&mut self, keyval: u32, composing: bool) -> Option<String> {
         if !(0x20..=0x7e).contains(&keyval) {
             return None;
         }
@@ -408,11 +412,14 @@ impl Session {
         }
 
         if !full_punct {
-            // ASCII punctuation keeps its own shape even when queued; letters
-            // and digits are never marks (only the table knows punctuation).
+            if !composing {
+                // ASCII punctuation is the application's: pass the key along.
+                return None;
+            }
+            // While composing it is queued like a Chinese mark, keeping its
+            // ASCII shape (letters and digits are never marks).
             let table = mojia_ime_core::resource::shared_punct_table();
-            let is_mark = table.contains_key(ch);
-            return is_mark.then_some(ch.to_string());
+            return table.contains_key(ch).then_some(ch.to_string());
         }
         let mapped = if let Some(extra) = if full_width {
             full_override
@@ -907,5 +914,13 @@ mod tests {
 
         assert_eq!(session.key(0x20, 0, true), Action::Consumed);
         assert_eq!(session.key(0x20, 0, true), Action::Commit("你5".into()));
+    }
+
+    /// Without a composition, ASCII punctuation belongs to the application
+    /// (the IME must not swallow the key just to commit the same character).
+    #[test]
+    fn ascii_punctuation_without_a_composition_goes_to_the_app() {
+        let mut session = mini_session(true);
+        assert_eq!(session.key(b',' as u32, 0, true), Action::Forward);
     }
 }

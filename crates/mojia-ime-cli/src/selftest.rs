@@ -254,27 +254,33 @@ async fn async_main() -> Result<()> {
     }
     context.process_key_event(0xff1b, 0, 0).await?; // Escape clears it
 
-    // ── rime-ice default: Shift_L = commit_code ───────────────────────
+    // ── Mojia: a lone Shift switches mode, it does not commit ────────
     for ch in "nihao".chars() {
         if !context.process_key_event(ch as u32, 0, 0).await? {
-            bail!("engine did not consume '{ch}' during commit_code test");
+            bail!("engine did not consume '{ch}' during the Shift test");
         }
     }
+    let seen_before = monitor.snapshot().len();
     context.process_key_event(SHIFT_L, 0, 0).await?;
     context.process_key_event(SHIFT_L, 0, RELEASE).await?;
-    if !monitor.wait_for("CommitText", "'nihao'", Duration::from_secs(3)) {
-        let seen = monitor.snapshot().join("\n");
-        bail!("commit_code did not commit the raw code; monitor saw:\n{seen}");
+    if !monitor.wait_for("UpdateProperty", "'A'", Duration::from_secs(3)) {
+        bail!("Shift did not switch to ASCII mode");
     }
-
-    // ── Full-width punctuation ────────────────────────────────────────
-    // Return to Chinese mode (commit_code left us in ASCII mode).
+    if monitor.snapshot()[seen_before..]
+        .iter()
+        .any(|line| line.contains("CommitText") && line.contains("nihao"))
+    {
+        bail!("Shift committed the raw code; it must only switch the mode");
+    }
+    // The composition is still there (inline ASCII); drop it and go back.
+    context.process_key_event(0xff1b, 0, 0).await.ok(); // Escape
     context.process_key_event(SHIFT_L, 0, 0).await?;
     context.process_key_event(SHIFT_L, 0, RELEASE).await?;
     if !monitor.wait_for("UpdateProperty", "'墨'", Duration::from_secs(3)) {
         bail!("Shift did not switch back to Chinese mode");
     }
 
+    // ── Full-width punctuation ────────────────────────────────────────
     if !context.process_key_event(b',' as u32, 0, 0).await? {
         bail!("engine did not consume ',' in Chinese mode");
     }
@@ -316,7 +322,7 @@ async fn async_main() -> Result<()> {
     println!("  preedit:    ni hao (syllables separated)");
     println!("  candidates: include 你好");
     println!("  committed:  你好");
-    println!("  shift:      InputMode 墨 ↔ A, commit_code commits raw input");
+    println!("  shift:      InputMode 墨 ↔ A, no auto-commit");
     println!("  punct:      , → ， (mode.full_punct)");
     println!("  full width: a → ａ (mode.full)");
     Ok(())
