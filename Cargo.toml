@@ -6,6 +6,8 @@ members = [
     "crates/mojia-wm",
     "crates/mojia-comp",
     "crates/mojia-shell",
+    "crates/mojia-terminal-core",
+    "crates/mojia-terminal",
     "crates/mojia-session",
     "crates/mojia-capture-test",
     # 输入法：核心 / 会话 / 两个前端 / 工具

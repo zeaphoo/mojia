@@ -1,0 +1,11 @@
+[package]
+name = "mojia-terminal-core"
+version.workspace = true
+edition.workspace = true
+# 公共逻辑层：双许可（见 README「许可证」）
+license = "MIT OR Apache-2.0"
+description = "mojia-terminal 的纯逻辑层：调色板、profile、命令行、键位、启动参数（零 GTK，可单测）"
+
+[dependencies]
+serde = { workspace = true }
+toml = "0.8"

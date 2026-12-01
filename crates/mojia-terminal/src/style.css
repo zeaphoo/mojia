@@ -1,0 +1,112 @@
+/* mojia-terminal 的最小主题：对着 gnome-terminal 的观感来。
+ *
+ * 三块：窗口/标题栏、标签条（长在 headerbar 里）、终端区。
+ * T2 会按 profile 的深浅色生成变量，现在先用 GNOME 默认的深色值。
+ */
+
+.mojia-terminal-window {
+  background-color: #171421;
+}
+
+/* ---------------------------------------------------------------- 标签条 */
+
+.tab-strip {
+  padding: 0;
+}
+
+/* 每个标签是一个 ToggleButton（标题 + 关闭按钮） */
+.tab {
+  background-image: none;
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 3px 10px;
+  min-height: 22px;
+  border-radius: 6px;
+  color: rgba(208, 207, 204, 0.72);
+}
+
+.tab:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+  color: #d0cfcc;
+}
+
+.tab:checked {
+  background-color: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+/* 浅色主题下白色高亮等于看不见，必须给一套深色前景 + 黑色浅底 */
+.mojia-terminal-window.light .tab {
+  color: rgba(30, 30, 35, 0.66);
+}
+
+.mojia-terminal-window.light .tab:hover {
+  background-color: rgba(0, 0, 0, 0.06);
+  color: rgba(0, 0, 0, 0.85);
+}
+
+.mojia-terminal-window.light .tab:checked {
+  background-color: rgba(0, 0, 0, 0.10);
+  color: #000000;
+}
+
+.tab-title {
+  font-size: 12px;
+}
+
+/* 关闭按钮平时藏起来（gnome-terminal 只在悬停/当前标签上显示） */
+.tab-close {
+  padding: 0;
+  min-width: 18px;
+  min-height: 18px;
+  border-radius: 4px;
+  opacity: 0;
+  transition: opacity 120ms;
+}
+
+.tab:hover .tab-close,
+.tab:checked .tab-close {
+  opacity: 0.6;
+}
+
+.tab-close:hover {
+  opacity: 1;
+  background-color: rgba(255, 255, 255, 0.14);
+}
+
+/* ---------------------------------------------------------------- 查找条 */
+
+.search-bar {
+  padding: 5px 8px;
+  background-color: rgba(127, 127, 127, 0.10);
+  border-bottom: 1px solid rgba(127, 127, 127, 0.25);
+}
+
+.search-bar entry {
+  border-radius: 6px;
+}
+
+.search-bar button {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0 4px;
+}
+
+/* ---------------------------------------------------------------- 终端区 */
+
+/* 终端不要 GTK 默认的 focus ring，也别自己加 padding（gnome-terminal 默认 0） */
+.mojia-terminal {
+  padding: 0;
+  outline: none;
+}
+
+.mojia-terminal:focus,
+.mojia-terminal:focus-visible {
+  outline: none;
+}
+
+/* overlay 滚动条别贴着文字 */
+.mojia-terminal-window scrollbar {
+  margin: 2px;
+}

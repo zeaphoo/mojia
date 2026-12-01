@@ -1,0 +1,21 @@
+[package]
+name = "mojia-terminal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Mojia 的终端：GTK4 + VTE 4，外观对齐 gnome-terminal"
+
+[[bin]]
+name = "mojia-terminal"
+path = "src/main.rs"
+
+[dependencies]
+mojia-terminal-core = { path = "../mojia-terminal-core" }
+
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+vte4 = { version = "0.10", features = ["v0_76"] }
+glib = "0.22"
+gio = "0.22"
+libc = "0.2"
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
