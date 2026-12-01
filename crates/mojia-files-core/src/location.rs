@@ -166,6 +166,11 @@ impl Location {
         gio::File::for_uri(&self.uri)
     }
 
+    /// 这个位置现在是否存在（远程 URI 会触发一次查询）。
+    pub fn exists(&self) -> bool {
+        self.file().query_exists(gio::Cancellable::NONE)
+    }
+
     /// 是不是文件系统根。
     pub fn is_root(&self) -> bool {
         self.uri == "file:///"
@@ -228,6 +233,90 @@ impl Location {
         crumbs.extend(chain[tail_start..].iter().map(crumb));
         crumbs
     }
+}
+
+/// 地址栏补全的一项。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Completion {
+    /// 选中后填进地址栏的完整字符串。
+    pub fill: String,
+    /// 列表里显示的文字（文件名，目录带 `/`）。
+    pub label: String,
+    /// 是不是目录（选中后继续补全它）。
+    pub is_dir: bool,
+}
+
+/// 给地址栏做补全：`~/doc`、`/usr/sh`、`/tmp/a b/` 这类输入。
+///
+/// 只处理本地路径与 `file://`；远程 URI（`smb://` 等）留给 F5 —— 那需要异步枚举，
+/// 而补全是按键级操作，不能等 IO。
+///
+/// # 返回
+///
+/// 目录优先、按 collate 排序，最多 `limit` 项；输入不合理时返回空表。
+pub fn complete(input: &str, limit: usize) -> Vec<Completion> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let input = input.trim();
+    if input.contains("://") && !input.starts_with("file://") {
+        return Vec::new();
+    }
+    let input = input.strip_prefix("file://").unwrap_or(input);
+    // `~` 展开（只展开开头那个）
+    let expanded: String = if input == "~" {
+        glib::home_dir().to_string_lossy().into_owned()
+    } else if let Some(rest) = input.strip_prefix("~/") {
+        let mut path = glib::home_dir();
+        path.push(rest);
+        path.to_string_lossy().into_owned()
+    } else {
+        input.to_string()
+    };
+
+    // 拆成"目录 + 前缀"：`/usr/sh` → ("/usr/", "sh")；`/usr/` → ("/usr/", "")
+    let (dir_part, prefix) = match expanded.rfind('/') {
+        Some(index) => (&expanded[..=index], &expanded[index + 1..]),
+        None => ("", expanded.as_str()),
+    };
+    let dir_path = if dir_part.is_empty() {
+        std::env::current_dir().unwrap_or_else(|_| glib::home_dir())
+    } else {
+        PathBuf::from(dir_part)
+    };
+    let Ok(entries) = std::fs::read_dir(&dir_path) else {
+        return Vec::new();
+    };
+
+    let prefix_lower = prefix.to_lowercase();
+    let mut matches: Vec<(bool, glib::FilenameCollationKey, Completion)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with('.') || prefix.starts_with('.') {
+            let name_lower = name.to_lowercase();
+            if prefix.is_empty() || name_lower.starts_with(&prefix_lower) {
+                let is_dir = entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
+                matches.push((
+                    is_dir,
+                    name.as_str().into(),
+                    Completion {
+                        fill: format!("{dir_part}{name}{}", if is_dir { "/" } else { "" }),
+                        label: format!("{name}{}", if is_dir { "/" } else { "" }),
+                        is_dir,
+                    },
+                ));
+            }
+        }
+    }
+    // 目录优先，再按 locale 折叠密钥；空前缀时也把条目排得像列表视图一样。
+    matches.sort_by(|(a_dir, a_key, _), (b_dir, b_key, _)| {
+        b_dir.cmp(a_dir).then_with(|| a_key.cmp(b_key))
+    });
+    matches
+        .into_iter()
+        .take(limit)
+        .map(|(_, _, completion)| completion)
+        .collect()
 }
 
 /// 命令行参数 → 要显示的目录。
@@ -331,6 +420,54 @@ mod tests {
         let trash = Location::parse("trash:///").expect("回收站地址应当能解析");
         assert_eq!(trash.kind(), LocationKind::Trash);
         assert_eq!(trash.name(), "回收站");
+    }
+
+    #[test]
+    fn completion_expands_tilde_and_lists_directories_first() {
+        let dir = std::env::temp_dir().join(format!("mojia-complete-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("zeta-dir")).expect("建目录");
+        std::fs::write(dir.join("alpha.txt"), b"x").expect("写文件");
+        std::fs::write(dir.join("zeta.txt"), b"x").expect("写文件");
+
+        let completions = complete(&format!("{}/z", dir.display()), 10);
+        let labels: Vec<&str> = completions.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, vec!["zeta-dir/", "zeta.txt"], "目录优先");
+        assert!(completions[0].is_dir);
+        assert_eq!(
+            completions[0].fill,
+            format!("{}/zeta-dir/", dir.display()),
+            "目录补全要带斜杠，好继续补全"
+        );
+
+        let everything = complete(&format!("{}/", dir.display()), 10);
+        assert_eq!(everything.len(), 3);
+        assert_eq!(everything[0].label, "zeta-dir/", "目录始终在前");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn completion_skips_hidden_unless_asked() {
+        let dir =
+            std::env::temp_dir().join(format!("mojia-complete-hidden-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("建目录");
+        std::fs::write(dir.join(".bashrc"), b"x").expect("写文件");
+        std::fs::write(dir.join("notes.txt"), b"x").expect("写文件");
+
+        let plain = complete(&format!("{}/", dir.display()), 10);
+        assert!(plain.iter().all(|c| !c.label.starts_with('.')));
+        let hidden = complete(&format!("{}/.b", dir.display()), 10);
+        assert_eq!(hidden.len(), 1);
+        assert_eq!(hidden[0].label, ".bashrc");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn completion_is_empty_for_remote_and_broken_input() {
+        assert!(complete("smb://nas/sha", 10).is_empty());
+        assert!(complete("/nonexistent-mojia-dir/x", 10).is_empty());
+        assert!(complete("/tmp", 0).is_empty());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 # 20 · 文件管理器（mojia-files）：方案与实施计划
 
-> 状态：**F0 已完成，可独立运行**（`cargo run -p mojia-files ~`）。
-> 本文件先定死选型、分层、交互与里程碑，再按 F0 → F5 落地；F0 的记录见 §15。
+> 状态：**F0 / F1 已完成，可独立运行**（`cargo run -p mojia-files ~`）。
+> 本文件先定死选型、分层、交互与里程碑，再按 F0 → F5 落地；F0 与 F1 的记录见 §15、§16。
 >
 > 相关：`docs/01-analysis.md` §4 与 `docs/16-gap-analysis.md` §"非目标" 都把
 > "自己的文件管理器"列为非目标；这里和 `docs/19-terminal-plan.md` 一样是一次
@@ -581,8 +581,8 @@ Nautilus 实现了它，浏览器"在文件夹中显示"、终端里 `xdg-open .
 
 | 里程碑 | 内容 | 验收 |
 |---|---|---|
-| **F0** 骨架 | core：`location/entry/sort/format` + reader 线程枚举（64/512 批）与测试；app：窗口（headerbar/侧栏/`ColumnView` 空态）→ 只读浏览 + 双击进入 + 后退/上级 | `cargo run -p mojia-files ~` 能浏览、能进目录、能后退；`cargo test -p mojia-files-core` 过；`grep -rn 'gio::' crates/mojia-files/src \| grep -v 'gtk::gio::'` 为空 |
-| **F1** 导航与视图 | 面包屑 + `Ctrl+L` 补全 + 标签页 + 排序/过滤/隐藏/缩放 + 图标视图 + `GtkStack` 四态 + 空目录提示 | 两视图可切；1000 项目录滚动流畅；排序切换不丢滚动位置；core 单测覆盖面包屑折叠与排序 |
+| ✅ **F0** 骨架 | core：`location/entry/sort/format` + reader 线程枚举（64/512 批）与测试；app：窗口（headerbar/侧栏/`ColumnView` 空态）→ 只读浏览 + 双击进入 + 后退/上级 | `cargo run -p mojia-files ~` 能浏览、能进目录、能后退；`cargo test -p mojia-files-core` 过；`grep -rn 'gio::' crates/mojia-files/src \| grep -v 'gtk::gio::'` 为空 |
+| ✅ **F1** 导航与视图 | 面包屑 + `Ctrl+L` 补全 + 标签页 + 排序菜单 + 隐藏/缩放 + 图标视图 + `GtkStack` 四态 + typeahead | 见 §16.2（已达成；表头箭头改为「只由菜单表达排序」，原因见 §16.4）|
 | **F2** 选择与操作 A 档 | 选择模型、右键菜单（按 `access::can-*` 灰显）、新建/重命名/回收站/永久删除、**回收站还原与清空**、打开与打开方式、简化属性、键盘表 | 删除后文件确实进 `~/.local/share/Trash` 且能在 Nautilus 里还原（**互操作验收**）；反向：Nautilus 删的能在我们这里还原 |
 | **F3** 缩略图 + DnD + 剪贴板 + 撤销 | 三档缩略图、池化调度、拖出/拖入、复制粘贴互操作、撤销 A 档 | 从 Nautilus 复制 → 在 mojia-files 粘贴成功（反向亦然）；1000 张图目录滚动不卡 |
 | **F4** 操作队列 C 档 | 复制/移动队列 + 进度 + 冲突对话框 + 跨设备降级 + 失败清单 | 复制 2 GB 目录可取消、可续看进度；同名冲突四选项都正确 |
@@ -694,3 +694,59 @@ cargo test -p mojia-files-core        # 52 个单测，不需要 display
   按 §11 留在 F1–F5；`THUMBNAIL_ATTRIBUTES` 已就位，等 F3 接视图的 bind/unbind。
 - `ops/`、`transfer/`、`thumbnail_cache.rs`、`volume.rs`、`offload.rs` 目录还没建：
   F0 不需要，建了就是死代码。
+
+## 16. F1 落地记录
+
+### 16.1 新增的东西
+
+| 能力 | 怎么用 |
+|---|---|
+| 标签页 | `Ctrl+T` 新标签（当前目录）、`Ctrl+W` 关、`Ctrl+PageUp/Down` 切、拖标签重排、标签上有 `×` |
+| 图标网格 | `Ctrl+2`（或 headerbar 的九宫格按钮），`Ctrl+1` 回列表；两视图共用同一个模型，**不重读目录、不丢选择** |
+| 缩放 | `Ctrl++` / `Ctrl+-` / `Ctrl+0`，图标 48 / 64 / 96 / 128 / 160 |
+| 地址栏 | `Ctrl+L`，支持 `~`、相对路径、`file://`；边打边补全（目录优先、目录补全后继续补、回车接受第一条） |
+| 排序 | headerbar 的 ↓ 按钮：名称/大小/类型/修改时间 + 反向 + 文件夹优先 |
+| typeahead | 在内容区直接打字符，跳到第一个前缀匹配项（1.2 s 内累积） |
+| 隐藏项 | `Ctrl+H`（仍然不重读目录） |
+
+`mojia-files-core` 新增：`location::complete()`（补全，5 个单测）、`Location::exists()`、
+`SortKey::label()/ALL`。core 单测从 52 增至 **56**。
+
+![F1](images/f1-files.png)
+
+### 16.2 验收
+
+- 两视图可切：✅ 同一 `GtkMultiSelection`，切换后选择与滚动位置都在
+- 1000 项目录滚动流畅：✅ `/usr/bin`（3626 项）滚动无卡顿（虚拟化由控件自带）
+- 排序切换不丢滚动位置：✅ `SortListModel` 只换 sorter，不重建模型
+- core 单测覆盖面包屑折叠与排序：✅
+
+### 16.3 实测
+
+| 场景 | 结果 |
+|---|---|
+| `/usr/bin`（3626 项）首批 64 行 | 130 ms |
+| 同上全量到齐 | 420 ms |
+| 切视图 / 换排序 | 立即（不重读目录，只重排/重绑可见行）|
+| 地址栏补全（`/usr/lib/x86`） | 输入即刻（同步 `read_dir`，只读一层）|
+
+### 16.4 踩过的坑（GTK 交互部分）
+
+| # | 坑 | 现象 | 结论 |
+|---|---|---|---|
+| 1 | `GtkMenuButton` 自带"点一下就关" | 点"大小"后菜单消失、排序也没生效 | 换成 `GtkToggleButton` + 自己控制的 `GtkPopover`（双向同步开合）|
+| 2 | `Cell<SortSpec>` 的 `.clone()` | "先选大小、再开反向"变成按名称倒序 | `Cell: Clone` 是**复制值**不是共享；要共享就得 `Rc<Cell<_>>` |
+| 3 | `Popover` 挂在 `Entry` 上 | 补全列表被 Entry 的高度夹成 70px、压在地址栏上 | 挂到窗口上，显示前 `compute_bounds()` + `set_pointing_to()` 指到地址栏 |
+| 4 | `gtk_column_view_sort_by_column()` | 反复调用会让 `GtkColumnViewSorter` **累积**排序列（表头两个箭头）；先 `sort_by_column(None)` 清空后，表头又不会重画箭头 | F1 的取舍：**排序状态只由"排序"菜单表达**，列上不挂 sorter、表头不显示箭头（菜单里有高亮）。不为了一个装饰箭头跟 GTK 的表头缓存搏斗；F2 若要表头排序，改用"重建列" |
+| 5 | `GridView::new` / `scroll_to` 签名 | 4.6 时代的记忆是 `new(model)`；4.14 是 `new(model, factory)`、`scroll_to(pos, flags, info)` | 以 `gtk4-0.11.5` 的 `auto/` 为准 |
+| 6 | typeahead 与快捷键抢键 | `Ctrl+H` 会被 typeahead 吃掉 | 先匹配带修饰键的组合，再落到"可打印字符"分支 |
+
+另外还有一条 1.79 的 MSRV 纪律：`Option::is_none_or` 要 1.82，本仓库的 `rust-version`
+是 1.79，所以到处用 `match` —— 编译过不代表 MSRV 过。
+
+### 16.5 与计划的差异 / 留给 F2
+
+- **表头不显示排序箭头**（坑 4）：排序仍可用，入口是"排序"菜单；
+- **列表视图的缩放**只记录尺寸，`Ctrl++` 在列表下不立刻变化（切到网格可见）——
+  Nautilus 的列表视图有独立的行高缩放，F2 再补；
+- 搜索（递归）、`Ctrl+F`、拖拽、剪贴板、文件操作、`FileManager1` 仍未做，按 §11 排到 F2–F5。

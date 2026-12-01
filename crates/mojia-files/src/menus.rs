@@ -1,0 +1,211 @@
+//! "排序"弹出菜单：按哪一列、是否反向、目录是否优先。
+//!
+//! 不用 `GMenu`/`GAction`：那要 `gio::Menu`，而本 crate 刻意不直接调 gio 的
+//! 非模型 API（见 docs/20 §4.6）。这里就是几个 `GtkToggleButton` + `GtkSwitch`，
+//! 状态由窗口在切标签页/点表头时回灌（[`SortMenu::sync`]）。
+//!
+//! 为什么不用 `GtkMenuButton`：它会在子控件被点击后自己把 popover 关掉，
+//! 于是"点一下排序方式，菜单消失、选项也没生效"的手感。这里用普通
+//! `GtkToggleButton` + 自己控制的 `GtkPopover`。
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use gtk::prelude::*;
+use mojia_files_core::sort::{SortKey, SortSpec};
+
+/// 排序菜单。
+/// 排序变化的回调（窗口在里面放自己的弱引用）。
+type OnChange = Rc<RefCell<Option<Box<dyn Fn(SortSpec)>>>>;
+
+pub struct SortMenu {
+    /// 放在 headerbar 上的按钮。
+    pub button: gtk::ToggleButton,
+    popover: gtk::Popover,
+    keys: Vec<(SortKey, gtk::ToggleButton)>,
+    reverse: gtk::Switch,
+    folders_first: gtk::Switch,
+    /// 回灌状态时抑制回调。
+    syncing: Cell<bool>,
+    on_change: OnChange,
+    /// 当前参数：`Rc` 是因为几个回调都要共享同一份（`Cell::clone` 只会复制值）。
+    spec: Rc<Cell<SortSpec>>,
+}
+
+impl SortMenu {
+    /// 建菜单（此时还没接回调，见 [`SortMenu::connect`]）。
+    pub fn new() -> Self {
+        let popover = gtk::Popover::new();
+        popover.add_css_class("sort-popover");
+        popover.set_offset(0, 4);
+
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        body.set_margin_top(8);
+        body.set_margin_bottom(8);
+        body.set_margin_start(10);
+        body.set_margin_end(10);
+        body.set_width_request(220);
+
+        let heading = gtk::Label::new(Some("排序"));
+        heading.set_xalign(0.0);
+        heading.add_css_class("dim-label");
+        body.append(&heading);
+
+        let spec = SortSpec::default();
+        let mut keys = Vec::new();
+        let mut group_leader: Option<gtk::ToggleButton> = None;
+        for key in SortKey::ALL {
+            let button = gtk::ToggleButton::new();
+            button.add_css_class("flat");
+            button.set_halign(gtk::Align::Fill);
+            let content = gtk::Label::new(Some(key.label()));
+            content.set_xalign(0.0);
+            button.set_child(Some(&content));
+            button.set_active(spec.key == key);
+            if let Some(leader) = &group_leader {
+                button.set_group(Some(leader));
+            } else {
+                group_leader = Some(button.clone());
+            }
+            body.append(&button);
+            keys.push((key, button));
+        }
+
+        body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let reverse = switch_row(&body, "反向排序", spec.reverse);
+        let folders_first = switch_row(&body, "文件夹优先", spec.folders_first);
+
+        popover.set_child(Some(&body));
+        let button = gtk::ToggleButton::builder()
+            .icon_name("view-sort-descending-symbolic")
+            .tooltip_text("排序方式")
+            .build();
+        popover.set_parent(&button);
+
+        let this = Self {
+            button,
+            popover,
+            keys,
+            reverse,
+            folders_first,
+            syncing: Cell::new(false),
+            on_change: OnChange::default(),
+            spec: Rc::new(Cell::new(spec)),
+        };
+        this.connect_signals();
+        this
+    }
+
+    /// 接上"排序变了"的回调。
+    pub fn connect(&self, on_change: impl Fn(SortSpec) + 'static) {
+        *self.on_change.borrow_mut() = Some(Box::new(on_change));
+    }
+
+    /// 把某个标签页的排序参数回灌到控件上（不触发回调）。
+    pub fn sync(&self, spec: SortSpec) {
+        self.syncing.set(true);
+        self.spec.set(spec);
+        for (key, button) in &self.keys {
+            button.set_active(*key == spec.key);
+        }
+        self.reverse.set_active(spec.reverse);
+        self.folders_first.set_active(spec.folders_first);
+        self.syncing.set(false);
+    }
+
+    fn connect_signals(&self) {
+        // 开合按钮 ↔ popover。
+        {
+            let popover = self.popover.clone();
+            self.button.connect_toggled(move |button| {
+                if button.is_active() {
+                    popover.popup();
+                } else {
+                    popover.popdown();
+                }
+            });
+        }
+        {
+            let button = self.button.clone();
+            self.popover.connect_closed(move |_| {
+                if button.is_active() {
+                    button.set_active(false);
+                }
+            });
+        }
+
+        for (key, button) in &self.keys {
+            let key = *key;
+            let spec = self.spec.clone();
+            let on_change = self.on_change.clone();
+            let syncing = self.syncing.clone();
+            button.connect_toggled(move |button| {
+                if syncing.get() || !button.is_active() {
+                    return;
+                }
+                let next = SortSpec { key, ..spec.get() };
+                spec.set(next);
+                if let Some(callback) = on_change.borrow().as_ref() {
+                    callback(next);
+                }
+            });
+        }
+        {
+            let spec = self.spec.clone();
+            let on_change = self.on_change.clone();
+            let syncing = self.syncing.clone();
+            self.reverse.connect_state_set(move |_, active| {
+                if !syncing.get() {
+                    let next = SortSpec {
+                        reverse: active,
+                        ..spec.get()
+                    };
+                    spec.set(next);
+                    if let Some(callback) = on_change.borrow().as_ref() {
+                        callback(next);
+                    }
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let spec = self.spec.clone();
+            let on_change = self.on_change.clone();
+            let syncing = self.syncing.clone();
+            self.folders_first.connect_state_set(move |_, active| {
+                if !syncing.get() {
+                    let next = SortSpec {
+                        folders_first: active,
+                        ..spec.get()
+                    };
+                    spec.set(next);
+                    if let Some(callback) = on_change.borrow().as_ref() {
+                        callback(next);
+                    }
+                }
+                glib::Propagation::Proceed
+            });
+        }
+    }
+}
+
+impl Default for SortMenu {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// 一行"文字 + 开关"，返回开关。
+fn switch_row(body: &gtk::Box, label: &str, active: bool) -> gtk::Switch {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let text = gtk::Label::new(Some(label));
+    text.set_xalign(0.0);
+    text.set_hexpand(true);
+    let switch = gtk::Switch::new();
+    switch.set_active(active);
+    switch.set_valign(gtk::Align::Center);
+    row.append(&text);
+    row.append(&switch);
+    body.append(&row);
+    switch
+}

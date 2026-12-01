@@ -1,119 +1,96 @@
-//! 主窗口：headerbar（后退/前进/上级 + 面包屑）、侧栏、四态视图栈、状态栏。
+//! 主窗口：headerbar（导航 + 面包屑/地址栏 + 视图/排序/隐藏项）、侧栏、标签页、状态栏。
 //!
-//! 文件系统的一切都在 `mojia_files_core` 里：这里只做三件事——
-//! ① 把 core 投递的 `Entry` 变成 `FileItem` 塞进 `ListStore`；
-//! ② 用 `FilterListModel` + `SortListModel` 组合出视图；
-//! ③ 导航历史与按钮状态。
+//! 分工：
 //!
-//! **generation 纪律**：每次导航都自增一个计数，异步枚举的 future 带着它出生，
-//! 一旦对不上就立刻退出 —— 切目录后旧枚举的行绝不会写进新列表。
+//! - [`crate::tab`] 管**每个标签页**的模型与枚举（自己的 `Cancellable`/generation）；
+//! - 这里管**当前是哪个 tab**、外围控件、键盘、地址栏与 typeahead；
+//! - 文件系统语义仍然全在 `mojia_files_core`（本 crate 的 Cargo.toml 里没有 `gio`）。
+//!
+//! 强引用纪律：窗口控件里存 `Rc<Window>`（`set_data`），`Window` 里只放 `WeakRef`；
+//! 标签页不持有窗口，靠构造时传入的 `on_change` 回调通知刷新。
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Instant;
 
 use glib::prelude::*;
 use gtk::prelude::*;
-use mojia_files_core::entry::{Entry, EntryError, Listing, Read};
 use mojia_files_core::format::items_text;
-use mojia_files_core::history::History;
 use mojia_files_core::integration;
-use mojia_files_core::location::{resolve_argument, Location};
-use mojia_files_core::sort::{SortKey, SortSpec};
+use mojia_files_core::location::{complete, resolve_argument, Completion, Location};
 
-use crate::filter::HiddenFilter;
-use crate::model::{new_store, FileItem};
+use crate::menus::SortMenu;
 use crate::sidebar::Sidebar;
-use crate::sorter::FolderSorter;
+use crate::tab::{Tab, ViewMode};
+use crate::views::{DEFAULT_ZOOM, ICON_ZOOMS};
 
-/// 历史栈容量。
-const HISTORY_CAPACITY: usize = 64;
+/// typeahead 的累积窗口。
+const TYPEAHEAD_WINDOW_MS: u128 = 1200;
 
 /// 主窗口。
 pub struct Window {
-    /// 真正的 GTK 窗口。
-    ///
-    /// 弱引用是刻意的：窗口控件里存着 `Rc<Window>`（见 `Window::new` 的
-    /// `set_data`），这里若再持强引用就成了环，窗口永远释放不掉。
     window: glib::WeakRef<gtk::ApplicationWindow>,
-    view: gtk::ColumnView,
-    store: gtk::gio::ListStore,
-    filter_model: gtk::FilterListModel,
-    sort_model: gtk::SortListModel,
-    selection: gtk::MultiSelection,
-    hidden_filter: HiddenFilter,
-    stack: gtk::Stack,
+    notebook: gtk::Notebook,
+    tabs: RefCell<Vec<Rc<Tab>>>,
     pathbar: gtk::Box,
+    title_stack: gtk::Stack,
+    entry: gtk::Entry,
+    completion: gtk::Popover,
+    completion_list: gtk::ListBox,
+    completions: RefCell<Vec<Completion>>,
     status: gtk::Label,
-    error_label: gtk::Label,
-    empty_label: gtk::Label,
     back_button: gtk::Button,
     forward_button: gtk::Button,
     up_button: gtk::Button,
     hidden_button: gtk::ToggleButton,
+    list_toggle: gtk::ToggleButton,
+    grid_toggle: gtk::ToggleButton,
+    sort_menu: SortMenu,
     sidebar: Sidebar,
-    history: RefCell<History>,
-    location: RefCell<Option<Location>>,
-    listing: RefCell<Option<Listing>>,
-    generation: Cell<u64>,
-    /// 本次导航开始的时刻与"首批已打点"标记（性能日志用）。
-    load_started: Cell<Option<std::time::Instant>>,
-    first_batch_logged: Cell<bool>,
+    typeahead: RefCell<(String, Option<Instant>)>,
 }
 
 impl Window {
-    /// 建窗口并显示 `initial`。
+    /// 建窗口并打开 `initial`。
     pub fn new(app: &gtk::Application, initial: Location) -> Rc<Self> {
-        let store = new_store();
-        let hidden_filter = HiddenFilter::new();
-        let filter_model =
-            gtk::FilterListModel::new(Some(store.clone()), Some(hidden_filter.filter().clone()));
-        let sort_model = gtk::SortListModel::new(Some(filter_model.clone()), None::<gtk::Sorter>);
-        let selection = gtk::MultiSelection::new(Some(sort_model.clone()));
-        let view = gtk::ColumnView::new(Some(selection.clone()));
-        view.add_css_class("folder-view");
-        add_columns(&view);
-        // 表头点击换排序：ColumnView 自己的 sorter 已经是各列 sorter 的组合，
-        // 直接交给 SortListModel 即可（不重建模型）。
-        sort_model.set_sorter(view.sorter().as_ref());
-
-        let loading = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        loading.set_valign(gtk::Align::Center);
-        loading.set_halign(gtk::Align::Center);
-        let spinner = gtk::Spinner::new();
-        spinner.start();
-        let loading_label = gtk::Label::new(Some("正在读取…"));
-        loading_label.add_css_class("dim-label");
-        loading.append(&spinner);
-        loading.append(&loading_label);
-
-        let empty_label = gtk::Label::new(None);
-        empty_label.set_wrap(true);
-        empty_label.set_visible(false);
-        let empty_page = centered("folder-symbolic", &empty_label, "此文件夹为空");
-
-        let error_label = gtk::Label::new(None);
-        error_label.set_wrap(true);
-        let error_page = centered("dialog-error-symbolic", &error_label, "打不开这个位置");
-
-        let view = view;
-        view.set_hexpand(true);
-        let scroller = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Automatic)
-            .vexpand(true)
-            .hexpand(true)
-            .child(&view)
-            .build();
-
-        let stack = gtk::Stack::new();
-        stack.add_named(&loading, Some("loading"));
-        stack.add_named(&scroller, Some("content"));
-        stack.add_named(&empty_page, Some("empty"));
-        stack.add_named(&error_page, Some("error"));
-        stack.set_visible_child_name("loading");
-        stack.set_vexpand(true);
+        let notebook = gtk::Notebook::new();
+        notebook.set_scrollable(true);
+        notebook.set_show_border(false);
+        notebook.set_vexpand(true);
+        notebook.add_css_class("folder-notebook");
 
         let pathbar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         pathbar.add_css_class("path-bar");
+
+        let entry = gtk::Entry::new();
+        entry.set_placeholder_text(Some("输入路径（支持 ~ 与 Tab 补全）"));
+        entry.add_css_class("path-entry");
+        entry.set_width_chars(40);
+
+        let completion_list = gtk::ListBox::new();
+        completion_list.set_selection_mode(gtk::SelectionMode::Single);
+        completion_list.add_css_class("completion-list");
+        let completion_scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .min_content_width(460)
+            .max_content_height(300)
+            .propagate_natural_height(true)
+            .child(&completion_list)
+            .build();
+        let completion = gtk::Popover::new();
+        completion.set_autohide(false);
+        completion.set_has_arrow(false);
+        completion.set_position(gtk::PositionType::Bottom);
+        completion.set_offset(0, 4);
+        completion.add_css_class("completion-popover");
+        completion.set_size_request(480, -1);
+        completion.set_child(Some(&completion_scroller));
+
+        let title_stack = gtk::Stack::new();
+        title_stack.add_named(&pathbar, Some("crumbs"));
+        title_stack.add_named(&entry, Some("entry"));
+        title_stack.set_visible_child_name("crumbs");
+        title_stack.set_hexpand(true);
 
         let back_button = gtk::Button::from_icon_name("go-previous-symbolic");
         back_button.set_tooltip_text(Some("后退 (Alt+←)"));
@@ -128,12 +105,31 @@ impl Window {
             .tooltip_text("显示隐藏文件 (Ctrl+H)")
             .build();
 
+        let list_toggle = gtk::ToggleButton::builder()
+            .icon_name("view-list-symbolic")
+            .tooltip_text("详情列表 (Ctrl+1)")
+            .build();
+        let grid_toggle = gtk::ToggleButton::builder()
+            .icon_name("view-grid-symbolic")
+            .tooltip_text("图标网格 (Ctrl+2)")
+            .build();
+        grid_toggle.set_group(Some(&list_toggle));
+        let view_switcher = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        view_switcher.add_css_class("linked");
+        view_switcher.append(&list_toggle);
+        view_switcher.append(&grid_toggle);
+        list_toggle.set_active(true);
+
+        let sort_menu = SortMenu::new();
+
         let header = gtk::HeaderBar::new();
         header.pack_start(&back_button);
         header.pack_start(&forward_button);
         header.pack_start(&up_button);
-        header.set_title_widget(Some(&pathbar));
+        header.set_title_widget(Some(&title_stack));
         header.pack_end(&hidden_button);
+        header.pack_end(&sort_menu.button);
+        header.pack_end(&view_switcher);
         header.pack_end(&reload_button);
 
         let status = gtk::Label::new(None);
@@ -146,7 +142,7 @@ impl Window {
         status.set_margin_end(12);
 
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        content.append(&stack);
+        content.append(&notebook);
         content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         content.append(&status);
 
@@ -167,35 +163,33 @@ impl Window {
 
         let this = Rc::new(Self {
             window: glib::WeakRef::new(),
-            view,
-            store,
-            filter_model,
-            sort_model,
-            selection,
-            hidden_filter,
-            stack,
+            notebook,
+            tabs: RefCell::new(Vec::new()),
             pathbar,
+            title_stack,
+            entry,
+            completion,
+            completion_list,
+            completions: RefCell::new(Vec::new()),
             status,
-            error_label,
-            empty_label,
             back_button,
             forward_button,
             up_button,
             hidden_button,
+            list_toggle,
+            grid_toggle,
+            sort_menu,
             sidebar,
-            history: RefCell::new(History::new(HISTORY_CAPACITY)),
-            location: RefCell::new(None),
-            listing: RefCell::new(None),
-            generation: Cell::new(0),
-            load_started: Cell::new(None),
-            first_batch_logged: Cell::new(false),
+            typeahead: RefCell::new((String::new(), None)),
         });
         this.window.set(Some(&window));
-        // 窗口控件持有 `Rc<Window>`：`Window` 里只放弱引用，生命周期就跟着窗口走。
-        // SAFETY: 键是固定的，值类型固定是 `Rc<Window>`，只写不读。
+        // 补全列表挂到窗口上（挂到 Entry 上会被 Entry 的高度夹住），
+        // 显示时再用 `pointing_to` 指到地址栏下面。
+        this.completion.set_parent(&window);
+        // SAFETY: 键固定、值类型固定是 `Rc<Window>`，只写不读；窗口析构时一起释放。
         unsafe { window.set_data("mojia-files-state", this.clone()) };
         Self::connect(&this, &reload_button, &window);
-        this.navigate(initial);
+        this.open_tab(initial, true);
         this
     }
 
@@ -206,7 +200,6 @@ impl Window {
         }
     }
 
-    /// 接信号（此时 `Rc<Self>` 已存在，可以安全地降级弱引用）。
     fn connect(this: &Rc<Self>, reload_button: &gtk::Button, window: &gtk::ApplicationWindow) {
         let weak = Rc::downgrade(this);
         this.back_button.connect_clicked(move |_| {
@@ -235,15 +228,56 @@ impl Window {
         let weak = Rc::downgrade(this);
         this.hidden_button.connect_toggled(move |button| {
             if let Some(this) = weak.upgrade() {
-                this.hidden_filter.set_show_hidden(button.is_active());
-                // 只可能在"内容"或"空目录"页上切隐藏项；加载中/出错时不动页面。
-                match this.stack.visible_child_name().as_deref() {
-                    Some("content" | "empty") => this.update_stack_page(),
-                    _ => this.update_status(),
+                if let Some(tab) = this.active_tab() {
+                    tab.set_show_hidden(button.is_active());
+                }
+                this.update_status();
+            }
+        });
+
+        let weak = Rc::downgrade(this);
+        this.list_toggle.connect_toggled(move |button| {
+            if !button.is_active() {
+                return;
+            }
+            if let Some(this) = weak.upgrade() {
+                if let Some(tab) = this.active_tab() {
+                    tab.set_mode(ViewMode::List);
+                }
+            }
+        });
+        let weak = Rc::downgrade(this);
+        this.grid_toggle.connect_toggled(move |button| {
+            if !button.is_active() {
+                return;
+            }
+            if let Some(this) = weak.upgrade() {
+                if let Some(tab) = this.active_tab() {
+                    tab.set_mode(ViewMode::Icon);
+                    tab.set_zoom(tab.zoom());
                 }
             }
         });
 
+        let weak = Rc::downgrade(this);
+        this.sort_menu.connect(move |spec| {
+            tracing::debug!(?spec, "排序菜单");
+            if let Some(this) = weak.upgrade() {
+                if let Some(tab) = this.active_tab() {
+                    tab.set_sort(spec);
+                }
+            }
+        });
+
+        // 切标签页 → 外围控件跟着当前 tab 走。
+        let weak = Rc::downgrade(this);
+        this.notebook.connect_switch_page(move |_, _, _| {
+            if let Some(this) = weak.upgrade() {
+                this.sync_from_active();
+            }
+        });
+
+        // 侧栏导航。
         let weak = Rc::downgrade(this);
         this.sidebar.connect(move |location| {
             if let Some(this) = weak.upgrade() {
@@ -251,19 +285,24 @@ impl Window {
             }
         });
 
-        // 双击 / Enter 打开。
+        // 地址栏。
         let weak = Rc::downgrade(this);
-        this.view.connect_activate(move |_, position| {
+        this.entry.connect_activate(move |entry| {
             if let Some(this) = weak.upgrade() {
-                this.open_at(position);
+                this.accept_address(entry.text().as_str());
             }
         });
-
-        // 选择变化 → 状态栏。
         let weak = Rc::downgrade(this);
-        this.selection.connect_selection_changed(move |_, _, _| {
+        this.entry.connect_changed(move |entry| {
             if let Some(this) = weak.upgrade() {
-                this.update_status();
+                this.refresh_completions(entry.text().as_str());
+            }
+        });
+        let weak = Rc::downgrade(this);
+        this.completion_list.connect_row_activated(move |_, row| {
+            if let Some(this) = weak.upgrade() {
+                #[allow(clippy::cast_sign_loss)]
+                this.accept_completion(row.index() as usize);
             }
         });
 
@@ -277,205 +316,258 @@ impl Window {
             };
             let alt = state.contains(ModifierType::ALT_MASK);
             let ctrl = state.contains(ModifierType::CONTROL_MASK);
-            match (key, alt, ctrl) {
-                (Key::Left, true, false) => {
+            let shift = state.contains(ModifierType::SHIFT_MASK);
+            match (key, alt, ctrl, shift) {
+                (Key::Left, true, false, _) => {
                     this.go_back();
                     glib::Propagation::Stop
                 }
-                (Key::Right, true, false) => {
+                (Key::Right, true, false, _) => {
                     this.go_forward();
                     glib::Propagation::Stop
                 }
-                (Key::Up, true, false) => {
+                (Key::Up, true, false, _) => {
                     this.go_up();
                     glib::Propagation::Stop
                 }
-                (Key::F5, false, false) => {
+                (Key::F5, false, false, _) => {
                     this.reload();
                     glib::Propagation::Stop
                 }
-                (Key::h | Key::H, false, true) => {
-                    let active = !this.hidden_button.is_active();
-                    this.hidden_button.set_active(active);
+                (Key::h | Key::H, false, true, _) => {
+                    this.hidden_button
+                        .set_active(!this.hidden_button.is_active());
                     glib::Propagation::Stop
+                }
+                (Key::l | Key::L, false, true, _) => {
+                    this.show_address_bar();
+                    glib::Propagation::Stop
+                }
+                (Key::t | Key::T, false, true, _) => {
+                    this.open_tab(this.current_location(), true);
+                    glib::Propagation::Stop
+                }
+                (Key::w | Key::W, false, true, _) => {
+                    this.close_active_tab();
+                    glib::Propagation::Stop
+                }
+                (Key::Page_Up, false, true, _) => {
+                    this.cycle_tab(-1);
+                    glib::Propagation::Stop
+                }
+                (Key::Page_Down, false, true, _) => {
+                    this.cycle_tab(1);
+                    glib::Propagation::Stop
+                }
+                (Key::_1, false, true, _) => {
+                    this.list_toggle.set_active(true);
+                    glib::Propagation::Stop
+                }
+                (Key::_2, false, true, _) => {
+                    this.grid_toggle.set_active(true);
+                    glib::Propagation::Stop
+                }
+                (Key::plus | Key::equal, false, true, _) => {
+                    this.zoom_by(1);
+                    glib::Propagation::Stop
+                }
+                (Key::minus, false, true, _) => {
+                    this.zoom_by(-1);
+                    glib::Propagation::Stop
+                }
+                (Key::_0, false, true, _) => {
+                    this.set_zoom(DEFAULT_ZOOM);
+                    glib::Propagation::Stop
+                }
+                (Key::Escape, false, false, _) => {
+                    if this.title_stack.visible_child_name().as_deref() == Some("entry") {
+                        this.hide_address_bar();
+                    }
+                    glib::Propagation::Stop
+                }
+                // typeahead：无修饰键的可打印字符
+                (_, false, false, _) => {
+                    if let Some(ch) = key.to_unicode().filter(|ch| !ch.is_control()) {
+                        this.typeahead(ch);
+                        return glib::Propagation::Proceed;
+                    }
+                    glib::Propagation::Proceed
                 }
                 _ => glib::Propagation::Proceed,
             }
         });
         window.add_controller(keys);
-    }
 
-    /// 导航到 `location`（入历史）。
-    fn navigate(self: &Rc<Self>, location: Location) {
-        self.history.borrow_mut().push(location.clone());
-        self.show(location);
-        self.sync_nav();
-    }
-
-    /// 只显示，不入历史。
-    fn show(self: &Rc<Self>, location: Location) {
-        self.generation.set(self.generation.get() + 1);
-        let generation = self.generation.get();
-        // 丢掉旧句柄：drop 会取消枚举并等读取线程退出。
-        self.listing.replace(None);
-        self.store.remove_all();
-        self.load_started.set(Some(std::time::Instant::now()));
-        self.first_batch_logged.set(false);
-        self.stack.set_visible_child_name("loading");
-        if let Some(window) = self.window.upgrade() {
-            window.set_title(Some(location.name()));
-        }
-        self.location.replace(Some(location.clone()));
-        self.rebuild_pathbar(&location);
-        self.sidebar.sync(&location);
-        self.update_status();
-
-        let listing = match Listing::start(location.uri()) {
-            Ok(listing) => listing,
-            Err(error) => {
-                self.show_error(&error);
-                return;
-            }
-        };
-        let handle = listing.handle();
-        self.listing.replace(Some(listing));
-        tracing::debug!(uri = location.uri(), "开始枚举");
-
-        let weak = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            while let Some(read) = handle.recv().await {
-                let Some(this) = weak.upgrade() else { return };
-                if this.generation.get() != generation {
-                    tracing::debug!(
-                        ?read,
-                        expected = generation,
-                        actual = this.generation.get(),
-                        "代际不符，丢弃"
-                    );
-                    return;
-                }
-                match read {
-                    Read::Rows(rows) => this.append(rows),
-                    Read::End => {
-                        if let Some(started) = this.load_started.get() {
-                            tracing::debug!(
-                                ms = started.elapsed().as_millis(),
-                                items = this.store.n_items(),
-                                "全部到达"
-                            );
-                        }
-                        this.update_stack_page();
-                        return;
-                    }
-                    Read::Failed(error) => {
-                        this.show_error(&error);
-                        return;
-                    }
-                }
-            }
-            // 通道关闭（被取消）而没收到 End：当作加载结束处理。
+        // 关窗口时清掉标签页（枚举线程在 `Listing` 的 Drop 里被取消）。
+        let weak = Rc::downgrade(this);
+        window.connect_close_request(move |_| {
             if let Some(this) = weak.upgrade() {
-                if this.generation.get() == generation {
-                    this.update_stack_page();
-                }
+                this.completion.unparent();
+                this.tabs.borrow_mut().clear();
             }
+            glib::Propagation::Proceed
         });
     }
 
-    /// 把一批 core 的行塞进模型（主循环上调用；模型只在主线程写）。
-    fn append(&self, rows: Vec<Entry>) {
-        tracing::trace!(count = rows.len(), "收到一批行");
-        if !self.first_batch_logged.get() {
-            self.first_batch_logged.set(true);
-            if let Some(started) = self.load_started.get() {
-                tracing::debug!(
-                    ms = started.elapsed().as_millis(),
-                    rows = rows.len(),
-                    "首批到达"
-                );
+    /// 打开一个标签页；`switch` 为真时切过去。
+    pub fn open_tab(self: &Rc<Self>, location: Location, switch: bool) -> Rc<Tab> {
+        let weak = Rc::downgrade(self);
+        let tab = Tab::new(move || {
+            if let Some(this) = weak.upgrade() {
+                this.on_active_tab_changed();
+            }
+        });
+
+        // 两个视图的"打开"都路由到窗口。
+        let weak = Rc::downgrade(self);
+        let this_tab = tab.clone();
+        tab.list().connect_activate(move |_, position| {
+            if let Some(this) = weak.upgrade() {
+                this.open_at(&this_tab, position);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        let this_tab = tab.clone();
+        tab.grid().connect_activate(move |_, position| {
+            if let Some(this) = weak.upgrade() {
+                this.open_at(&this_tab, position);
+            }
+        });
+
+        let close = gtk::Button::from_icon_name("window-close-symbolic");
+        close.add_css_class("flat");
+        close.set_tooltip_text(Some("关闭标签页 (Ctrl+W)"));
+        let weak = Rc::downgrade(self);
+        let this_tab = tab.clone();
+        close.connect_clicked(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.close_tab_of(&this_tab);
+            }
+        });
+        let tab_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        tab_box.append(&tab.tab_label);
+        tab_box.append(&close);
+        tab_box.set_tooltip_text(location.uri().into());
+
+        self.tabs.borrow_mut().push(tab.clone());
+        let index = self.notebook.append_page(&tab.page, Some(&tab_box));
+        self.notebook.set_tab_reorderable(&tab.page, true);
+        tab.navigate(location);
+        if switch {
+            self.notebook.set_current_page(Some(index));
+            self.sync_from_active();
+        }
+        tab
+    }
+
+    fn active_index(&self) -> Option<usize> {
+        let current = self.notebook.current_page()?;
+        #[allow(clippy::cast_sign_loss)]
+        Some(current as usize)
+    }
+
+    fn active_tab(&self) -> Option<Rc<Tab>> {
+        let index = self.active_index()?;
+        self.tabs.borrow().get(index).cloned()
+    }
+
+    fn tab_index(&self, tab: &Rc<Tab>) -> Option<usize> {
+        self.tabs
+            .borrow()
+            .iter()
+            .position(|candidate| Rc::ptr_eq(candidate, tab))
+    }
+
+    fn current_location(&self) -> Location {
+        self.active_tab()
+            .and_then(|tab| tab.location())
+            .unwrap_or_else(Location::home)
+    }
+
+    fn navigate(self: &Rc<Self>, location: Location) {
+        match self.active_tab() {
+            Some(tab) => {
+                tab.navigate(location);
+            }
+            None => {
+                self.open_tab(location, true);
             }
         }
-        let items: Vec<FileItem> = rows.into_iter().map(FileItem::new).collect();
-        let position = self.store.n_items();
-        self.store.splice(position, 0, &items);
-        self.stack.set_visible_child_name("content");
-        self.update_status();
-    }
-
-    /// 根据条目数与过滤结果切换内容区的状态。
-    fn update_stack_page(&self) {
-        if self.filter_model.n_items() == 0 {
-            let hidden = self.store.n_items();
-            if hidden == 0 {
-                self.empty_label.set_visible(false);
-            } else {
-                self.empty_label
-                    .set_text(&format!("{hidden} 个隐藏项；按 Ctrl+H 显示"));
-                self.empty_label.set_visible(true);
-            }
-            self.stack.set_visible_child_name("empty");
-        } else {
-            self.stack.set_visible_child_name("content");
-        }
-        self.update_status();
-    }
-
-    fn show_error(&self, error: &EntryError) {
-        self.error_label.set_text(&error.message);
-        self.stack.set_visible_child_name("error");
-        self.status.set_text(&format!("打不开：{}", error.message));
-    }
-
-    fn update_status(&self) {
-        let total = self.filter_model.n_items();
-        let selected = u32::try_from(self.selection.selection().size()).unwrap_or(u32::MAX);
-        self.status.set_text(&items_text(total, selected));
     }
 
     fn go_back(self: &Rc<Self>) {
-        let location = self.history.borrow_mut().back();
-        if let Some(location) = location {
-            self.show(location);
-            self.sync_nav();
+        if let Some(tab) = self.active_tab() {
+            let location = tab.history().back();
+            if let Some(location) = location {
+                tab.show(location);
+            }
         }
     }
 
     fn go_forward(self: &Rc<Self>) {
-        let location = self.history.borrow_mut().forward();
-        if let Some(location) = location {
-            self.show(location);
-            self.sync_nav();
+        if let Some(tab) = self.active_tab() {
+            let location = tab.history().forward();
+            if let Some(location) = location {
+                tab.show(location);
+            }
         }
     }
 
     fn go_up(self: &Rc<Self>) {
-        let parent = self.location.borrow().as_ref().and_then(Location::parent);
+        let parent = self.current_location().parent();
         if let Some(parent) = parent {
             self.navigate(parent);
         }
     }
 
     fn reload(self: &Rc<Self>) {
-        if let Some(location) = self.location.borrow().clone() {
-            self.show(location);
+        if let Some(tab) = self.active_tab() {
+            if let Some(location) = tab.location() {
+                tab.show(location);
+            }
         }
     }
 
-    /// 打开视图里第 `position` 行。
-    fn open_at(self: &Rc<Self>, position: u32) {
-        let Some(object) = self.sort_model.item(position) else {
+    fn cycle_tab(&self, delta: i32) {
+        let pages = self.notebook.n_pages();
+        if pages < 2 {
+            return;
+        }
+        let current = self.active_index().unwrap_or(0) as i32;
+        #[allow(clippy::cast_sign_loss, clippy::cast_possible_wrap)]
+        let next = ((current + delta).rem_euclid(pages as i32)) as u32;
+        self.notebook.set_current_page(Some(next));
+    }
+
+    fn close_active_tab(self: &Rc<Self>) {
+        if let Some(tab) = self.active_tab() {
+            self.close_tab_of(&tab);
+        }
+    }
+
+    fn close_tab_of(self: &Rc<Self>, tab: &Rc<Tab>) {
+        let Some(index) = self.tab_index(tab) else {
             return;
         };
-        let Ok(item) = object.downcast::<FileItem>() else {
+        self.tabs.borrow_mut().remove(index);
+        self.notebook.remove_page(Some(index as u32));
+        if self.tabs.borrow().is_empty() {
+            if let Some(window) = self.window.upgrade() {
+                window.close();
+            }
+        } else {
+            self.sync_from_active();
+        }
+    }
+
+    fn open_at(self: &Rc<Self>, tab: &Rc<Tab>, position: u32) {
+        let Some((uri, is_dir)) = tab.uri_at(position) else {
             return;
-        };
-        let (is_dir, uri) = {
-            let entry = item.entry();
-            (entry.is_dir(), entry.uri.clone())
         };
         if is_dir {
             if let Ok(location) = Location::parse(&uri) {
-                self.navigate(location);
+                tab.navigate(location);
+                self.sync_from_active();
             }
         } else if let Err(error) = integration::launch_default(&uri) {
             tracing::warn!("打开 {uri} 失败：{error}");
@@ -483,16 +575,109 @@ impl Window {
         }
     }
 
+    /// 当前标签页有任何变化（加载、选择、排序）时刷新外围控件。
+    fn on_active_tab_changed(self: &Rc<Self>) {
+        if self.tabs.borrow().is_empty() {
+            return;
+        }
+        let Some(tab) = self.active_tab() else { return };
+        // 只有"当前页"的变化才需要刷 headerbar，否则会串台。
+        self.update_status();
+        self.sync_nav();
+        let location = tab.location();
+        if let Some(location) = location {
+            self.rebuild_pathbar(&location);
+            self.sidebar.sync(&location);
+            if let Some(window) = self.window.upgrade() {
+                window.set_title(Some(location.name()));
+            }
+        }
+    }
+
+    /// 切标签页后把外围控件对齐到新的当前页。
+    fn sync_from_active(self: &Rc<Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        self.hidden_button.set_active(tab.show_hidden());
+        match tab.mode() {
+            ViewMode::List => self.list_toggle.set_active(true),
+            ViewMode::Icon => self.grid_toggle.set_active(true),
+        }
+        self.sort_menu.sync(tab.sort_spec());
+        self.hide_address_bar();
+        self.on_active_tab_changed();
+    }
+
+    fn update_status(&self) {
+        if let Some(tab) = self.active_tab() {
+            self.status
+                .set_text(&items_text(tab.visible_count(), tab.selected_count()));
+        } else {
+            self.status.set_text("");
+        }
+    }
+
     fn sync_nav(&self) {
-        let history = self.history.borrow();
+        let Some(tab) = self.active_tab() else {
+            self.back_button.set_sensitive(false);
+            self.forward_button.set_sensitive(false);
+            self.up_button.set_sensitive(false);
+            return;
+        };
+        let history = tab.history();
         self.back_button.set_sensitive(history.can_back());
         self.forward_button.set_sensitive(history.can_forward());
-        let can_up = self
-            .location
-            .borrow()
-            .as_ref()
+        drop(history);
+        let can_up = tab
+            .location()
             .is_some_and(|location| location.parent().is_some());
         self.up_button.set_sensitive(can_up);
+    }
+
+    fn zoom_by(self: &Rc<Self>, delta: i32) {
+        let Some(tab) = self.active_tab() else { return };
+        let current = tab.zoom();
+        let index = ICON_ZOOMS
+            .iter()
+            .position(|size| *size == current)
+            .unwrap_or(2);
+        #[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+        let next = (index as i32 + delta).clamp(0, ICON_ZOOMS.len() as i32 - 1) as usize;
+        self.set_zoom(ICON_ZOOMS[next]);
+    }
+
+    fn set_zoom(&self, zoom: i32) {
+        if let Some(tab) = self.active_tab() {
+            tab.set_zoom(zoom);
+            if tab.mode() == ViewMode::List {
+                // 列表视图没有格子尺寸，用一次切换把用户带到图标视图的尺度上不礼貌，
+                // 所以这里只把尺寸记下，切到图标视图时生效。
+                tracing::debug!(zoom, "图标尺寸已记录（列表视图下切到网格才可见）");
+            }
+        }
+    }
+
+    /// typeahead：累积输入，跳到第一个匹配项。
+    fn typeahead(&self, ch: char) {
+        let now = Instant::now();
+        let mut state = self.typeahead.borrow_mut();
+        // 注意：`Option::is_none_or` 要 Rust 1.82，而 workspace 的 MSRV 是 1.79。
+        let expired = match state.1 {
+            None => true,
+            Some(started) => now.duration_since(started).as_millis() > TYPEAHEAD_WINDOW_MS,
+        };
+        if expired {
+            state.0.clear();
+        }
+        state.1 = Some(now);
+        state.0.push(ch);
+        let prefix = state.0.clone();
+        drop(state);
+
+        if let Some(tab) = self.active_tab() {
+            if let Some(position) = tab.find_by_prefix(&prefix) {
+                tab.focus_row(position);
+            }
+        }
     }
 
     /// 重画面包屑（最多 4 节，中间折叠成 `…`）。
@@ -527,126 +712,101 @@ impl Window {
             self.pathbar.append(&button);
         }
     }
-}
 
-/// 居中提示页：图标 + 标题 + 说明标签。
-fn centered(icon_name: &str, label: &gtk::Label, title: &str) -> gtk::Box {
-    let icon = gtk::Image::from_icon_name(icon_name);
-    icon.set_pixel_size(64);
-    icon.add_css_class("dim-label");
-    let heading = gtk::Label::new(Some(title));
-    heading.add_css_class("title-2");
-    label.add_css_class("dim-label");
-    label.set_justify(gtk::Justification::Center);
-    let page = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    page.set_valign(gtk::Align::Center);
-    page.set_halign(gtk::Align::Center);
-    page.append(&icon);
-    page.append(&heading);
-    page.append(label);
-    page
-}
+    fn show_address_bar(&self) {
+        let text = self.current_location().uri().to_string();
+        self.entry.set_text(&text);
+        self.entry.select_region(0, -1);
+        self.title_stack.set_visible_child_name("entry");
+        self.entry.grab_focus();
+        self.refresh_completions(&text);
+    }
 
-/// 四列：名称（图标 + 文字）、大小、类型、修改时间。
-fn add_columns(view: &gtk::ColumnView) {
-    let name = name_column();
-    name.set_expand(true);
-    view.append_column(&name);
-    // 没有这一行，`ColumnViewSorter` 没有"主排序键"，模型就是 readdir 顺序。
-    view.sort_by_column(Some(&name), gtk::SortType::Ascending);
-    view.append_column(&text_column(
-        "大小",
-        SortKey::Size,
-        |entry| entry.size_text(),
-        gtk::Align::End,
-    ));
-    view.append_column(&text_column(
-        "类型",
-        SortKey::Type,
-        |entry| entry.type_label.clone(),
-        gtk::Align::Start,
-    ));
-    view.append_column(&text_column(
-        "修改时间",
-        SortKey::Modified,
-        |entry| {
-            let now = glib::DateTime::now_local()
-                .map(|now| now.to_unix())
-                .unwrap_or_default();
-            entry.modified_text(now)
-        },
-        gtk::Align::Start,
-    ));
-}
-
-/// 名称列：图标 + 文字。
-fn name_column() -> gtk::ColumnViewColumn {
-    let factory = gtk::SignalListItemFactory::new();
-    factory.connect_bind(|_, object| {
-        let Some(list_item) = object.downcast_ref::<gtk::ListItem>() else {
-            return;
-        };
-        let Some(item) = list_item.item().and_downcast::<FileItem>() else {
-            return;
-        };
-        let entry = item.entry();
-        let icon = match entry.icon_name() {
-            Some(name) => gtk::Image::from_icon_name(name),
-            None => gtk::Image::from_icon_name("text-x-generic"),
-        };
-        icon.set_pixel_size(16);
-        let label = gtk::Label::new(Some(&entry.name));
-        label.set_xalign(0.0);
-        label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-        let cell = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        cell.append(&icon);
-        cell.append(&label);
-        list_item.set_child(Some(&cell));
-    });
-    column("名称", factory, SortKey::Name)
-}
-
-/// 纯文字列。
-fn text_column(
-    title: &str,
-    key: SortKey,
-    text: impl Fn(&Entry) -> String + 'static,
-    align: gtk::Align,
-) -> gtk::ColumnViewColumn {
-    let factory = gtk::SignalListItemFactory::new();
-    let xalign = if align == gtk::Align::End { 1.0 } else { 0.0 };
-    factory.connect_setup(move |_, object| {
-        let Some(list_item) = object.downcast_ref::<gtk::ListItem>() else {
-            return;
-        };
-        let label = gtk::Label::new(None);
-        label.set_xalign(xalign);
-        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        list_item.set_child(Some(&label));
-    });
-    factory.connect_bind(move |_, object| {
-        let Some(list_item) = object.downcast_ref::<gtk::ListItem>() else {
-            return;
-        };
-        let Some(item) = list_item.item().and_downcast::<FileItem>() else {
-            return;
-        };
-        let text = text(&item.entry());
-        if let Some(label) = list_item.child().and_downcast::<gtk::Label>() {
-            label.set_text(&text);
+    fn hide_address_bar(&self) {
+        if self.title_stack.visible_child_name().as_deref() == Some("entry") {
+            self.title_stack.set_visible_child_name("crumbs");
         }
-    });
-    column(title, factory, key)
-}
+        self.completion.popdown();
+    }
 
-fn column(title: &str, factory: gtk::SignalListItemFactory, key: SortKey) -> gtk::ColumnViewColumn {
-    let column = gtk::ColumnViewColumn::new(Some(title), Some(factory));
-    column.set_resizable(true);
-    let sorter = FolderSorter::new(SortSpec {
-        key,
-        reverse: false,
-        folders_first: true,
-    });
-    column.set_sorter(Some(sorter.sorter()));
-    column
+    fn refresh_completions(&self, text: &str) {
+        while let Some(child) = self.completion_list.first_child() {
+            self.completion_list.remove(&child);
+        }
+        let completions = complete(text, 12);
+        for completion in &completions {
+            let icon = gtk::Image::from_icon_name(if completion.is_dir {
+                "folder-symbolic"
+            } else {
+                "text-x-generic-symbolic"
+            });
+            icon.set_pixel_size(16);
+            let label = gtk::Label::new(Some(&completion.label));
+            label.set_xalign(0.0);
+            label.set_hexpand(true);
+            label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            row.append(&icon);
+            row.append(&label);
+            self.completion_list.append(&row);
+        }
+        *self.completions.borrow_mut() = completions;
+        if self.completions.borrow().is_empty() {
+            self.completion.popdown();
+            return;
+        }
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        if let Some(rect) = self.entry.compute_bounds(&window) {
+            let gdk_rect = gtk::gdk::Rectangle::new(
+                rect.x() as i32,
+                rect.y() as i32,
+                rect.width() as i32,
+                rect.height() as i32,
+            );
+            self.completion.set_pointing_to(Some(&gdk_rect));
+        }
+        self.completion.popup();
+    }
+
+    fn accept_completion(self: &Rc<Self>, index: usize) {
+        let Some(completion) = self.completions.borrow().get(index).cloned() else {
+            return;
+        };
+        if completion.is_dir {
+            // 目录：填进去继续补全，不导航（Nautilus 的手感）。
+            self.entry.set_text(&completion.fill);
+            self.entry.set_position(-1);
+            self.entry.grab_focus();
+            self.refresh_completions(&completion.fill);
+        } else {
+            self.accept_address(&completion.fill);
+        }
+    }
+
+    fn accept_address(self: &Rc<Self>, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            self.hide_address_bar();
+            return;
+        }
+        // 先按输入解析；解析不出/不存在时用第一条补全（Nautilus 的手感：
+        // 输入 `/usr/lib/x86` 回车去 `x86_64-linux-gnu/`）。
+        let resolved = resolve_argument(text).ok().filter(Location::exists);
+        let target = resolved.or_else(|| {
+            let first = self.completions.borrow().first().cloned()?;
+            resolve_argument(&first.fill).ok().filter(Location::exists)
+        });
+        match target {
+            Some(location) => {
+                self.hide_address_bar();
+                self.navigate(location);
+            }
+            None => {
+                self.status.set_text(&format!("打不开：{text}"));
+                self.entry.add_css_class("error");
+            }
+        }
+    }
 }

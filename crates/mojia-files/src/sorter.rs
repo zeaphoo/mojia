@@ -23,6 +23,7 @@ use crate::model::FileItem;
 #[derive(Clone)]
 pub struct FolderSorter {
     sorter: gtk::CustomSorter,
+    spec: Rc<Cell<SortSpec>>,
 }
 
 impl FolderSorter {
@@ -39,13 +40,28 @@ impl FolderSorter {
             };
             compare(&first.entry(), &second.entry(), &current.get()).into()
         });
-        // `shared` 被闭包持有：`set_spec`（F1 的排序菜单）以后会用它换参数。
-        let _ = &shared;
-        Self { sorter }
+        Self {
+            sorter,
+            spec: shared,
+        }
     }
 
-    /// 给 `SortListModel` / `ColumnViewColumn` 用的 `GtkSorter`。
+    /// 给 `SortListModel` 用的 `GtkSorter`。
     pub fn sorter(&self) -> &gtk::CustomSorter {
         &self.sorter
+    }
+
+    /// 当前参数。
+    pub fn spec(&self) -> SortSpec {
+        self.spec.get()
+    }
+
+    /// 换参数并让模型重排（不重建模型，滚动位置与焦点都保得住）。
+    pub fn set_spec(&self, spec: SortSpec) {
+        if self.spec.get() == spec {
+            return;
+        }
+        self.spec.set(spec);
+        self.sorter.changed(gtk::SorterChange::Different);
     }
 }

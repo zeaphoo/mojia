@@ -41,6 +41,11 @@ impl HiddenFilter {
         }
     }
 
+    /// 当前设置。
+    pub fn show_hidden(&self) -> bool {
+        self.show_hidden.get()
+    }
+
     /// 给 `FilterListModel` 用的 `GtkFilter`。
     pub fn filter(&self) -> &gtk::CustomFilter {
         &self.filter

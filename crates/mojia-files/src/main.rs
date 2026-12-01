@@ -10,9 +10,12 @@
 //! ```
 
 mod filter;
+mod menus;
 mod model;
 mod sidebar;
 mod sorter;
+mod tab;
+mod views;
 mod window;
 
 use gtk::prelude::*;

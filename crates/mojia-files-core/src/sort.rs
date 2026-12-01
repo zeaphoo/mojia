@@ -169,3 +169,36 @@ mod tests {
         assert_eq!(names(&[&a, &b], &spec), vec!["a", "b"]);
     }
 }
+
+impl SortKey {
+    /// "排序"菜单里的文字。
+    pub fn label(self) -> &'static str {
+        match self {
+            SortKey::Name => "名称",
+            SortKey::Size => "大小",
+            SortKey::Type => "类型",
+            SortKey::Modified => "修改时间",
+        }
+    }
+
+    /// 菜单顺序。
+    pub const ALL: [SortKey; 4] = [
+        SortKey::Name,
+        SortKey::Size,
+        SortKey::Type,
+        SortKey::Modified,
+    ];
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+
+    #[test]
+    fn every_key_has_a_label_and_all_is_complete() {
+        for key in SortKey::ALL {
+            assert!(!key.label().is_empty());
+        }
+        assert_eq!(SortKey::ALL.len(), 4);
+    }
+}

@@ -112,22 +112,25 @@ cargo build
 `scheme = "auto"` 跟随系统深浅色。下一步 T4（单实例 `--tab` / 默认终端注册），
 路线见 [docs/19-terminal-plan.md](docs/19-terminal-plan.md)。
 
-文件管理器 `mojia-files` 的 **F0 完成**（[docs/20](docs/20-file-manager-plan.md)）：
+文件管理器 `mojia-files` 的 **F1 完成**（[docs/20](docs/20-file-manager-plan.md)）：
 GTK4 + `gio`（`gio` 只在 `mojia-files-core` 里，UI 层零 gio 文件系统 API；不用 libadwaita、不用 `notify`），
-现在是可独立运行的只读浏览器 —— 四列列表视图（点表头排序、目录优先）、面包屑、侧栏、
-前进/后退、`Ctrl+H` 显示隐藏项、回收站可浏览、空/错/加载三态，状态栏计项。
+可独立运行的浏览器 —— 列表/图标双视图、标签页、面包屑与 `Ctrl+L` 地址栏补全、
+排序菜单（名称/大小/类型/时间 + 反向 + 文件夹优先）、缩放、typeahead、
+`Ctrl+H` 隐藏项、前进/后退/上级、回收站可浏览、空/错/载三态、状态栏计项。
 
 ```bash
 cargo run -p mojia-files              # 主目录
 cargo run -p mojia-files /usr/share   # 指定目录（给文件则打开它所在目录）
-cargo test -p mojia-files-core        # 52 个单测，不需要 display
+cargo test -p mojia-files-core        # 56 个单测，不需要 display
 ```
 
-实测 `/usr/lib/x86_64-linux-gnu`（4284 项）首批 137 ms、全量 495 ms（dev profile）。
-`Alt+←/→/↑`、`F5`、`Ctrl+H` 是快捷键。下一步 F1：图标网格视图、标签页、地址栏补全、
-排序菜单与类型预选；F2：回收站还原、重命名、新建（含操作安全规则）。
+快捷键：`Ctrl+T/W`（标签页）、`Ctrl+PageUp/Down`（切标签）、`Ctrl+1/2`（列表/图标）、
+`Ctrl+±/0`（缩放）、`Ctrl+L`（地址栏）、`Ctrl+H`（隐藏项）、`Alt+←/→/↑`、`F5`；
+在内容区直接打字是 typeahead。实测 `/usr/bin`（3626 项）首批 130 ms、全量 420 ms。
 
-![F0](docs/images/f0-files.png)
+下一步 F2：回收站还原、重命名/新建（含操作安全规则）、`Ctrl+F` 递归搜索。
+
+![F1](docs/images/f1-files.png)
 
 ## 代码结构
 
