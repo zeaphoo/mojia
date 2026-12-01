@@ -37,6 +37,7 @@
 | [docs/16-gap-analysis.md](docs/16-gap-analysis.md) | **整体盘点**：对照 GNOME / 扩展 / portal，还缺什么、按什么顺序补 |
 | [docs/17-compositor-protocols.md](docs/17-compositor-protocols.md) | **合成器补课**：idle-inhibit（修"看视频锁屏"）、最小化、一打日常协议 |
 | [docs/18-input-method.md](docs/18-input-method.md) | **输入法打通**：`text-input-v3` + `input-method-v2`、候选窗、X11 兜底转发 |
+| [docs/19-terminal-plan.md](docs/19-terminal-plan.md) | **终端（mojia-terminal）规划**：VTE 4 选型、可移植档位、gnome-terminal 样式对照、里程碑 T0–T5 |
 | [docs/ime/README.md](docs/ime/README.md) | **输入法子系统的完整文档**（引擎、词典、配置、两个前端、安装） |
 
 ## 当前状态
@@ -91,6 +92,25 @@ cargo test --workspace        # 桌面 + 输入法，487 个测试
 下一步：顶栏输入法指示（中/英 + 候选翻页）、`content_hint`、`delete_surrounding_text`；
 M3 剩余项（panel items / 壁纸 / 剪贴板历史）见 docs/16。
 
+终端 `mojia-terminal` 的 **T3 完成**（GTK4 + VTE 4，标签 + 快捷键 + TOML 配置 + 首选项 + 深浅色 + 搜索/链接/右键菜单 + 标签分离）：
+
+```bash
+. scripts/env.sh
+cargo build
+./target/debug/mojia-terminal            # 交互 shell
+./target/debug/mojia-terminal -e htop    # 或直接跑命令
+```
+
+快捷键：`Ctrl+Shift+T/N/W`（标签/窗口/关标签）、`Ctrl+PageUp/Down`（切标签）、
+`Ctrl+Shift+C/V`（复制/粘贴，`Ctrl+C` 仍然是 SIGINT）、`Ctrl+±/0`（缩放）、
+`Ctrl+,`（首选项）、`Ctrl+Shift+F`（查找）、`F11`（全屏）；
+右键菜单里有复制/粘贴/全选/打开链接/清屏重置，`Ctrl+点击` 打开超链接；
+`Ctrl+Shift+D` 或标签右键可把标签分离到新窗口（进程不中断），文件拖进终端会粘贴转义后的路径。
+
+配置在 `~/.config/mojia/terminal/config.toml`（首次运行自动生成带注释的模板）；
+`scheme = "auto"` 跟随系统深浅色。下一步 T4（单实例 `--tab` / 默认终端注册），
+路线见 [docs/19-terminal-plan.md](docs/19-terminal-plan.md)。
+
 ## 代码结构
 
 ```
@@ -101,6 +121,9 @@ crates/
   mojia-comp/      合成器：smithay 后端、输入、渲染、协议、layer-shell、控制面 IPC
   mojia-shell/     Shell UI（GTK4 + layer-shell）：顶栏、Dock、概览、锁屏
   mojia-session/   会话入口：环境变量、D-Bus/systemd 导入、合成器 + 输入法生命周期
+  # 终端（见 docs/19-terminal-plan.md）
+  mojia-terminal-core/ 终端纯逻辑：调色板 / profile / 命令行 / 键位 / 启动参数（零 GTK）
+  mojia-terminal/      终端 UI（GTK4 + VTE 4，bin: mojia-terminal）
   # 输入法（见 docs/ime/README.md）
   mojia-ime-core/    引擎核心（librime 架构的 Rust 实现）
   mojia-ime-config/  配置 + XDG 路径（~/.config/mojia/ime）
