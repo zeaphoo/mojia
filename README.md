@@ -112,25 +112,30 @@ cargo build
 `scheme = "auto"` 跟随系统深浅色。下一步 T4（单实例 `--tab` / 默认终端注册），
 路线见 [docs/19-terminal-plan.md](docs/19-terminal-plan.md)。
 
-文件管理器 `mojia-files` 的 **F1 完成**（[docs/20](docs/20-file-manager-plan.md)）：
-GTK4 + `gio`（`gio` 只在 `mojia-files-core` 里，UI 层零 gio 文件系统 API；不用 libadwaita、不用 `notify`），
-可独立运行的浏览器 —— 列表/图标双视图、标签页、面包屑与 `Ctrl+L` 地址栏补全、
-排序菜单（名称/大小/类型/时间 + 反向 + 文件夹优先）、缩放、typeahead、
-`Ctrl+H` 隐藏项、前进/后退/上级、回收站可浏览、空/错/载三态、状态栏计项。
+文件管理器 `mojia-files` 的 **F2 完成**（[docs/20](docs/20-file-manager-plan.md)）：
+GTK4 + `gio`（`gio` 只在 `mojia-files-core` 里，UI 层零 gio 文件系统 API），
+可独立运行的浏览器 + 基础文件操作 —— 列表/图标双视图、标签页、地址栏补全、排序菜单、
+typeahead、`Ctrl+H` 隐藏项、前进/后退/上级；**新建文件夹、重命名、移到回收站、
+永久删除（二次确认）、回收站还原/清空、`Ctrl+Z` 撤销**；右键菜单与快捷键齐全。
 
 ```bash
-cargo run -p mojia-files              # 主目录
-cargo run -p mojia-files /usr/share   # 指定目录（给文件则打开它所在目录）
-cargo test -p mojia-files-core        # 56 个单测，不需要 display
+cargo run -p mojia-files                    # 主目录
+sh scripts/files-sandbox.sh                 # 一次性沙箱里试所有破坏性操作
+cargo test -p mojia-files-core              # 90 个单测（含回收站的真实 IO），不需要 display
 ```
 
-快捷键：`Ctrl+T/W`（标签页）、`Ctrl+PageUp/Down`（切标签）、`Ctrl+1/2`（列表/图标）、
-`Ctrl+±/0`（缩放）、`Ctrl+L`（地址栏）、`Ctrl+H`（隐藏项）、`Alt+←/→/↑`、`F5`；
-在内容区直接打字是 typeahead。实测 `/usr/bin`（3626 项）首批 130 ms、全量 420 ms。
+文件操作的安全边界（都有测试）：拒绝根/家目录/系统目录、路径不许有 `..`、
+不覆盖同名（自动 `name (1).ext`）、**回收站失败绝不降级为永久删除**、符号链接只动链接本身、
+永久删除与清空回收站都要二次确认、撤销只覆盖语义明确的三类操作。
+测试与图形验证**全部在临时目录/沙箱 HOME 里**跑，真实 `~/.local/share/Trash` 全程为 0。
 
-下一步 F2：回收站还原、重命名/新建（含操作安全规则）、`Ctrl+F` 递归搜索。
+快捷键：`Ctrl+T/W`、`Ctrl+PageUp/Down`、`Ctrl+1/2`、`Ctrl+±/0`、`Ctrl+L`、`Ctrl+H`、
+`Alt+←/→/↑`、`F5`、`F2`（重命名）、`Delete`（回收站）、`Shift+Delete`（永久删除）、
+`Ctrl+Shift+N`（新建文件夹）、`Ctrl+Z`（撤销）。
 
-![F1](docs/images/f1-files.png)
+下一步 F3：复制/剪切/粘贴、拖拽、剪贴板互操作。
+
+![F2](docs/images/f2-files.png)
 
 ## 代码结构
 

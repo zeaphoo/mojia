@@ -9,6 +9,7 @@
 //! mojia-files [目录或文件]      # 不带参数时打开主目录
 //! ```
 
+mod dialogs;
 mod filter;
 mod menus;
 mod model;

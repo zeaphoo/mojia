@@ -18,8 +18,10 @@ use gtk::prelude::*;
 use mojia_files_core::format::items_text;
 use mojia_files_core::integration;
 use mojia_files_core::location::{complete, resolve_argument, Completion, Location};
+use mojia_files_core::ops;
 
-use crate::menus::SortMenu;
+use crate::dialogs::{self, Dialogs};
+use crate::menus::{ContextAction, ContextMenu, SortMenu};
 use crate::sidebar::Sidebar;
 use crate::tab::{Tab, ViewMode};
 use crate::views::{DEFAULT_ZOOM, ICON_ZOOMS};
@@ -46,7 +48,10 @@ pub struct Window {
     list_toggle: gtk::ToggleButton,
     grid_toggle: gtk::ToggleButton,
     sort_menu: SortMenu,
+    context_menu: ContextMenu,
     sidebar: Sidebar,
+    undo: RefCell<ops::undo::UndoJournal>,
+    dialogs: Dialogs,
     typeahead: RefCell<(String, Option<Instant>)>,
 }
 
@@ -121,6 +126,7 @@ impl Window {
         list_toggle.set_active(true);
 
         let sort_menu = SortMenu::new();
+        let context_menu = ContextMenu::new();
 
         let header = gtk::HeaderBar::new();
         header.pack_start(&back_button);
@@ -179,13 +185,17 @@ impl Window {
             list_toggle,
             grid_toggle,
             sort_menu,
+            context_menu,
             sidebar,
+            undo: RefCell::new(ops::undo::UndoJournal::new(20)),
+            dialogs: dialogs::dialogs(),
             typeahead: RefCell::new((String::new(), None)),
         });
         this.window.set(Some(&window));
         // 补全列表挂到窗口上（挂到 Entry 上会被 Entry 的高度夹住），
         // 显示时再用 `pointing_to` 指到地址栏下面。
         this.completion.set_parent(&window);
+        this.context_menu.attach(&window);
         // SAFETY: 键固定、值类型固定是 `Rc<Window>`，只写不读；窗口析构时一起释放。
         unsafe { window.set_data("mojia-files-state", this.clone()) };
         Self::connect(&this, &reload_button, &window);
@@ -306,6 +316,48 @@ impl Window {
             }
         });
 
+        // 右键菜单：每一项接到窗口的方法上。
+        for (action, handler) in [
+            (
+                ContextAction::Open,
+                Rc::new(|this: &Rc<Window>| this.open_selected()) as Rc<dyn Fn(&Rc<Window>)>,
+            ),
+            (
+                ContextAction::Rename,
+                Rc::new(|this: &Rc<Window>| this.rename_selected()),
+            ),
+            (
+                ContextAction::Trash,
+                Rc::new(|this: &Rc<Window>| this.trash_selected()),
+            ),
+            (
+                ContextAction::Restore,
+                Rc::new(|this: &Rc<Window>| this.restore_selected()),
+            ),
+            (
+                ContextAction::Delete,
+                Rc::new(|this: &Rc<Window>| this.delete_selected()),
+            ),
+            (
+                ContextAction::EmptyTrash,
+                Rc::new(|this: &Rc<Window>| this.empty_trash()),
+            ),
+            (
+                ContextAction::NewFolder,
+                Rc::new(|this: &Rc<Window>| this.new_folder()),
+            ),
+        ] {
+            let weak = Rc::downgrade(this);
+            let button = this.context_menu.button(action).clone();
+            let handler = handler.clone();
+            button.connect_clicked(move |_| {
+                if let Some(this) = weak.upgrade() {
+                    this.context_menu.popdown();
+                    handler(&this);
+                }
+            });
+        }
+
         // 键盘。
         let keys = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(&this.clone());
@@ -379,6 +431,26 @@ impl Window {
                     this.set_zoom(DEFAULT_ZOOM);
                     glib::Propagation::Stop
                 }
+                (Key::F2, false, false, _) => {
+                    this.rename_selected();
+                    glib::Propagation::Stop
+                }
+                (Key::Delete, false, false, false) => {
+                    this.trash_selected();
+                    glib::Propagation::Stop
+                }
+                (Key::Delete, false, false, true) => {
+                    this.delete_selected();
+                    glib::Propagation::Stop
+                }
+                (Key::n | Key::N, false, true, true) => {
+                    this.new_folder();
+                    glib::Propagation::Stop
+                }
+                (Key::z | Key::Z, false, true, _) => {
+                    this.undo_last();
+                    glib::Propagation::Stop
+                }
                 (Key::Escape, false, false, _) => {
                     if this.title_stack.visible_child_name().as_deref() == Some("entry") {
                         this.hide_address_bar();
@@ -403,6 +475,7 @@ impl Window {
         window.connect_close_request(move |_| {
             if let Some(this) = weak.upgrade() {
                 this.completion.unparent();
+                this.context_menu.detach();
                 this.tabs.borrow_mut().clear();
             }
             glib::Propagation::Proceed
@@ -433,6 +506,35 @@ impl Window {
                 this.open_at(&this_tab, position);
             }
         });
+
+        // 右键菜单（列表与网格各接一个手势；菜单本身挂在窗口上）。
+        for widget in [
+            tab.list().clone().upcast::<gtk::Widget>(),
+            tab.grid().clone().upcast::<gtk::Widget>(),
+        ] {
+            let gesture = gtk::GestureClick::new();
+            gesture.set_button(3);
+            let weak = Rc::downgrade(self);
+            let this_tab = tab.clone();
+            gesture.connect_pressed(move |gesture, _, x, y| {
+                let Some(this) = weak.upgrade() else { return };
+                let Some(window) = this.window.upgrade() else {
+                    return;
+                };
+                this.context_menu
+                    .sync(!this_tab.selected().is_empty(), this_tab.in_trash());
+                let origin = gesture
+                    .widget()
+                    .and_then(|widget| {
+                        widget
+                            .compute_point(&window, &gtk::graphene::Point::new(x as f32, y as f32))
+                    })
+                    .unwrap_or_else(|| gtk::graphene::Point::new(0.0, 0.0));
+                this.context_menu
+                    .popup_at(f64::from(origin.x()), f64::from(origin.y()));
+            });
+            widget.add_controller(gesture);
+        }
 
         let close = gtk::Button::from_icon_name("window-close-symbolic");
         close.add_css_class("flat");
@@ -654,6 +756,271 @@ impl Window {
                 tracing::debug!(zoom, "图标尺寸已记录（列表视图下切到网格才可见）");
             }
         }
+    }
+
+    // ------------------------------------------------------------------
+    // 文件操作（F2）：打开 / 重命名 / 新建 / 回收站 / 永久删除 / 撤销
+    // ------------------------------------------------------------------
+
+    /// 打开选中项（右键菜单第一项）。
+    fn open_selected(self: &Rc<Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        let Some(first) = tab.selected().into_iter().next() else {
+            return;
+        };
+        if first.is_dir {
+            if let Ok(location) = Location::parse(&first.uri) {
+                tab.navigate(location);
+                self.sync_from_active();
+            }
+        } else if let Err(error) = integration::launch_default(&first.uri) {
+            self.status.set_text(&format!("无法打开：{error}"));
+        }
+    }
+
+    /// `F2`：重命名第一个选中项。
+    fn rename_selected(self: &Rc<Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let Some(target) = tab.selected().into_iter().next() else {
+            self.status.set_text("先选一个文件再重命名");
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        dialogs::text_dialog(
+            &window,
+            &self.dialogs,
+            "重命名",
+            &target.name,
+            "重命名",
+            move |name| {
+                let Some(this) = weak.upgrade() else { return };
+                let uri = target.uri.clone();
+                glib::spawn_future_local(async move {
+                    match ops::rename::rename(uri, name.clone()).await {
+                        Ok(renamed) => {
+                            this.undo.borrow_mut().record(ops::undo::UndoOp::Renamed {
+                                from_uri: renamed.from_uri,
+                                to_uri: renamed.to_uri,
+                            });
+                            this.reload_active();
+                            this.status
+                                .set_text(&format!("已重命名为 {}", renamed.to_name));
+                        }
+                        Err(error) => this.show_op_error(&error),
+                    }
+                });
+            },
+        );
+    }
+
+    /// `Ctrl+Shift+N`：新建文件夹。
+    fn new_folder(self: &Rc<Self>) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let Some(tab) = self.active_tab() else { return };
+        if tab.in_trash() {
+            self.status.set_text("回收站里不能新建文件夹");
+            return;
+        }
+        let Some(location) = tab.location() else {
+            return;
+        };
+        let parent = location.uri().to_string();
+        let weak = Rc::downgrade(self);
+        dialogs::text_dialog(
+            &window,
+            &self.dialogs,
+            "新建文件夹",
+            "新建文件夹",
+            "创建",
+            move |name| {
+                let Some(this) = weak.upgrade() else { return };
+                let parent = parent.clone();
+                glib::spawn_future_local(async move {
+                    match ops::create::create_folder(parent, name).await {
+                        Ok(uri) => {
+                            this.undo
+                                .borrow_mut()
+                                .record(ops::undo::UndoOp::CreatedFolder { uri });
+                            this.reload_active();
+                            this.status.set_text("已新建文件夹");
+                        }
+                        Err(error) => this.show_op_error(&error),
+                    }
+                });
+            },
+        );
+    }
+
+    /// `Delete`：移到回收站（不弹确认，和 Nautilus 一致）。
+    fn trash_selected(self: &Rc<Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        if tab.in_trash() {
+            self.delete_selected();
+            return;
+        }
+        let targets: Vec<String> = tab.selected().into_iter().map(|item| item.uri).collect();
+        if targets.is_empty() {
+            self.status.set_text("没有选中项");
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let report = ops::trash::trash_items(targets).await;
+            let Some(this) = weak.upgrade() else { return };
+            for item in &report.trashed {
+                this.undo.borrow_mut().record(ops::undo::UndoOp::Trashed {
+                    original_path: item.original_path.clone(),
+                });
+            }
+            let message = report.summary();
+            this.reload_active();
+            this.status.set_text(&message);
+            if let Some((_, error)) = report.failed.first() {
+                if error.kind == ops::OpErrorKind::TrashUnsupported {
+                    this.status
+                        .set_text("这个位置不支持回收站：请用 Shift+Delete 永久删除");
+                }
+            }
+        });
+    }
+
+    /// `Shift+Delete`：永久删除（二次确认）。
+    fn delete_selected(self: &Rc<Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let targets: Vec<String> = tab.selected().into_iter().map(|item| item.uri).collect();
+        if targets.is_empty() {
+            self.status.set_text("没有选中项");
+            return;
+        }
+        let count = targets.len();
+        let weak = Rc::downgrade(self);
+        dialogs::confirm(
+            &window,
+            &format!("永久删除 {count} 项？"),
+            "这些文件不会进入回收站，删除后无法恢复。",
+            "永久删除",
+            move || {
+                let Some(this) = weak.upgrade() else { return };
+                let targets = targets.clone();
+                glib::spawn_future_local(async move {
+                    let report = ops::delete::delete_items(targets).await;
+                    let message = match (report.trashed.len(), report.failed.len()) {
+                        (ok, 0) => format!("已永久删除：{ok} 项"),
+                        (0, failed) => format!("删除失败：{failed} 项"),
+                        (ok, failed) => format!("已删除 {ok} 项，{failed} 项失败"),
+                    };
+                    this.reload_active();
+                    this.status.set_text(&message);
+                });
+            },
+        );
+    }
+
+    /// 回收站视图里的"还原"。
+    fn restore_selected(self: &Rc<Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        let items: Vec<(String, String)> = tab
+            .selected()
+            .into_iter()
+            .filter_map(|item| item.trash_orig_path.map(|path| (item.uri, path)))
+            .collect();
+        if items.is_empty() {
+            self.status.set_text("选中的条目没有原始位置信息");
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let mut restored = 0;
+            let mut failed = 0;
+            for (uri, path) in items {
+                match ops::trash::restore(uri, path).await {
+                    Ok(_) => restored += 1,
+                    Err(error) => {
+                        tracing::warn!("还原失败：{error}");
+                        failed += 1;
+                    }
+                }
+            }
+            let Some(this) = weak.upgrade() else { return };
+            this.reload_active();
+            this.status.set_text(&if failed == 0 {
+                format!("已还原：{restored} 项")
+            } else {
+                format!("已还原 {restored} 项，{failed} 项失败")
+            });
+        });
+    }
+
+    /// 清空回收站（二次确认）。
+    fn empty_trash(self: &Rc<Self>) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        dialogs::confirm(
+            &window,
+            "清空回收站？",
+            "回收站里的内容会被永久删除，此操作不可撤销。",
+            "清空",
+            move || {
+                let Some(this) = weak.upgrade() else { return };
+                glib::spawn_future_local(async move {
+                    let report = ops::trash::empty_trash().await;
+                    let message = match (report.trashed.len(), report.failed.len()) {
+                        (ok, 0) => format!("已清空回收站：{ok} 项"),
+                        (0, failed) => format!("清空失败：{failed} 项"),
+                        (ok, failed) => format!("已清空 {ok} 项，{failed} 项失败"),
+                    };
+                    this.reload_active();
+                    this.status.set_text(&message);
+                });
+            },
+        );
+    }
+
+    /// `Ctrl+Z`：撤销最近一步（回收站 / 重命名 / 新建）。
+    fn undo_last(self: &Rc<Self>) {
+        let mut undo = self.undo.borrow_mut();
+        if !undo.can_undo() {
+            self.status.set_text("没有可撤销的操作");
+            return;
+        }
+        let label = undo.peek_label().unwrap_or("撤销").to_string();
+        match undo.undo_last_now() {
+            Ok(_) => {
+                drop(undo);
+                self.reload_active();
+                self.status.set_text(&label);
+            }
+            Err(error) => {
+                drop(undo);
+                self.show_op_error(&error);
+            }
+        }
+    }
+
+    fn reload_active(self: &Rc<Self>) {
+        if let Some(tab) = self.active_tab() {
+            tab.reload();
+        }
+    }
+
+    fn show_op_error(&self, error: &ops::OpError) {
+        let text = match error.kind {
+            ops::OpErrorKind::Refused => format!("已拒绝：{}", error.message),
+            ops::OpErrorKind::TrashUnsupported => "这个位置不支持回收站".to_string(),
+            _ => format!("操作失败：{}", error.message),
+        };
+        tracing::warn!("{text}");
+        self.status.set_text(&text);
     }
 
     /// typeahead：累积输入，跳到第一个匹配项。

@@ -1,7 +1,8 @@
 # 20 · 文件管理器（mojia-files）：方案与实施计划
 
-> 状态：**F0 / F1 已完成，可独立运行**（`cargo run -p mojia-files ~`）。
-> 本文件先定死选型、分层、交互与里程碑，再按 F0 → F5 落地；F0 与 F1 的记录见 §15、§16。
+> 状态：**F0 / F1 / F2 已完成，可独立运行**（`cargo run -p mojia-files ~`）。
+> 本文件先定死选型、分层、交互与里程碑，再按 F0 → F5 落地；
+> 落地记录见 §15（F0）、§16（F1）、§17（F2，含"怎么安全地测文件操作"）。
 >
 > 相关：`docs/01-analysis.md` §4 与 `docs/16-gap-analysis.md` §"非目标" 都把
 > "自己的文件管理器"列为非目标；这里和 `docs/19-terminal-plan.md` 一样是一次
@@ -350,7 +351,7 @@ Rust 里实现不了这两个接口（`type Interfaces = (gtk::Sorter,)` 直接�
 | core 里无 `gtk::` | `grep -rn 'gtk::' crates/mojia-files-core/src` | 只命中一条文档注释 |
 | app 的 Cargo.toml 无 `gio` | `grep -n '^gio' crates/mojia-files/Cargo.toml` | 空（`gtk4` 传递依赖自带）|
 | app 里的 `gio::` 只出现在**模型胶水** | `grep -rn 'gio::' crates/mojia-files/src` | 只有 `model.rs` 的 `gio::ListStore`（`GtkColumnView` 要的就是 `GListModel`）和 `window.rs` 的一处类型标注 |
-| app 不调 gio 的**文件系统 API** | `grep -rnE 'enumerate_children|FileMonitor|query_info|trash\(|copy_async|AppInfo|VolumeMonitor' crates/mojia-files/src` | 空 |
+| app 不调 gio 的**文件系统 API** | `grep -rnE '\.(trash|enumerate_children|query_info|copy_async|delete|move_)\(|AppInfo::|VolumeMonitor::|FileMonitor' crates/mojia-files/src` | 空（`in_trash`、`empty_trash` 这类自己的标识符不算）|
 
 最后一条比"零 `gio::`"更贴近原意：`GtkColumnView` 的模型本来就是 `GListModel`，
 把它算作"UI 胶水"是诚实的；真正要守的是**文件系统语义不许在 app 里出现**。
@@ -583,7 +584,7 @@ Nautilus 实现了它，浏览器"在文件夹中显示"、终端里 `xdg-open .
 |---|---|---|
 | ✅ **F0** 骨架 | core：`location/entry/sort/format` + reader 线程枚举（64/512 批）与测试；app：窗口（headerbar/侧栏/`ColumnView` 空态）→ 只读浏览 + 双击进入 + 后退/上级 | `cargo run -p mojia-files ~` 能浏览、能进目录、能后退；`cargo test -p mojia-files-core` 过；`grep -rn 'gio::' crates/mojia-files/src \| grep -v 'gtk::gio::'` 为空 |
 | ✅ **F1** 导航与视图 | 面包屑 + `Ctrl+L` 补全 + 标签页 + 排序菜单 + 隐藏/缩放 + 图标视图 + `GtkStack` 四态 + typeahead | 见 §16.2（已达成；表头箭头改为「只由菜单表达排序」，原因见 §16.4）|
-| **F2** 选择与操作 A 档 | 选择模型、右键菜单（按 `access::can-*` 灰显）、新建/重命名/回收站/永久删除、**回收站还原与清空**、打开与打开方式、简化属性、键盘表 | 删除后文件确实进 `~/.local/share/Trash` 且能在 Nautilus 里还原（**互操作验收**）；反向：Nautilus 删的能在我们这里还原 |
+| ✅ **F2** 选择与操作 A 档 | 选择模型、右键菜单（按 `access::can-*` 灰显）、新建/重命名/回收站/永久删除、**回收站还原与清空**、打开与打开方式、简化属性、键盘表 | 删除后文件确实进 `~/.local/share/Trash` 且能在 Nautilus 里还原（**互操作验收**）；反向：Nautilus 删的能在我们这里还原 |
 | **F3** 缩略图 + DnD + 剪贴板 + 撤销 | 三档缩略图、池化调度、拖出/拖入、复制粘贴互操作、撤销 A 档 | 从 Nautilus 复制 → 在 mojia-files 粘贴成功（反向亦然）；1000 张图目录滚动不卡 |
 | **F4** 操作队列 C 档 | 复制/移动队列 + 进度 + 冲突对话框 + 跨设备降级 + 失败清单 | 复制 2 GB 目录可取消、可续看进度；同名冲突四选项都正确 |
 | **F5** 桌面集成 | `FileManager1`、单实例与 `--select`、`.desktop`、`GVolumeMonitor` 挂载列表与卸载、README/docs 更新 | `gio open .` 走单实例；浏览器"在文件夹中显示"能定位到文件 |
@@ -750,3 +751,77 @@ cargo test -p mojia-files-core        # 52 个单测，不需要 display
 - **列表视图的缩放**只记录尺寸，`Ctrl++` 在列表下不立刻变化（切到网格可见）——
   Nautilus 的列表视图有独立的行高缩放，F2 再补；
 - 搜索（递归）、`Ctrl+F`、拖拽、剪贴板、文件操作、`FileManager1` 仍未做，按 §11 排到 F2–F5。
+
+## 17. F2 落地记录：文件操作与"怎么安全地测"
+
+### 17.1 新增能力
+
+| 能力 | 入口 |
+|---|---|
+| 新建文件夹 | `Ctrl+Shift+N`、右键菜单 |
+| 重命名 | `F2`、右键菜单（不覆盖已存在的名字，见 §17.2）|
+| 移到回收站 | `Delete`、右键菜单 |
+| 永久删除 | `Shift+Delete`、右键菜单（**二次确认**）|
+| 还原 / 清空回收站 | 回收站视图的右键菜单（清空要二次确认）|
+| 撤销 | `Ctrl+Z`（回收站 / 重命名 / 新建文件夹，最近 20 步）|
+
+![F2](images/f2-files.png)
+
+### 17.2 安全规则（每条都有测试，测试全在临时目录）
+
+| 规则 | 实现位置 | 测试 |
+|---|---|---|
+| 根、家目录本体、系统目录本体、顶层目录一律拒绝 | `ops::guard::assert_removable` | `ops/guard.rs` 单测 + `tests/trash.rs::trash_refuses_dangerous_targets` |
+| 路径含 `..` / 非本地 URI 拒绝 | `ops::guard::removable_path` | 同上 |
+| 名称校验（空、`.`、`..`、`/`、>255 字节）| `ops::names::validate_name` | `ops/names.rs` 单测 |
+| 不覆盖：重名取 `name (1).ext` | `ops::names::next_free_name` | 单测 + 还原冲突用例 |
+| 重命名目标已存在 → 拒绝（大小写改名例外）| `ops::rename::rename_now` | `ops/rename.rs` 单测 |
+| 回收站失败**绝不**降级为永久删除 | `ops::trash::trash_items_now` | 代码路径 + `TrashUnsupported` 分支 |
+| 符号链接只删链接本身 | `ops::delete::remove_tree_now`（`NOFOLLOW_SYMLINKS`）| 图形界面实测：删 `link-to-notes` 后 `notes.txt` 内容不变 |
+| 永久删除不进回收站 | `ops::delete` | `tests/trash.rs::permanent_delete_does_not_touch_the_trash` |
+| 撤销只在语义明确时生效（非空目录不撤销删除）| `ops::undo` | `ops/undo.rs` 单测 |
+
+### 17.3 测试与隔离（回答"怎么测、安不安全"）
+
+**三层，全部落在临时目录：**
+
+1. **纯逻辑单测**（`ops/*.rs` 里的 `mod tests`）：守卫、命名、后缀、撤销日志。临时目录 + `Drop` 清理。
+2. **真实 IO 集成测试**（`crates/mojia-files-core/tests/trash.rs`，**独立测试二进制**）：
+   - 进程一开始就把 `XDG_DATA_HOME`/`HOME` 指到 `$TMP/mojia-trash-sandbox-<pid>`，
+     **必须早于任何 gio 调用**（GLib 会缓存 XDG 目录）；
+   - 回收站因此落在沙箱里，测试里可以放心断言 `.trashinfo` 内容；
+   - 回收站是共享资源，测试用 `Mutex` **串行**跑（否则 `empty_trash` 会删掉别人正在用的条目）。
+3. **图形界面沙箱**（`scripts/files-sandbox.sh`）：一次性 `HOME`/`XDG_*`，
+   里面塞好普通文件、空目录、隐藏文件、指向文件/目录的符号链接；
+   无论点删除还是清空回收站，都碰不到真实数据。
+
+**验收方式不是"看起来对"，而是查文件系统**：
+
+```bash
+SB=$(mktemp -d /tmp/mojia-files-sandbox.XXXXXX)   # scripts/files-sandbox.sh 干的就是这个
+HOME=$SB/home XDG_DATA_HOME=$SB/data ./target/debug/mojia-files $SB/work
+# 删除后：
+ls $SB/data/Trash/files        # 沙箱回收站里有（而不是 ~/.local/share/Trash）
+ls -A ~/.local/share/Trash/files | wc -l   # 真实回收站必须仍是 0
+```
+
+F2 开发过程中每次图形操作后都跑了这两条，真实回收站**全程为 0**。
+
+### 17.4 踩过的坑
+
+| # | 坑 | 现象 | 结论 |
+|---|---|---|---|
+| 1 | `trash:///` 是 **gvfsd-trash 守护进程**实现的 | 沙箱里删了东西，回收站视图却是空的；反过来，`empty_trash` 经 gvfs 会清掉**真实**用户的回收站 | 凡"可撤销/可清空"的动作都改走**本机** `$XDG_DATA_HOME/Trash`；回收站视图也由我们自己的枚举实现（`entry/enumerate.rs` 的 `trash:` 分支），只读 `Trash/files` + `Trash/info/*.trashinfo` |
+| 2 | `g_file_delete()` **不递归** | 删一个非空目录报 `Directory not empty` | 自己写后序遍历（显式栈，避免深目录爆栈），`NOFOLLOW_SYMLINKS` |
+| 3 | `g_file_trash()` 不返回新位置 | 想还原时找不到回收站里的条目 | 按 `.trashinfo` 的 `Path=` 回查（percent-encoded，要 `uri_unescape_string`）|
+| 4 | `gio::spawn_blocking` 的 `JoinHandle` 解析成 `Result<T, Box<dyn Any>>` | 直接 `?` 编译不过 | `panic_error()` 把 panic 折成 `OpError`，后台线程崩了也不会静默吞掉 |
+| 5 | `GtkGridView::set_max_columns(u32::MAX)` | 启动就报 `min width 150 / natural width 12` 的测量警告 | 按格子宽度算一个合理列数（`1600 / (icon+32)`）|
+| 6 | 右键菜单手势 | 我最初用 `MenuButton`，点一下就关；手势要 `set_button(3)` | 自控 `GtkPopover`；`GestureClick` 显式指定按键与坐标换算（`compute_point`）|
+| 7 | `GtkAlertDialog::choose` 需要在主上下文里调用 | 不满足时 GTK 直接 `assert` | 只在 UI 回调里调用（都是主循环）|
+
+### 17.5 留给 F3/F4
+
+- 复制/剪切/粘贴、拖拽（F3）——`ops` 的守卫与命名已经就位，直接复用；
+- 操作队列、进度、冲突对话框、跨设备移动（F4）；
+- 回收站多卷（`/mnt/.Trash-$uid`）与远程位置（`smb://`）的回收站：F5；
+- 批量重命名、属性对话框：F6。

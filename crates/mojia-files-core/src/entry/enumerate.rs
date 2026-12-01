@@ -95,6 +95,12 @@ impl Listing {
     ///
     /// 打开文件夹就失败时（不存在/没权限）直接返回，不建线程。
     pub fn start(uri: &str) -> Result<Self, EntryError> {
+        // 回收站**自己列**本机 Trash 目录，不用 `trash:///`（那是 gvfsd-trash，
+        // 读的是会话的 XDG 目录：沙箱/改过 XDG_DATA_HOME 的进程会看到错的回收站，
+        // 而且和我们的写入路径对不上）。见 docs/20 §16.6。
+        if uri.starts_with("trash:") {
+            return Self::start_local_trash();
+        }
         let file = gio::File::for_uri(uri);
         // 先同步 stat 一次：这样"目录不存在/不是目录/没权限"能立刻反馈给调用方，
         // 而不是变成一条异步错误。枚举器本身在读取线程里创建（它不是 Send）。
@@ -119,6 +125,27 @@ impl Listing {
 
         Ok(Self {
             uri: uri.to_string(),
+            receiver,
+            cancellable,
+            thread: Some(thread),
+        })
+    }
+
+    /// 列本机回收站（`$XDG_DATA_HOME/Trash/files`）。
+    fn start_local_trash() -> Result<Self, EntryError> {
+        let trash = glib::user_data_dir().join("Trash");
+        let (sender, receiver) = async_channel::unbounded();
+        let cancellable = gio::Cancellable::new();
+        let thread_cancellable = cancellable.clone();
+        let thread = std::thread::Builder::new()
+            .name("mojia-files-trash".to_string())
+            .spawn(move || read_local_trash(&trash, &thread_cancellable, &sender))
+            .map_err(|error| EntryError {
+                kind: EntryErrorKind::Other,
+                message: error.to_string(),
+            })?;
+        Ok(Self {
+            uri: "trash:///".to_string(),
             receiver,
             cancellable,
             thread: Some(thread),
@@ -193,6 +220,106 @@ impl Drop for Listing {
             let _ = thread.join();
         }
     }
+}
+
+/// 读本机回收站：`Trash/files/<name>` + `Trash/info/<name>.trashinfo`。
+fn read_local_trash(
+    trash: &std::path::Path,
+    cancellable: &gio::Cancellable,
+    sender: &async_channel::Sender<Read>,
+) {
+    let files = trash.join("files");
+    let entries = match std::fs::read_dir(&files) {
+        Ok(entries) => entries,
+        // 回收站还没建出来 = 空的，不是错误。
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let _ = sender.send_blocking(Read::End);
+            return;
+        }
+        Err(error) => {
+            let _ = sender.send_blocking(Read::Failed(EntryError {
+                kind: EntryErrorKind::Other,
+                message: error.to_string(),
+            }));
+            return;
+        }
+    };
+    let mut rows: Vec<Entry> = Vec::new();
+    for entry in entries.flatten() {
+        if cancellable.is_cancelled() {
+            return;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(row) = trash_entry(&files.join(&name), &name, trash) {
+            rows.push(row);
+        }
+        if rows.len() >= LATER_BATCH {
+            let full = std::mem::replace(&mut rows, Vec::with_capacity(LATER_BATCH));
+            if sender.send_blocking(Read::Rows(full)).is_err() {
+                return;
+            }
+        }
+    }
+    if !rows.is_empty() {
+        let _ = sender.send_blocking(Read::Rows(rows));
+    }
+    let _ = sender.send_blocking(Read::End);
+}
+
+/// 一条回收站条目：数据文件 + `.trashinfo` 里的原始路径与删除时间。
+fn trash_entry(
+    data: &std::path::Path,
+    trash_name: &str,
+    trash_root: &std::path::Path,
+) -> Option<Entry> {
+    let file = gio::File::for_path(data);
+    let info = file
+        .query_info(
+            ATTRIBUTES,
+            gio::FileQueryInfoFlags::NONE,
+            gio::Cancellable::NONE,
+        )
+        .ok()?;
+    let mut entry = entry_from_info(&file, &info);
+    // 显示原名（与 Nautilus 一致），排序也按原名。
+    let (original_path, deletion_date) = read_trashinfo(trash_root, trash_name);
+    if let Some(original_path) = &original_path {
+        if let Some(name) = std::path::Path::new(original_path)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+        {
+            entry.sort_key = name.as_str().into();
+            entry.name = name;
+        }
+    }
+    entry.trash_orig_path = original_path;
+    entry.trash_deletion_date = deletion_date;
+    Some(entry)
+}
+
+/// 读 `.trashinfo`：`Path=` 是 percent-encoded 的。
+fn read_trashinfo(trash_root: &std::path::Path, trash_name: &str) -> (Option<String>, Option<i64>) {
+    let info_path = trash_root
+        .join("info")
+        .join(format!("{trash_name}.trashinfo"));
+    let Ok(text) = std::fs::read_to_string(info_path) else {
+        return (None, None);
+    };
+    let mut path = None;
+    let mut date = None;
+    for line in text.lines() {
+        if let Some(recorded) = line.strip_prefix("Path=") {
+            let decoded = glib::uri_unescape_string(recorded, None::<&str>)
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| recorded.to_string());
+            path = Some(decoded);
+        } else if let Some(recorded) = line.strip_prefix("DeletionDate=") {
+            date = glib::DateTime::from_iso8601(recorded, Some(&glib::TimeZone::local()))
+                .ok()
+                .map(|when| when.to_unix());
+        }
+    }
+    (path, date)
 }
 
 /// 读取线程的主循环：在这里创建枚举器（`gio::FileEnumerator` 不是 `Send`）。

@@ -17,6 +17,7 @@ pub mod format;
 pub mod history;
 pub mod integration;
 pub mod location;
+pub mod ops;
 pub mod places;
 pub mod sort;
 

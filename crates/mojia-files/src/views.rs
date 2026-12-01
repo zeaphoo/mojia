@@ -69,7 +69,7 @@ pub fn icon_view(selection: &gtk::MultiSelection, zoom: Rc<Cell<i32>>) -> gtk::G
     view.add_css_class("folder-grid");
     view.set_hexpand(true);
     view.set_min_columns(1);
-    view.set_max_columns(u32::MAX);
+    view.set_max_columns(columns_for(zoom.get()));
     view.set_single_click_activate(false);
     view.set_factory(Some(&icon_factory(zoom.get())));
     view
@@ -77,7 +77,16 @@ pub fn icon_view(selection: &gtk::MultiSelection, zoom: Rc<Cell<i32>>) -> gtk::G
 
 /// 换格子尺寸：重装工厂（只重绑可见的几十个格子，代价可以忽略）。
 pub fn set_icon_zoom(view: &gtk::GridView, zoom: i32) {
+    view.set_max_columns(columns_for(zoom));
     view.set_factory(Some(&icon_factory(zoom)));
+}
+
+/// 一屏大约能放几列（1600 是给宽屏留的上限）。
+///
+/// 不用 `u32::MAX`：GTK 在测量时会算出"min 150 / natural 12"这种自相矛盾的尺寸
+/// 并打警告。按格子宽度算一个合理的列数，两边都安生。
+fn columns_for(icon_size: i32) -> u32 {
+    u32::try_from((1600 / (icon_size + 32)).max(1)).unwrap_or(1)
 }
 
 fn icon_factory(icon_size: i32) -> gtk::SignalListItemFactory {
@@ -101,10 +110,14 @@ fn icon_factory(icon_size: i32) -> gtk::SignalListItemFactory {
         label.set_justify(gtk::Justification::Center);
         label.set_ellipsize(gtk::pango::EllipsizeMode::End);
         label.add_css_class("grid-label");
+        label.set_max_width_chars(14);
 
         let cell = gtk::Box::new(gtk::Orientation::Vertical, 4);
         cell.add_css_class("grid-cell");
         cell.set_valign(gtk::Align::Center);
+        // 宽度用 request 而不是 CSS 的 min-width：后者会让 GridView 报
+        // "min width 150 / natural width 12"（测量自相矛盾）的警告。
+        cell.set_size_request(icon_size + 32, -1);
         cell.append(&icon);
         cell.append(&label);
         list_item.set_child(Some(&cell));

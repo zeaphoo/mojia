@@ -209,3 +209,125 @@ fn switch_row(body: &gtk::Box, label: &str, active: bool) -> gtk::Switch {
     body.append(&row);
     switch
 }
+
+/// 右键菜单里的一项。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextAction {
+    /// 打开。
+    Open,
+    /// 重命名。
+    Rename,
+    /// 移到回收站。
+    Trash,
+    /// 永久删除。
+    Delete,
+    /// 从回收站还原。
+    Restore,
+    /// 清空回收站。
+    EmptyTrash,
+    /// 新建文件夹。
+    NewFolder,
+}
+
+/// 右键菜单：一组按钮，按"选中了几个、在不在回收站"决定可用性。
+pub struct ContextMenu {
+    popover: gtk::Popover,
+    buttons: Vec<(ContextAction, gtk::Button)>,
+}
+
+impl ContextMenu {
+    /// 建菜单（还没挂到任何控件上，见 [`ContextMenu::attach`]）。
+    pub fn new() -> Self {
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        body.set_margin_top(6);
+        body.set_margin_bottom(6);
+        body.set_margin_start(6);
+        body.set_margin_end(6);
+        body.set_width_request(200);
+
+        let mut buttons = Vec::new();
+        for (action, label) in [
+            (ContextAction::Open, "打开"),
+            (ContextAction::Rename, "重命名…"),
+            (ContextAction::Trash, "移到回收站"),
+            (ContextAction::Restore, "还原"),
+            (ContextAction::Delete, "永久删除…"),
+            (ContextAction::EmptyTrash, "清空回收站…"),
+            (ContextAction::NewFolder, "新建文件夹…"),
+        ] {
+            let button = gtk::Button::with_label(label);
+            button.add_css_class("flat");
+            button.set_halign(gtk::Align::Fill);
+            if let Some(child) = button.child().and_downcast::<gtk::Label>() {
+                child.set_xalign(0.0);
+            }
+            body.append(&button);
+            buttons.push((action, button));
+        }
+
+        let popover = gtk::Popover::new();
+        popover.set_has_arrow(false);
+        popover.set_child(Some(&body));
+        Self { popover, buttons }
+    }
+
+    /// 挂到窗口上（popover 需要一个同一 surface 的父控件）。
+    pub fn attach(&self, parent: &impl IsA<gtk::Widget>) {
+        self.popover.set_parent(parent);
+    }
+
+    /// 在窗口坐标 `(x, y)` 处弹出。
+    pub fn popup_at(&self, x: f64, y: f64) {
+        #[allow(clippy::cast_possible_truncation)]
+        let rect = gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1);
+        self.popover.set_pointing_to(Some(&rect));
+        self.popover.popup();
+    }
+
+    /// 收起。
+    pub fn popdown(&self) {
+        self.popover.popdown();
+    }
+
+    /// 按当前状态摆好可用性。
+    pub fn sync(&self, has_selection: bool, in_trash: bool) {
+        for (action, button) in &self.buttons {
+            let sensitive = match action {
+                ContextAction::EmptyTrash => in_trash,
+                ContextAction::Restore => in_trash && has_selection,
+                ContextAction::Delete => has_selection,
+                ContextAction::Open | ContextAction::Rename | ContextAction::Trash => {
+                    has_selection && !in_trash
+                }
+                ContextAction::NewFolder => !in_trash,
+            };
+            button.set_visible(match action {
+                ContextAction::Restore | ContextAction::EmptyTrash => in_trash,
+                ContextAction::Trash | ContextAction::NewFolder => !in_trash,
+                ContextAction::Open | ContextAction::Rename | ContextAction::Delete => true,
+            });
+            button.set_sensitive(sensitive);
+        }
+    }
+
+    /// 取某一项的按钮（窗口在上面接信号）。
+    pub fn button(&self, action: ContextAction) -> &gtk::Button {
+        &self
+            .buttons
+            .iter()
+            .find(|(candidate, _)| *candidate == action)
+            .expect("菜单里每一项都建过按钮")
+            .1
+    }
+
+    /// 关窗口时摘掉 popover 的父关系，避免 GTK 警告。
+    pub fn detach(&self) {
+        self.popover.unparent();
+    }
+}
+
+impl Default for ContextMenu {
+    fn default() -> Self {
+        Self::new()
+    }
+}

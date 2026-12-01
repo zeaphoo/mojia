@@ -15,6 +15,7 @@ use gtk::prelude::*;
 use mojia_files_core::entry::{Entry, EntryError, Listing, Read};
 use mojia_files_core::history::History;
 use mojia_files_core::location::Location;
+use mojia_files_core::location::LocationKind;
 use mojia_files_core::sort::SortSpec;
 
 use crate::filter::HiddenFilter;
@@ -24,6 +25,19 @@ use crate::views::{self, ListView};
 
 /// 历史栈容量。
 const HISTORY_CAPACITY: usize = 64;
+
+/// 选中的一条（`Entry` 的裁剪版：只带操作需要的字段）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selected {
+    /// URI。
+    pub uri: String,
+    /// 名字。
+    pub name: String,
+    /// 是不是目录。
+    pub is_dir: bool,
+    /// 在回收站里时，它的原始路径。
+    pub trash_orig_path: Option<String>,
+}
 
 /// 视图种类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -348,6 +362,46 @@ impl Tab {
         self.grid
             .scroll_to(position, gtk::ListScrollFlags::NONE, None);
         self.selection.select_item(position, true);
+    }
+
+    /// 当前选中的条目（按列表顺序），给重命名/删除/还原用。
+    pub fn selected(&self) -> Vec<Selected> {
+        let bitset = self.selection.selection();
+        let mut selected = Vec::new();
+        for position in 0..self.sort_model.n_items() {
+            if !bitset.contains(position) {
+                continue;
+            }
+            let Some(object) = self.sort_model.item(position) else {
+                continue;
+            };
+            let Ok(item) = object.downcast::<FileItem>() else {
+                continue;
+            };
+            let entry = item.entry();
+            selected.push(Selected {
+                uri: entry.uri.clone(),
+                name: entry.name.clone(),
+                is_dir: entry.is_dir(),
+                trash_orig_path: entry.trash_orig_path.clone(),
+            });
+        }
+        selected
+    }
+
+    /// 当前是不是在回收站视图里。
+    pub fn in_trash(&self) -> bool {
+        self.location
+            .borrow()
+            .as_ref()
+            .is_some_and(|location| location.kind() == LocationKind::Trash)
+    }
+
+    /// 重新枚举当前地址（操作之后刷新列表；选择会丢，这是 F2 的已知取舍）。
+    pub fn reload(self: &Rc<Self>) {
+        if let Some(location) = self.location() {
+            self.show(location);
+        }
     }
 
     /// 按名称前缀找第一行（typeahead）；忽略大小写。
