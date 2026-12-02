@@ -233,6 +233,10 @@ pub enum ContextAction {
     Cut,
     /// 粘贴。
     Paste,
+    /// 属性。
+    Properties,
+    /// 批量重命名。
+    BatchRename,
 }
 
 /// 右键菜单：一组按钮，按"选中了几个、在不在回收站"决定可用性。
@@ -263,6 +267,8 @@ impl ContextMenu {
             (ContextAction::Copy, "复制"),
             (ContextAction::Cut, "剪切"),
             (ContextAction::Paste, "粘贴"),
+            (ContextAction::Properties, "属性…"),
+            (ContextAction::BatchRename, "批量重命名…"),
         ] {
             let button = gtk::Button::with_label(label);
             button.add_css_class("flat");
@@ -299,7 +305,7 @@ impl ContextMenu {
     }
 
     /// 按当前状态摆好可用性。
-    pub fn sync(&self, has_selection: bool, in_trash: bool, can_paste: bool) {
+    pub fn sync(&self, has_selection: bool, in_trash: bool, can_paste: bool, many: bool) {
         for (action, button) in &self.buttons {
             let sensitive = match action {
                 ContextAction::EmptyTrash => in_trash,
@@ -312,6 +318,8 @@ impl ContextMenu {
                 | ContextAction::Cut => has_selection && !in_trash,
                 ContextAction::NewFolder => !in_trash,
                 ContextAction::Paste => can_paste && !in_trash,
+                ContextAction::Properties => has_selection,
+                ContextAction::BatchRename => many && !in_trash,
             };
             button.set_visible(match action {
                 ContextAction::Restore | ContextAction::EmptyTrash => in_trash,
@@ -320,7 +328,9 @@ impl ContextMenu {
                 | ContextAction::Rename
                 | ContextAction::Delete
                 | ContextAction::Copy
-                | ContextAction::Cut => true,
+                | ContextAction::Cut
+                | ContextAction::Properties => true,
+                ContextAction::BatchRename => !in_trash,
             });
             button.set_sensitive(sensitive);
         }

@@ -16,6 +16,7 @@ use mojia_files_core::entry::{Entry, EntryError, Listing, Read};
 use mojia_files_core::history::History;
 use mojia_files_core::location::Location;
 use mojia_files_core::location::LocationKind;
+use mojia_files_core::search::{SearchEvent, SearchQuery, SearchTask};
 use mojia_files_core::sort::SortSpec;
 
 use crate::filter::HiddenFilter;
@@ -87,6 +88,12 @@ pub struct Tab {
     empty_label: gtk::Label,
     /// `FileManager1` / `--select` 要求打开后选中的 URI。
     pending_select: RefCell<Option<String>>,
+    /// 正在跑的递归搜索。
+    search_task: RefCell<Option<SearchTask>>,
+    /// 搜索模式（列表里是搜索结果，不是目录内容）。
+    searching: Cell<bool>,
+    /// 上次搜索的结论（"找到 N 项 / 扫描 M 项"），状态栏用。
+    search_summary: RefCell<Option<String>>,
     on_change: Box<dyn Fn()>,
     load_started: Cell<Option<Instant>>,
     first_batch_logged: Cell<bool>,
@@ -182,6 +189,9 @@ impl Tab {
             error_label,
             empty_label,
             pending_select: RefCell::new(None),
+            search_task: RefCell::new(None),
+            searching: Cell::new(false),
+            search_summary: RefCell::new(None),
             on_change: Box::new(on_change),
             load_started: Cell::new(None),
             first_batch_logged: Cell::new(false),
@@ -421,6 +431,93 @@ impl Tab {
         selected
     }
 
+    /// 当前是不是搜索模式。
+    pub fn is_searching(&self) -> bool {
+        self.searching.get()
+    }
+
+    /// 上次搜索的结论（状态栏用）。
+    pub fn search_summary(&self) -> Option<String> {
+        self.search_summary.borrow().clone()
+    }
+
+    /// 在当前目录里递归搜索（会取消上一次搜索）。
+    pub fn start_search(self: &Rc<Self>, text: String) {
+        self.search_task.replace(None);
+        self.store.remove_all();
+        self.search_summary.replace(None);
+        self.searching.set(true);
+        self.list.show_location_column(true);
+        self.stack.set_visible_child_name("loading");
+        self.generation.set(self.generation.get() + 1);
+        let generation = self.generation.get();
+        let Some(location) = self.location() else {
+            return;
+        };
+        // "位置"列显示相对搜索根的路径（`proj/src` 比 `file:///tmp/...` 好读）。
+        self.list.set_search_root(location.uri());
+        let query = SearchQuery {
+            root_uri: location.uri().to_string(),
+            text,
+            include_hidden: self.hidden.show_hidden(),
+            limit: SearchQuery::DEFAULT_LIMIT,
+        };
+        let task = SearchTask::start(query);
+        let handle = task.handle();
+        self.search_task.replace(Some(task));
+
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            while let Some(event) = handle.recv().await {
+                let Some(this) = weak.upgrade() else { return };
+                if this.generation.get() != generation || !this.searching.get() {
+                    return;
+                }
+                match event {
+                    SearchEvent::Rows(rows) => {
+                        let items: Vec<FileItem> = rows
+                            .into_iter()
+                            .map(|hit| FileItem::new(hit.entry))
+                            .collect();
+                        let position = this.store.n_items();
+                        this.store.splice(position, 0, &items);
+                        this.stack.set_visible_child_name("content");
+                        this.notify();
+                    }
+                    SearchEvent::End { scanned, truncated } => {
+                        let found = this.store.n_items();
+                        let summary = if truncated {
+                            format!("找到 {found} 项（已达上限，扫描 {scanned} 项）")
+                        } else {
+                            format!("找到 {found} 项（扫描 {scanned} 项）")
+                        };
+                        this.search_summary.replace(Some(summary));
+                        this.update_stack_page();
+                        return;
+                    }
+                    SearchEvent::Failed(error) => {
+                        this.show_error(&error);
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    /// 退出搜索，回到目录内容。
+    pub fn stop_search(self: &Rc<Self>) {
+        if !self.searching.get() {
+            return;
+        }
+        self.search_task.replace(None);
+        self.searching.set(false);
+        self.search_summary.replace(None);
+        self.list.show_location_column(false);
+        if let Some(location) = self.location() {
+            self.show(location);
+        }
+    }
+
     /// 当前是不是在回收站视图里。
     pub fn in_trash(&self) -> bool {
         self.location
@@ -434,6 +531,17 @@ impl Tab {
         if let Some(location) = self.location() {
             self.show(location);
         }
+    }
+
+    /// 全选当前列表里的所有行。
+    pub fn select_all(&self) {
+        let count = self.sort_model.n_items();
+        tracing::debug!(count, "全选");
+        if count == 0 {
+            return;
+        }
+        self.selection.select_range(0, count, true);
+        tracing::debug!(selected = self.selection.selection().size(), "全选后");
     }
 
     /// 按名称前缀找第一行（typeahead）；忽略大小写。
@@ -475,7 +583,10 @@ impl Tab {
     fn update_stack_page(&self) {
         if self.filter_model.n_items() == 0 {
             let hidden = self.store.n_items();
-            if hidden == 0 {
+            if self.searching.get() {
+                self.empty_label.set_text("没有找到匹配项");
+                self.empty_label.set_visible(true);
+            } else if hidden == 0 {
                 self.empty_label.set_visible(false);
             } else {
                 self.empty_label

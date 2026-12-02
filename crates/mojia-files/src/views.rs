@@ -26,6 +26,10 @@ pub const DEFAULT_ZOOM: i32 = 96;
 /// 标签页的 `SortSpec`**，由"排序"菜单驱动，表头不显示箭头（菜单里有高亮）。
 pub struct ListView {
     widget: gtk::ColumnView,
+    /// 搜索结果显示的"位置"列（平时隐藏）。
+    location: gtk::ColumnViewColumn,
+    /// 搜索根（"位置"列显示相对路径用）。
+    search_root: std::rc::Rc<std::cell::RefCell<String>>,
 }
 
 impl ListView {
@@ -33,9 +37,19 @@ impl ListView {
     pub fn widget(&self) -> &gtk::ColumnView {
         &self.widget
     }
+
+    /// 显示/隐藏"位置"列（搜索模式下显示，告诉用户结果在哪个子目录）。
+    pub fn show_location_column(&self, visible: bool) {
+        self.location.set_visible(visible);
+    }
+
+    /// 设搜索根：之后"位置"列显示相对于它的路径。
+    pub fn set_search_root(&self, root: &str) {
+        self.search_root.replace(root.to_string());
+    }
 }
 
-/// 建详情列表（四列）。
+/// 建详情列表（四列 + 搜索时才显示的"位置"列）。
 pub fn list_view(selection: &gtk::MultiSelection) -> ListView {
     let view = gtk::ColumnView::new(Some(selection.clone()));
     view.add_css_class("folder-view");
@@ -60,7 +74,54 @@ pub fn list_view(selection: &gtk::MultiSelection) -> ListView {
     );
     view.append_column(&modified);
 
-    ListView { widget: view }
+    let search_root = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let location = location_column(search_root.clone());
+    location.set_visible(false);
+    view.append_column(&location);
+
+    ListView {
+        widget: view,
+        location,
+        search_root,
+    }
+}
+
+/// "位置"列：命中条目所在目录（搜索模式下才有意义）。
+fn location_column(search_root: std::rc::Rc<std::cell::RefCell<String>>) -> gtk::ColumnViewColumn {
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, object| {
+        let Some(list_item) = object.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        let label = gtk::Label::new(None);
+        label.set_xalign(0.0);
+        label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        label.add_css_class("dim-label");
+        list_item.set_child(Some(&label));
+    });
+    factory.connect_bind(move |_, object| {
+        let Some(list_item) = object.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        let Some(item) = list_item.item().and_downcast::<FileItem>() else {
+            return;
+        };
+        let entry = item.entry();
+        let parent = entry.parent_uri().unwrap_or_default();
+        let root = search_root.borrow().clone();
+        let text = if root.is_empty() {
+            parent
+        } else {
+            mojia_files_core::search::parent_display(&parent, &root)
+        };
+        if let Some(label) = list_item.child().and_downcast::<gtk::Label>() {
+            label.set_text(&text);
+        }
+    });
+    let column = gtk::ColumnViewColumn::new(Some("位置"), Some(factory));
+    column.set_resizable(true);
+    column.set_expand(true);
+    column
 }
 
 /// 建图标网格；`zoom` 是共享的格子尺寸（改它要调 [`set_icon_zoom`] 重装工厂）。

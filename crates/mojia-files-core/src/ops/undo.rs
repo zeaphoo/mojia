@@ -38,6 +38,11 @@ pub enum UndoOp {
         /// 新目录的 URI。
         uri: String,
     },
+    /// 批量重命名（撤销时按相反顺序改回去）。
+    BatchRenamed {
+        /// （原 URI, 现 URI）对。
+        pairs: Vec<(String, String)>,
+    },
     /// 粘贴了一批东西（撤销时把它们删掉）。
     Pasted {
         /// 新建出来的 URI。
@@ -81,6 +86,7 @@ impl UndoJournal {
             UndoOp::Renamed { .. } => "撤销重命名",
             UndoOp::CreatedFolder { .. } => "撤销新建文件夹",
             UndoOp::Pasted { .. } => "撤销粘贴",
+            UndoOp::BatchRenamed { .. } => "撤销批量重命名",
         })
     }
 
@@ -102,6 +108,14 @@ impl UndoJournal {
             UndoOp::Renamed { from_uri, to_uri } => {
                 rename_back_now(&to_uri, &from_uri)?;
                 Ok("已撤销重命名".to_string())
+            }
+            UndoOp::BatchRenamed { pairs } => {
+                let mut done = 0;
+                for (from_uri, to_uri) in pairs.iter().rev() {
+                    rename_back_now(to_uri, from_uri)?;
+                    done += 1;
+                }
+                Ok(format!("已撤销批量重命名（{done} 项）"))
             }
             UndoOp::Pasted { to_uris } => {
                 if to_uris.is_empty() {
@@ -214,6 +228,30 @@ mod tests {
         journal.undo_last_now().expect("撤销");
         assert!(dir.0.join("old.txt").exists());
         assert!(!dir.0.join("new.txt").exists());
+    }
+
+    #[test]
+    fn undoing_a_batch_rename_restores_every_name() {
+        let dir = TempDir::new("batch");
+        std::fs::write(dir.0.join("a.txt"), b"x").expect("写");
+        std::fs::write(dir.0.join("b.txt"), b"x").expect("写");
+        let plan =
+            super::super::batch_rename::plan(&[dir.uri_of("a.txt"), dir.uri_of("b.txt")], "note-#")
+                .expect("排计划");
+        super::super::batch_rename::apply_now(&plan, &crate::ops::transfer::TransferToken::new())
+            .expect("执行");
+        let mut journal = UndoJournal::new(4);
+        journal.record(UndoOp::BatchRenamed {
+            pairs: plan
+                .steps
+                .iter()
+                .map(|step| (step.from_uri.clone(), step.to_uri.clone()))
+                .collect(),
+        });
+        journal.undo_last_now().expect("撤销");
+        assert!(dir.0.join("a.txt").exists());
+        assert!(dir.0.join("b.txt").exists());
+        assert!(!dir.0.join("note-1").exists());
     }
 
     #[test]

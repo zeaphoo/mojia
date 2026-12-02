@@ -39,6 +39,9 @@ pub struct Window {
     pathbar: gtk::Box,
     title_stack: gtk::Stack,
     entry: gtk::Entry,
+    search_entry: gtk::SearchEntry,
+    search_button: gtk::ToggleButton,
+    search_timeout: RefCell<Option<glib::SourceId>>,
     completion: gtk::Popover,
     completion_list: gtk::ListBox,
     completions: RefCell<Vec<Completion>>,
@@ -96,9 +99,14 @@ impl Window {
         completion.set_size_request(480, -1);
         completion.set_child(Some(&completion_scroller));
 
+        let search_entry = gtk::SearchEntry::new();
+        search_entry.set_placeholder_text(Some("在当前文件夹里递归搜索…"));
+        search_entry.set_width_chars(36);
+
         let title_stack = gtk::Stack::new();
         title_stack.add_named(&pathbar, Some("crumbs"));
         title_stack.add_named(&entry, Some("entry"));
+        title_stack.add_named(&search_entry, Some("search"));
         title_stack.set_visible_child_name("crumbs");
         title_stack.set_hexpand(true);
 
@@ -113,6 +121,10 @@ impl Window {
         let hidden_button = gtk::ToggleButton::builder()
             .icon_name("view-reveal-symbolic")
             .tooltip_text("显示隐藏文件 (Ctrl+H)")
+            .build();
+        let search_button = gtk::ToggleButton::builder()
+            .icon_name("system-search-symbolic")
+            .tooltip_text("搜索 (Ctrl+F)")
             .build();
 
         let list_toggle = gtk::ToggleButton::builder()
@@ -140,6 +152,7 @@ impl Window {
         header.pack_start(&up_button);
         header.set_title_widget(Some(&title_stack));
         header.pack_end(&hidden_button);
+        header.pack_end(&search_button);
         header.pack_end(&sort_menu.button);
         header.pack_end(&view_switcher);
         header.pack_end(&reload_button);
@@ -181,6 +194,9 @@ impl Window {
             pathbar,
             title_stack,
             entry,
+            search_entry,
+            search_button,
+            search_timeout: RefCell::new(None),
             completion,
             completion_list,
             completions: RefCell::new(Vec::new()),
@@ -375,6 +391,26 @@ impl Window {
                 ContextAction::NewFolder,
                 Rc::new(|this: &Rc<Window>| this.new_folder()),
             ),
+            (
+                ContextAction::Copy,
+                Rc::new(|this: &Rc<Window>| this.copy_selected(false)),
+            ),
+            (
+                ContextAction::Cut,
+                Rc::new(|this: &Rc<Window>| this.copy_selected(true)),
+            ),
+            (
+                ContextAction::Paste,
+                Rc::new(|this: &Rc<Window>| this.paste()),
+            ),
+            (
+                ContextAction::Properties,
+                Rc::new(|this: &Rc<Window>| this.show_properties()),
+            ),
+            (
+                ContextAction::BatchRename,
+                Rc::new(|this: &Rc<Window>| this.batch_rename()),
+            ),
         ] {
             let weak = Rc::downgrade(this);
             let button = this.context_menu.button(action).clone();
@@ -386,6 +422,27 @@ impl Window {
                 }
             });
         }
+
+        // 搜索：按钮开合 → 搜索栏；输入变化（250ms 防抖）→ 递归搜索。
+        let weak = Rc::downgrade(this);
+        this.search_button.connect_toggled(move |button| {
+            if let Some(this) = weak.upgrade() {
+                this.toggle_search(button.is_active());
+            }
+        });
+        let weak = Rc::downgrade(this);
+        this.search_entry.connect_search_changed(move |entry| {
+            if let Some(this) = weak.upgrade() {
+                let text = entry.text().to_string();
+                this.schedule_search(text);
+            }
+        });
+        let weak = Rc::downgrade(this);
+        this.search_entry.connect_stop_search(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.search_button.set_active(false);
+            }
+        });
 
         // 队列事件：进度进状态栏，结束时刷新列表并写撤销日志。
         {
@@ -435,6 +492,7 @@ impl Window {
             let alt = state.contains(ModifierType::ALT_MASK);
             let ctrl = state.contains(ModifierType::CONTROL_MASK);
             let shift = state.contains(ModifierType::SHIFT_MASK);
+            tracing::trace!(?key, alt, ctrl, shift, "按键");
             match (key, alt, ctrl, shift) {
                 (Key::Left, true, false, _) => {
                     this.go_back();
@@ -507,6 +565,21 @@ impl Window {
                 }
                 (Key::Delete, false, false, true) => {
                     this.delete_selected();
+                    glib::Propagation::Stop
+                }
+                (Key::f | Key::F, false, true, _) => {
+                    this.search_button
+                        .set_active(!this.search_button.is_active());
+                    glib::Propagation::Stop
+                }
+                (Key::a | Key::A, false, true, _) => {
+                    if let Some(tab) = this.active_tab() {
+                        tab.select_all();
+                    }
+                    glib::Propagation::Stop
+                }
+                (Key::i | Key::I, false, true, _) => {
+                    this.show_properties();
                     glib::Propagation::Stop
                 }
                 (Key::n | Key::N, false, true, true) => {
@@ -661,10 +734,12 @@ impl Window {
                     return;
                 };
                 let can_paste = clipboard::has_files(&gtk::prelude::WidgetExt::display(&window));
+                let selected = this_tab.selected();
                 this.context_menu.sync(
-                    !this_tab.selected().is_empty(),
+                    !selected.is_empty(),
                     this_tab.in_trash(),
                     can_paste,
+                    selected.len() > 1,
                 );
                 let origin = gesture
                     .widget()
@@ -858,6 +933,13 @@ impl Window {
             return;
         }
         if let Some(tab) = self.active_tab() {
+            if tab.is_searching() {
+                let summary = tab
+                    .search_summary()
+                    .unwrap_or_else(|| "正在搜索…".to_string());
+                self.status.set_text(&summary);
+                return;
+            }
             self.status
                 .set_text(&items_text(tab.visible_count(), tab.selected_count()));
         } else {
@@ -1069,6 +1151,103 @@ impl Window {
                 });
             },
         );
+    }
+
+    /// 开合搜索栏。
+    fn toggle_search(self: &Rc<Self>, active: bool) {
+        if active {
+            self.title_stack.set_visible_child_name("search");
+            self.search_entry.grab_focus();
+            let text = self.search_entry.text().to_string();
+            if !text.trim().is_empty() {
+                self.schedule_search(text);
+            }
+        } else {
+            self.search_timeout.replace(None);
+            self.title_stack.set_visible_child_name("crumbs");
+            if let Some(tab) = self.active_tab() {
+                tab.stop_search();
+            }
+            self.update_status();
+        }
+    }
+
+    /// 输入防抖 250ms 再搜（每敲一个字都遍历一遍目录太浪费）。
+    fn schedule_search(self: &Rc<Self>, text: String) {
+        if let Some(source) = self.search_timeout.replace(None) {
+            source.remove();
+        }
+        let trimmed = text.trim().to_string();
+        if trimmed.is_empty() {
+            if let Some(tab) = self.active_tab() {
+                tab.stop_search();
+            }
+            self.update_status();
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let source =
+            glib::timeout_add_local_once(std::time::Duration::from_millis(250), move || {
+                let Some(this) = weak.upgrade() else { return };
+                this.search_timeout.replace(None);
+                if let Some(tab) = this.active_tab() {
+                    tab.start_search(trimmed.clone());
+                }
+                this.status.set_text("正在搜索…");
+            });
+        self.search_timeout.replace(Some(source));
+    }
+
+    /// 属性（`Ctrl+I` / 右键菜单）。
+    fn show_properties(self: &Rc<Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let Some(target) = tab.selected().into_iter().next() else {
+            self.status.set_text("先选一个文件再看属性");
+            return;
+        };
+        match ops::inspect::details_now(&target.uri) {
+            Ok(details) => {
+                dialogs::properties_window(&window, &self.dialogs, details);
+            }
+            Err(error) => self.show_op_error(&error),
+        }
+    }
+
+    /// 批量重命名（选中 ≥2 项时可用）。
+    fn batch_rename(self: &Rc<Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let sources: Vec<String> = tab.selected().into_iter().map(|item| item.uri).collect();
+        if sources.len() < 2 {
+            self.status.set_text("批量重命名需要选中至少两个条目");
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        dialogs::batch_rename_window(&window, &self.dialogs, sources, move |plan| {
+            let Some(this) = weak.upgrade() else { return };
+            let pairs: Vec<(String, String)> = plan
+                .steps
+                .iter()
+                .map(|step| (step.from_uri.clone(), step.to_uri.clone()))
+                .collect();
+            glib::spawn_future_local(async move {
+                match ops::batch_rename::apply(plan).await {
+                    Ok(done) => {
+                        this.undo
+                            .borrow_mut()
+                            .record(ops::undo::UndoOp::BatchRenamed { pairs });
+                        this.reload_active();
+                        this.status.set_text(&format!("已重命名 {done} 项"));
+                    }
+                    Err(error) => this.show_op_error(&error),
+                }
+            });
+        });
     }
 
     /// 弹出/卸载一个卷。

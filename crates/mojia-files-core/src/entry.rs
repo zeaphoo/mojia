@@ -120,6 +120,17 @@ impl Entry {
         gio::File::for_uri(&self.uri)
     }
 
+    /// 父目录的 URI（纯字符串操作：`file:///tmp/a/b` → `file:///tmp/a`）。
+    pub fn parent_uri(&self) -> Option<String> {
+        let trimmed = self.uri.trim_end_matches('/');
+        let index = trimmed.rfind('/')?;
+        // `file:///tmp` 的父是 `file:///`，`file:///` 自己没有父。
+        if trimmed[..index].ends_with("://") {
+            return Some(format!("{}/", &trimmed[..index]));
+        }
+        (index > trimmed.find("://")? + 2).then(|| trimmed[..index].to_string())
+    }
+
     /// 首选图标名（视图里的兜底顺序就按这个来）。
     pub fn icon_name(&self) -> Option<&str> {
         self.icon_names.first().map(String::as_str)
@@ -164,6 +175,21 @@ mod tests {
     fn attributes_never_ask_for_thumbnails() {
         assert!(!ATTRIBUTES.contains("thumbnail::"));
         assert!(THUMBNAIL_ATTRIBUTES.contains("thumbnail::path"));
+    }
+
+    #[test]
+    fn parent_uri_is_derived_from_the_uri() {
+        let file = entry(EntryKind::File, "a.txt", Some(1));
+        assert_eq!(file.parent_uri().as_deref(), Some("file:///tmp"));
+        let mut deep = file.clone();
+        deep.uri = "file:///usr/share/icons/x.svg".to_string();
+        assert_eq!(
+            deep.parent_uri().as_deref(),
+            Some("file:///usr/share/icons")
+        );
+        let mut top = file.clone();
+        top.uri = "file:///tmp".to_string();
+        assert_eq!(top.parent_uri().as_deref(), Some("file:///"));
     }
 
     #[test]

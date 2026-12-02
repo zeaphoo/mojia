@@ -19,6 +19,7 @@ pub mod integration;
 pub mod location;
 pub mod ops;
 pub mod places;
+pub mod search;
 pub mod sort;
 pub mod volume;
 

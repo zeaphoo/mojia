@@ -13,10 +13,12 @@
 //! 阻塞的 gio 调用都收在 `*_now` 里；UI 用 `*_async`（内部 `gio::spawn_blocking`），
 //! 所以主循环不会被大目录的删除卡住。
 
+pub mod batch_rename;
 pub mod create;
 pub mod delete;
 pub mod error;
 pub mod guard;
+pub mod inspect;
 pub mod names;
 pub mod rename;
 pub mod transfer;

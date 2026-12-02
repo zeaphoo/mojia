@@ -112,35 +112,36 @@ cargo build
 `scheme = "auto"` 跟随系统深浅色。下一步 T4（单实例 `--tab` / 默认终端注册），
 路线见 [docs/19-terminal-plan.md](docs/19-terminal-plan.md)。
 
-文件管理器 `mojia-files` 的 **F5 完成**（[docs/20](docs/20-file-manager-plan.md)）：
+文件管理器 `mojia-files` 的 **F6 完成**（[docs/20](docs/20-file-manager-plan.md)）：
 GTK4 + `gio`（`gio` 只在 `mojia-files-core` 里，UI 层零 gio 文件系统 API），
-可独立运行的浏览器 + 完整日常操作 + 桌面集成 —— 列表/图标双视图、标签页、地址栏补全、
-排序菜单、typeahead；新建/重命名/回收站（含还原/清空）/永久删除/撤销；
+可独立运行、日常可用的文件管理器 —— 列表/图标双视图、标签页、地址栏补全、排序菜单、
+typeahead、`Ctrl+H`；新建/重命名/回收站（含还原/清空）/永久删除/撤销；
 复制/剪切/粘贴/拖拽 + 传输队列、进度条与取消、冲突对话框；
-**`org.freedesktop.FileManager1`（"在文件夹中显示"）、`--select`、侧栏设备（可卸载）、`.desktop`**。
+**`Ctrl+F` 递归搜索、属性（目录大小可取消）、批量重命名（模板+预览+整批撤销）**；
+`org.freedesktop.FileManager1`、`--select`、侧栏设备、`.desktop`。
 
 ```bash
 cargo run -p mojia-files                          # 主目录
 cargo run -p mojia-files --select ~/notes.txt     # 打开所在目录并选中
 sh scripts/files-sandbox.sh                       # 一次性沙箱里试所有破坏性操作
-cargo test -p mojia-files-core                    # 106 个测试（含回收站真实 IO），不需要 display
+sh scripts/install-files.sh                       # 装成当前用户的文件管理器（~/.local）
+cargo test -p mojia-files-core                    # 128 个测试（含回收站真实 IO），不需要 display
 ```
+
+快捷键一览：`Ctrl+T/W`、`Ctrl+PageUp/Down`、`Ctrl+1/2`、`Ctrl+±/0`、`Ctrl+L`、`Ctrl+F`、
+`Ctrl+H`、`Ctrl+A`、`Ctrl+C/X/V`、`Ctrl+Z`、`Ctrl+I`、`F2`、`Delete`、`Shift+Delete`、
+`Ctrl+Shift+N`、`Alt+←/→/↑`、`F5`。
 
 安全边界（都有测试）：拒绝根/家目录/系统目录、路径不许有 `..`、**不覆盖**同名、
 复制**先暂存再发布**、同卷移动是原子 rename、跨卷移动是"暂存复制→发布→删源"、
 替换是"先挪开再删，失败就放回"、符号链接只动链接本身、回收站失败绝不降级为永久删除、
-删除类操作二次确认。测试与图形验证**全部在临时目录/沙箱 HOME 里**跑。
+删除类操作二次确认、批量重命名**先出计划再动手**（非法名/重名/已存在都在计划阶段拒掉）。
+测试与图形验证**全部在临时目录/沙箱 HOME 里**跑，真实 `~/.local/share/Trash` 全程为 0。
 
-桌面集成：`org.freedesktop.FileManager1` 的 `ShowFolders` / `ShowItems` 已实测
-（私有总线 + `gdbus call` → 打开目录并选中文件）；侧栏"设备"来自 `GVolumeMonitor`，
-可卸载的卷带弹出按钮；`data/applications/org.mojia.Files.desktop` 带
-`MimeType=inode/directory` 与 `DBusActivatable=true`。
-`MOJIA_FILES_NO_DBUS=1` 可关掉 FileManager1；`MOJIA_FILES_DBUS_ADDRESS` 可指定独立总线（测试用）。
+明确没做的（见 docs/20 §21.5）：Tracker 全文搜索、树形列视图、压缩包浏览、
+未挂载卷的 polkit 挂载、拖到文件夹行上（gtk-rs 0.11 无法从控件反查行）。
 
-已知限制（刻意的）：剪贴板的"剪切"语义不跨应用；拖入一律放到当前文件夹；
-名称被别的文件管理器占用时不抢占 `org.freedesktop.FileManager1`。
-
-![F5](docs/images/f5-files.png)
+![F6](docs/images/f6-files.png)
 
 ## 代码结构
 
