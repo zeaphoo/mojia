@@ -977,22 +977,39 @@ F2 开发过程中每次图形操作后都跑了这两条，真实回收站**全
 
 | 场景 | 怎么测 | 结果 |
 |---|---|---|
-| `FileManager1::ShowItems` | 起一条私有总线（`dbus-daemon --session --fork --print-address`），用 `MOJIA_FILES_DBUS_ADDRESS` 让它只把 D-Bus 服务放到那条总线上；`gdbus call … ShowItems ['file://…/target.txt'] ""` | 调用返回 `()`；app 日志 `打开位置 uri=…/dir select=true`；界面打开 `dir` 且 `target.txt` 被选中（截图）|
+| `FileManager1::ShowItems` | `. scripts/private-bus.sh`（仓库自带的私有总线）里起 app，然后 `gdbus call --session --dest org.freedesktop.FileManager1 --object-path /org/freedesktop/FileManager1 --method org.freedesktop.FileManager1.ShowItems "['file://…/target.txt']" ""` | 调用返回 `()`；app 日志 `打开位置 uri=…/dir select=true`；界面打开 `dir` 且 `target.txt` 被选中（截图）|
 | `--select` | `mojia-files --select /tmp/.../other.txt` | 打开 `dir` 并选中 `other.txt`（截图）|
 | 设备侧栏 | 无可见卷时整块隐藏；有卷时列出并可弹出 | 本机只有根分区（不算可见卷）→ 块隐藏，未报错 |
 | `.desktop` | `desktop-file-validate`（若可用）| 语法正确；`MimeType=inode/directory` |
 
-### 20.4 踩过的坑（很重要的一条环境结论）
+### 20.4 踩过的坑（一条容易踩错的环境结论）
 
-**GTK 应用不要放进 `dbus-run-session` 里跑**：在本机实测，`g_application_run()` 在
-`dbus-run-session` 提供的私有总线上会**卡在注册阶段**（`startup`/`activate` 都不触发，
-但名字 `org.mojia.Files` 确实被占用了）。而在真实会话总线上一切正常。
+**在 `dbus-run-session` 里跑 GTK 应用会卡死**：本机实测 `g_application_run()` 停在那里，
+`startup`/`activate` 都不触发（`org.mojia.Files` 名字确实被占用了，说明不是没注册）。
+但在真实会话总线、以及**仓库自带的 `scripts/private-bus.sh`** 下都正常。
 
-所以验证 D-Bus 集成的正确姿势是：**GTK 照常跑（不设/不启动新总线），只给 zbus 服务指一条
-独立总线** —— 这就是 `MOJIA_FILES_DBUS_ADDRESS` 环境变量的用途（也是给测试/沙箱准备的开关）。
-另外 `MOJIA_FILES_NO_DBUS=1` 可以完全关掉 FileManager1，用于无 D-Bus 的环境。
+差别在于总线的配置：`dbus-run-session` 用发行版的 `session.conf`（带 servicedir，
+会去激活 `xdg-desktop-portal` 之类），而 `scripts/private-bus.sh` 显式
+`<allow own="*"/>` 且**不配 servicedir**。
 
-### 20.5 遗留
+所以结论要修正为：**嵌套/沙箱测试用 `scripts/private-bus.sh`，不要用 `dbus-run-session`。**
+F5 的端到端验证就是在这条私有总线上跑的（app 与 FileManager1 同处一条总线）。
+
+另外两个开关（无 D-Bus 环境用）：
+- `MOJIA_FILES_NO_DBUS=1`：完全不注册 FileManager1；
+- `MOJIA_FILES_DBUS_ADDRESS=unix:path=…`：只把 D-Bus 服务放到指定总线（GTK 留在原总线）。
+
+### 20.5 怎么装成默认文件管理器
+
+```bash
+cargo build --release -p mojia-files
+sh scripts/install-files.sh                 # 装到 ~/.local（无需 root）
+sh scripts/install-files.sh --uninstall     # 卸掉
+# 想设成默认（脚本只打印，不替你执行）：
+xdg-mime default org.mojia.Files.desktop inode/directory
+```
+
+### 20.6 遗留
 
 - 未挂载卷的"点击挂载"需要 polkit 交互（`GMountOperation` 的 ask-password 信号），F6；
 - `ShowItemProperties` 现在等价于 `ShowItems`（属性对话框还没做）；

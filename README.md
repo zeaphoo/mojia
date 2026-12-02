@@ -38,7 +38,7 @@
 | [docs/17-compositor-protocols.md](docs/17-compositor-protocols.md) | **合成器补课**：idle-inhibit（修"看视频锁屏"）、最小化、一打日常协议 |
 | [docs/18-input-method.md](docs/18-input-method.md) | **输入法打通**：`text-input-v3` + `input-method-v2`、候选窗、X11 兜底转发 |
 | [docs/19-terminal-plan.md](docs/19-terminal-plan.md) | **终端（mojia-terminal）规划**：VTE 4 选型、可移植档位、gnome-terminal 样式对照、里程碑 T0–T5 |
-| [docs/20-file-manager-plan.md](docs/20-file-manager-plan.md) | **文件管理器（mojia-files）规划**：gio 而非 notify、GridView/ColumnView、Nautilus 46 实测对照、缩略图与操作队列分档、里程碑 F0–F6 |
+| [docs/20-file-manager-plan.md](docs/20-file-manager-plan.md) | **文件管理器（mojia-files）**：规划 + F0–F5 落地记录（gio 只在 core、Nautilus 46 实测对照、操作安全规则与“怎么安全地测”、桌面集成） |
 | [docs/ime/README.md](docs/ime/README.md) | **输入法子系统的完整文档**（引擎、词典、配置、两个前端、安装） |
 
 ## 当前状态
