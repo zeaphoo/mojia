@@ -227,6 +227,12 @@ pub enum ContextAction {
     EmptyTrash,
     /// 新建文件夹。
     NewFolder,
+    /// 复制。
+    Copy,
+    /// 剪切。
+    Cut,
+    /// 粘贴。
+    Paste,
 }
 
 /// 右键菜单：一组按钮，按"选中了几个、在不在回收站"决定可用性。
@@ -254,6 +260,9 @@ impl ContextMenu {
             (ContextAction::Delete, "永久删除…"),
             (ContextAction::EmptyTrash, "清空回收站…"),
             (ContextAction::NewFolder, "新建文件夹…"),
+            (ContextAction::Copy, "复制"),
+            (ContextAction::Cut, "剪切"),
+            (ContextAction::Paste, "粘贴"),
         ] {
             let button = gtk::Button::with_label(label);
             button.add_css_class("flat");
@@ -290,21 +299,28 @@ impl ContextMenu {
     }
 
     /// 按当前状态摆好可用性。
-    pub fn sync(&self, has_selection: bool, in_trash: bool) {
+    pub fn sync(&self, has_selection: bool, in_trash: bool, can_paste: bool) {
         for (action, button) in &self.buttons {
             let sensitive = match action {
                 ContextAction::EmptyTrash => in_trash,
                 ContextAction::Restore => in_trash && has_selection,
                 ContextAction::Delete => has_selection,
-                ContextAction::Open | ContextAction::Rename | ContextAction::Trash => {
-                    has_selection && !in_trash
-                }
+                ContextAction::Open
+                | ContextAction::Rename
+                | ContextAction::Trash
+                | ContextAction::Copy
+                | ContextAction::Cut => has_selection && !in_trash,
                 ContextAction::NewFolder => !in_trash,
+                ContextAction::Paste => can_paste && !in_trash,
             };
             button.set_visible(match action {
                 ContextAction::Restore | ContextAction::EmptyTrash => in_trash,
-                ContextAction::Trash | ContextAction::NewFolder => !in_trash,
-                ContextAction::Open | ContextAction::Rename | ContextAction::Delete => true,
+                ContextAction::Trash | ContextAction::NewFolder | ContextAction::Paste => !in_trash,
+                ContextAction::Open
+                | ContextAction::Rename
+                | ContextAction::Delete
+                | ContextAction::Copy
+                | ContextAction::Cut => true,
             });
             button.set_sensitive(sensitive);
         }

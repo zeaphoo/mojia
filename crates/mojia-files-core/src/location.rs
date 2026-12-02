@@ -235,6 +235,21 @@ impl Location {
     }
 }
 
+/// 把绝对路径转成 `file://` URI（剪贴板里常常只有纯文本路径）。
+///
+/// # Errors
+///
+/// 不是绝对路径、或含有 `\0`。
+pub fn uri_from_path(path: &str) -> Option<String> {
+    let path = Path::new(path);
+    if !path.is_absolute() {
+        return None;
+    }
+    glib::filename_to_uri(path, None::<&str>)
+        .ok()
+        .map(|uri| uri.to_string())
+}
+
 /// 地址栏补全的一项。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Completion {
@@ -420,6 +435,19 @@ mod tests {
         let trash = Location::parse("trash:///").expect("回收站地址应当能解析");
         assert_eq!(trash.kind(), LocationKind::Trash);
         assert_eq!(trash.name(), "回收站");
+    }
+
+    #[test]
+    fn plain_paths_become_uris() {
+        assert_eq!(
+            uri_from_path("/tmp/a b.txt").as_deref(),
+            Some("file:///tmp/a%20b.txt")
+        );
+        assert_eq!(uri_from_path("relative/path"), None);
+        assert_eq!(
+            uri_from_path("/tmp/中文"),
+            Some("file:///tmp/%E4%B8%AD%E6%96%87".to_string())
+        );
     }
 
     #[test]

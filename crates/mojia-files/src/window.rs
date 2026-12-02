@@ -20,6 +20,7 @@ use mojia_files_core::integration;
 use mojia_files_core::location::{complete, resolve_argument, Completion, Location};
 use mojia_files_core::ops;
 
+use crate::clipboard::{self, CutMarker};
 use crate::dialogs::{self, Dialogs};
 use crate::menus::{ContextAction, ContextMenu, SortMenu};
 use crate::sidebar::Sidebar;
@@ -51,6 +52,7 @@ pub struct Window {
     context_menu: ContextMenu,
     sidebar: Sidebar,
     undo: RefCell<ops::undo::UndoJournal>,
+    cut_marker: CutMarker,
     dialogs: Dialogs,
     typeahead: RefCell<(String, Option<Instant>)>,
 }
@@ -188,6 +190,7 @@ impl Window {
             context_menu,
             sidebar,
             undo: RefCell::new(ops::undo::UndoJournal::new(20)),
+            cut_marker: CutMarker::default(),
             dialogs: dialogs::dialogs(),
             typeahead: RefCell::new((String::new(), None)),
         });
@@ -451,6 +454,18 @@ impl Window {
                     this.undo_last();
                     glib::Propagation::Stop
                 }
+                (Key::c | Key::C, false, true, _) => {
+                    this.copy_selected(false);
+                    glib::Propagation::Stop
+                }
+                (Key::x | Key::X, false, true, _) => {
+                    this.copy_selected(true);
+                    glib::Propagation::Stop
+                }
+                (Key::v | Key::V, false, true, _) => {
+                    this.paste();
+                    glib::Propagation::Stop
+                }
                 (Key::Escape, false, false, _) => {
                     if this.title_stack.visible_child_name().as_deref() == Some("entry") {
                         this.hide_address_bar();
@@ -507,6 +522,55 @@ impl Window {
             }
         });
 
+        // 拖出：把当前选中项作为 uri-list 交给别的应用。
+        {
+            let source = gtk::DragSource::new();
+            source.set_actions(gtk::gdk::DragAction::COPY);
+            let weak = Rc::downgrade(self);
+            let this_tab = tab.clone();
+            source.connect_prepare(move |_, _, _| {
+                weak.upgrade()?;
+                let uris: Vec<String> = this_tab
+                    .selected()
+                    .into_iter()
+                    .map(|item| item.uri)
+                    .collect();
+                (!uris.is_empty()).then(|| clipboard::provider(&uris, false))
+            });
+            tab.list().add_controller(source.clone());
+            tab.grid().add_controller(source);
+        }
+
+        // 拖入：目标是当前文件夹（F3 不区分"拖到某个文件夹行上"）。
+        {
+            let target = gtk::DropTarget::new(
+                gtk::gdk::FileList::static_type(),
+                gtk::gdk::DragAction::COPY,
+            );
+            let weak = Rc::downgrade(self);
+            target.connect_drop(move |_, value, _, _| {
+                let Some(this) = weak.upgrade() else {
+                    return false;
+                };
+                let Ok(list) = value.get::<gtk::gdk::FileList>() else {
+                    return false;
+                };
+                let uris: Vec<String> = list
+                    .files()
+                    .iter()
+                    .map(|file| file.uri().to_string())
+                    .filter(|uri| !uri.is_empty())
+                    .collect();
+                if uris.is_empty() {
+                    return false;
+                }
+                this.drop_files(uris);
+                true
+            });
+            tab.list().add_controller(target.clone());
+            tab.grid().add_controller(target);
+        }
+
         // 右键菜单（列表与网格各接一个手势；菜单本身挂在窗口上）。
         for widget in [
             tab.list().clone().upcast::<gtk::Widget>(),
@@ -521,8 +585,12 @@ impl Window {
                 let Some(window) = this.window.upgrade() else {
                     return;
                 };
-                this.context_menu
-                    .sync(!this_tab.selected().is_empty(), this_tab.in_trash());
+                let can_paste = clipboard::has_files(&gtk::prelude::WidgetExt::display(&window));
+                this.context_menu.sync(
+                    !this_tab.selected().is_empty(),
+                    this_tab.in_trash(),
+                    can_paste,
+                );
                 let origin = gesture
                     .widget()
                     .and_then(|widget| {
@@ -922,6 +990,101 @@ impl Window {
                 });
             },
         );
+    }
+
+    /// `Ctrl+C` / `Ctrl+X`：把选中项写进剪贴板。
+    fn copy_selected(self: &Rc<Self>, cut: bool) {
+        let Some(tab) = self.active_tab() else { return };
+        let uris: Vec<String> = tab.selected().into_iter().map(|item| item.uri).collect();
+        if uris.is_empty() {
+            self.status.set_text("没有选中项");
+            return;
+        }
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let display = gtk::prelude::WidgetExt::display(&window);
+        clipboard::write(&display, &uris, cut);
+        if cut {
+            self.cut_marker.mark(&uris);
+        } else {
+            self.cut_marker.clear();
+        }
+        self.status.set_text(&format!(
+            "已{} {} 项",
+            if cut { "剪切" } else { "复制" },
+            uris.len()
+        ));
+    }
+
+    /// `Ctrl+V`：把剪贴板里的文件复制/移动进当前文件夹。
+    ///
+    /// 只有**我们自己**剪过的那批才是"移动"，其余一律复制（见 `clipboard.rs`）。
+    fn paste(self: &Rc<Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        if tab.in_trash() {
+            self.status.set_text("回收站里不能粘贴");
+            return;
+        }
+        let Some(location) = tab.location() else {
+            return;
+        };
+        let destination = location.uri().to_string();
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let display = gtk::prelude::WidgetExt::display(&window);
+
+        let weak = Rc::downgrade(self);
+        clipboard::read(&display, move |files| {
+            let Some(this) = weak.upgrade() else { return };
+            if files.uris.is_empty() {
+                this.status.set_text("剪贴板里没有文件");
+                return;
+            }
+            let mode = if this.cut_marker.matches(&files.uris) {
+                ops::transfer::TransferMode::Move
+            } else {
+                ops::transfer::TransferMode::Copy
+            };
+            let sources = files.uris.clone();
+            let destination = destination.clone();
+            let marker = this.cut_marker.clone();
+            glib::spawn_future_local(async move {
+                let report = ops::transfer::transfer(sources, destination, mode).await;
+                if mode == ops::transfer::TransferMode::Move && !report.cancelled {
+                    marker.clear();
+                }
+                let message = report.summary(mode);
+                if let Some(tab) = this.active_tab() {
+                    tab.reload();
+                }
+                this.status.set_text(&message);
+            });
+        });
+    }
+
+    /// 拖放进来的文件：复制到当前文件夹。
+    fn drop_files(self: &Rc<Self>, uris: Vec<String>) {
+        let Some(tab) = self.active_tab() else { return };
+        if tab.in_trash() || uris.is_empty() {
+            return;
+        }
+        let Some(location) = tab.location() else {
+            return;
+        };
+        let destination = location.uri().to_string();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let report =
+                ops::transfer::transfer(uris, destination, ops::transfer::TransferMode::Copy).await;
+            let Some(this) = weak.upgrade() else { return };
+            let message = report.summary(ops::transfer::TransferMode::Copy);
+            if let Some(tab) = this.active_tab() {
+                tab.reload();
+            }
+            this.status.set_text(&message);
+        });
     }
 
     /// 回收站视图里的"还原"。

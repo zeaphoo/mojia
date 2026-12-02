@@ -19,6 +19,7 @@ pub mod error;
 pub mod guard;
 pub mod names;
 pub mod rename;
+pub mod transfer;
 pub mod trash;
 pub mod undo;
 

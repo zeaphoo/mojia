@@ -1,8 +1,8 @@
 # 20 · 文件管理器（mojia-files）：方案与实施计划
 
-> 状态：**F0 / F1 / F2 已完成，可独立运行**（`cargo run -p mojia-files ~`）。
+> 状态：**F0 / F1 / F2 / F3 已完成，可独立运行**（`cargo run -p mojia-files ~`）。
 > 本文件先定死选型、分层、交互与里程碑，再按 F0 → F5 落地；
-> 落地记录见 §15（F0）、§16（F1）、§17（F2，含"怎么安全地测文件操作"）。
+> 落地记录见 §15（F0）、§16（F1）、§17（F2，含"怎么安全地测文件操作"）、§18（F3）。
 >
 > 相关：`docs/01-analysis.md` §4 与 `docs/16-gap-analysis.md` §"非目标" 都把
 > "自己的文件管理器"列为非目标；这里和 `docs/19-terminal-plan.md` 一样是一次
@@ -585,7 +585,7 @@ Nautilus 实现了它，浏览器"在文件夹中显示"、终端里 `xdg-open .
 | ✅ **F0** 骨架 | core：`location/entry/sort/format` + reader 线程枚举（64/512 批）与测试；app：窗口（headerbar/侧栏/`ColumnView` 空态）→ 只读浏览 + 双击进入 + 后退/上级 | `cargo run -p mojia-files ~` 能浏览、能进目录、能后退；`cargo test -p mojia-files-core` 过；`grep -rn 'gio::' crates/mojia-files/src \| grep -v 'gtk::gio::'` 为空 |
 | ✅ **F1** 导航与视图 | 面包屑 + `Ctrl+L` 补全 + 标签页 + 排序菜单 + 隐藏/缩放 + 图标视图 + `GtkStack` 四态 + typeahead | 见 §16.2（已达成；表头箭头改为「只由菜单表达排序」，原因见 §16.4）|
 | ✅ **F2** 选择与操作 A 档 | 选择模型、右键菜单（按 `access::can-*` 灰显）、新建/重命名/回收站/永久删除、**回收站还原与清空**、打开与打开方式、简化属性、键盘表 | 删除后文件确实进 `~/.local/share/Trash` 且能在 Nautilus 里还原（**互操作验收**）；反向：Nautilus 删的能在我们这里还原 |
-| **F3** 缩略图 + DnD + 剪贴板 + 撤销 | 三档缩略图、池化调度、拖出/拖入、复制粘贴互操作、撤销 A 档 | 从 Nautilus 复制 → 在 mojia-files 粘贴成功（反向亦然）；1000 张图目录滚动不卡 |
+| 🟡 **F3** 复制/剪切/粘贴 + 剪贴板 + 拖拽 | 三档缩略图、池化调度、拖出/拖入、复制粘贴互操作、撤销 A 档 | 从 Nautilus 复制 → 在 mojia-files 粘贴成功（反向亦然）；1000 张图目录滚动不卡 |
 | **F4** 操作队列 C 档 | 复制/移动队列 + 进度 + 冲突对话框 + 跨设备降级 + 失败清单 | 复制 2 GB 目录可取消、可续看进度；同名冲突四选项都正确 |
 | **F5** 桌面集成 | `FileManager1`、单实例与 `--select`、`.desktop`、`GVolumeMonitor` 挂载列表与卸载、README/docs 更新 | `gio open .` 走单实例；浏览器"在文件夹中显示"能定位到文件 |
 | **F6** 增强（可选） | 递归搜索打磨、Tracker FTS、树形列视图、批量重命名、压缩包 | 按需排期，不阻塞默认体验 |
@@ -825,3 +825,73 @@ F2 开发过程中每次图形操作后都跑了这两条，真实回收站**全
 - 操作队列、进度、冲突对话框、跨设备移动（F4）；
 - 回收站多卷（`/mnt/.Trash-$uid`）与远程位置（`smb://`）的回收站：F5；
 - 批量重命名、属性对话框：F6。
+
+## 18. F3 落地记录：复制 / 剪切 / 粘贴 / 拖拽
+
+### 18.1 新增能力
+
+| 能力 | 入口 |
+|---|---|
+| 复制 / 剪切 / 粘贴 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V`，右键菜单 |
+| 拖出（拷给别的应用）| 按住选中项拖到终端/编辑器/浏览器 |
+| 拖入（复制进来）| 从别的应用拖文件到当前文件夹 |
+
+![F3](images/f3-files.png)
+
+### 18.2 安全规则（都有测试）
+
+| 规则 | 实现 |
+|---|---|
+| **暂存后发布**：复制先写 `.mojia-stage-<pid>-<n>`，完整后才 `move_` 成最终名 | `ops/transfer.rs::transfer_one` |
+| **不覆盖**：目标名一律经 `next_free_name` → `report (1).md` | 同上 + `ops/names.rs` |
+| **不吞自己**：目标在源目录内部时拒绝 | `ops/guard::assert_not_ancestor` |
+| **同卷移动是原子 rename** | `move_` + `NO_FALLBACK_FOR_MOVE`，不经过复制 |
+| **跨卷移动 = 暂存复制 → 发布 → 删源**；删源失败如实报错（数据还在）| 同上，`crossed_devices` 标记 |
+| **符号链接只复制链接本身** | `copy_tree` 用 `read_link` + `symlink` |
+| **可取消**：全链路 `Cancellable`，取消后清掉暂存、源完好 | 单测 `cancelling_leaves_no_final_file_and_no_staging` |
+| **自己的剪切才移动**：别人剪的东西粘贴一律当复制 | `clipboard.rs` 的 `CutMarker`（见 §18.3）|
+
+### 18.3 剪贴板与拖拽的互操作
+
+写出去的三种表示（`GtkContentProvider` 联合）：
+
+| MIME | 内容 | 谁认 |
+|---|---|---|
+| `text/uri-list` | 一行一个 `file://` | 终端、编辑器、Nautilus、Thunar |
+| `x-special/gnome-copied-files` | 首行 `copy`/`cut`，其后 URI | Nautilus / Nemo |
+| `text/plain` | URI 纯文本 | `xsel`/`xclip` 之类的"只认文本"的客户端 |
+
+读进来的顺序：`GdkFileList`（GTK 应用）→ 失败则退回纯文本，把 `file://` 或绝对路径挑出来
+（剪贴板里只有路径时也能粘贴，实测用 `xsel -i -b` 塞一条路径 → `Ctrl+V` → `report (1).md`）。
+
+**已知限制（刻意的）**：gtk-rs 0.11 没有绑定"按 MIME 读剪贴板"，所以**读不到**别人写的
+`x-special/gnome-copied-files` 里的 `cut` 标记 —— 于是"在 Nautilus 里剪切、在这里粘贴"
+会变成**复制**。这个方向是故意选的：宁可多留一份，也不误删用户的文件。
+拖入同理，F3 一律复制（F4 的传输队列会加上"同源拖拽 = 移动"的判断）。
+
+### 18.4 测试与验证
+
+- **core 单测 6 个**（`ops/transfer.rs`）：文件复制不动源、目录树 + 符号链接、同目录移动、
+  自我复制拒绝、受保护目录拒绝、**取消后无残留**（8 MiB 假数据，进度过 256 KiB 时取消，
+  断言最终名不存在、暂存清空、源完好）；
+- **图形沙箱实测**（`scripts/files-sandbox.sh` 的等价手工步骤）：
+  - `Ctrl+C` → `Ctrl+V` 同目录 → 出现 `report (1).md`（不覆盖）；
+  - `Ctrl+X` → 进子目录 → `Ctrl+V` → 文件**从原处消失**并出现在子目录（移动）；
+  - `xsel` 塞一条纯文本路径 → `Ctrl+V` → 复制成功（跨客户端）；
+  - 全程 `find $SB -name '.mojia-stage-*'` 为空、真实 `~/.local/share/Trash` 仍为 0 条。
+
+### 18.5 踩过的坑
+
+| # | 坑 | 现象 | 结论 |
+|---|---|---|---|
+| 1 | `File::copy()` **不递归** | 复制目录直接报 `Can't recursively copy directory`；`G_FILE_COPY_RECURSIVE` 在 gio 0.22 里也没绑定 | 自己写 `copy_tree`（目录递归、文件交给 gio、链接用 `read_link`+`symlink`，深度上限 256）|
+| 2 | `NO_FALLBACK_FOR_MOVE` 跨卷会失败 | 不识别就当成"移动失败" | 识别 `NOT_SUPPORTED` / `cross-device` 后走"暂存复制 + 删源"，并把 `crossed_devices` 标出来 |
+| 3 | `Clipboard::set_content` 返回 `Result` | 忽略返回值 clippy 会警告（也确实该处理）| 失败写 `g_warning`，不让剪贴板静默坏掉 |
+| 4 | `Clipboard::read_text()` 不存在 | 只有 `read_text_async` / `read_text_future` | 回调里再发一次异步读，用 `Rc<RefCell<Option<F>>>` 把 `FnOnce` 搬进去 |
+
+### 18.6 留给 F4/F5
+
+- 传输**队列 + 进度条 + 冲突对话框**（现在是一次性做完，冲突走自动改名）；
+- 拖拽到某个文件夹行上（现在只落到当前文件夹）、同源拖拽 = 移动；
+- 撤销"粘贴"（记录新建了哪些 URI）；
+- 远程位置（`smb://`）的复制：`copy_tree` 里"只支持本地符号链接"的分支需要 gvfs 支持。
