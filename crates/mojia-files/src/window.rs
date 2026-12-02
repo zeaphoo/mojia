@@ -23,6 +23,7 @@ use mojia_files_core::ops;
 use crate::clipboard::{self, CutMarker};
 use crate::dialogs::{self, Dialogs};
 use crate::menus::{ContextAction, ContextMenu, SortMenu};
+use crate::queue::{Job, Queue, QueueEvent};
 use crate::sidebar::Sidebar;
 use crate::tab::{Tab, ViewMode};
 use crate::views::{DEFAULT_ZOOM, ICON_ZOOMS};
@@ -52,6 +53,7 @@ pub struct Window {
     context_menu: ContextMenu,
     sidebar: Sidebar,
     undo: RefCell<ops::undo::UndoJournal>,
+    queue: Rc<Queue>,
     cut_marker: CutMarker,
     dialogs: Dialogs,
     typeahead: RefCell<(String, Option<Instant>)>,
@@ -129,6 +131,7 @@ impl Window {
 
         let sort_menu = SortMenu::new();
         let context_menu = ContextMenu::new();
+        let queue = Queue::new();
 
         let header = gtk::HeaderBar::new();
         header.pack_start(&back_button);
@@ -152,6 +155,7 @@ impl Window {
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         content.append(&notebook);
         content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        content.append(queue.widget());
         content.append(&status);
 
         let sidebar = Sidebar::new();
@@ -190,6 +194,7 @@ impl Window {
             context_menu,
             sidebar,
             undo: RefCell::new(ops::undo::UndoJournal::new(20)),
+            queue: queue.clone(),
             cut_marker: CutMarker::default(),
             dialogs: dialogs::dialogs(),
             typeahead: RefCell::new((String::new(), None)),
@@ -361,6 +366,43 @@ impl Window {
             });
         }
 
+        // 队列事件：进度进状态栏，结束时刷新列表并写撤销日志。
+        {
+            let weak = Rc::downgrade(this);
+            this.queue.connect(move |event| {
+                let Some(this) = weak.upgrade() else { return };
+                match event {
+                    QueueEvent::Progress { done, total, name } => {
+                        let text = if total > 0 {
+                            #[allow(clippy::cast_precision_loss)]
+                            let percent = (done as f64 / total as f64 * 100.0).round();
+                            format!("正在传输：{name}（{percent:.0}%）")
+                        } else {
+                            format!("正在传输：{name}")
+                        };
+                        this.status.set_text(&text);
+                    }
+                    QueueEvent::Finished { report, mode } => {
+                        if mode == ops::transfer::TransferMode::Copy && !report.cancelled {
+                            let created: Vec<String> =
+                                report.done.iter().map(|item| item.to_uri.clone()).collect();
+                            if !created.is_empty() {
+                                this.undo
+                                    .borrow_mut()
+                                    .record(ops::undo::UndoOp::Pasted { to_uris: created });
+                            }
+                        }
+                        let message = report.summary(mode);
+                        if let Some(tab) = this.active_tab() {
+                            tab.reload();
+                        }
+                        this.status.set_text(&message);
+                    }
+                    QueueEvent::Idle => this.update_status(),
+                }
+            });
+        }
+
         // 键盘。
         let keys = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(&this.clone());
@@ -523,7 +565,11 @@ impl Window {
         });
 
         // 拖出：把当前选中项作为 uri-list 交给别的应用。
-        {
+        //
+        // 注意：一个 `GtkEventController` 只能挂到一个控件上（挂第二个会触发
+        // "controller_get_widget == NULL" 的断言），所以列表和网格各建一个。
+        let views: [gtk::Widget; 2] = [tab.list().clone().upcast(), tab.grid().clone().upcast()];
+        for view in &views {
             let source = gtk::DragSource::new();
             source.set_actions(gtk::gdk::DragAction::COPY);
             let weak = Rc::downgrade(self);
@@ -537,17 +583,17 @@ impl Window {
                     .collect();
                 (!uris.is_empty()).then(|| clipboard::provider(&uris, false))
             });
-            tab.list().add_controller(source.clone());
-            tab.grid().add_controller(source);
+            view.add_controller(source);
         }
 
-        // 拖入：目标是当前文件夹（F3 不区分"拖到某个文件夹行上"）。
-        {
+        // 拖入：目标是当前文件夹（F4 仍不区分"拖到某个文件夹行上"，见 docs/20 §19.5）。
+        for view in &views {
             let target = gtk::DropTarget::new(
                 gtk::gdk::FileList::static_type(),
                 gtk::gdk::DragAction::COPY,
             );
             let weak = Rc::downgrade(self);
+            let this_tab = tab.clone();
             target.connect_drop(move |_, value, _, _| {
                 let Some(this) = weak.upgrade() else {
                     return false;
@@ -561,14 +607,22 @@ impl Window {
                     .map(|file| file.uri().to_string())
                     .filter(|uri| !uri.is_empty())
                     .collect();
-                if uris.is_empty() {
+                if uris.is_empty() || this_tab.in_trash() {
                     return false;
                 }
-                this.drop_files(uris);
+                // F4：落到当前文件夹。"拖到某个文件夹行上"需要把控件反查成行，
+                // 而 gtk4-rs 0.11 的 `ColumnViewCell` 是 `GtkListItem`（不是 Widget），
+                // 没有受支持的映射 —— 见 docs/20 §19.5。
+                let Some(destination) = this_tab
+                    .location()
+                    .map(|location| location.uri().to_string())
+                else {
+                    return false;
+                };
+                this.drop_files(uris, destination);
                 true
             });
-            tab.list().add_controller(target.clone());
-            tab.grid().add_controller(target);
+            view.add_controller(target);
         }
 
         // 右键菜单（列表与网格各接一个手势；菜单本身挂在窗口上）。
@@ -778,6 +832,10 @@ impl Window {
     }
 
     fn update_status(&self) {
+        // 传输进行中时状态栏归队列管，别被"共 N 项"盖掉。
+        if self.queue.is_busy() {
+            return;
+        }
         if let Some(tab) = self.active_tab() {
             self.status
                 .set_text(&items_text(tab.visible_count(), tab.selected_count()));
@@ -1048,42 +1106,61 @@ impl Window {
                 ops::transfer::TransferMode::Copy
             };
             let sources = files.uris.clone();
-            let destination = destination.clone();
-            let marker = this.cut_marker.clone();
-            glib::spawn_future_local(async move {
-                let report = ops::transfer::transfer(sources, destination, mode).await;
-                if mode == ops::transfer::TransferMode::Move && !report.cancelled {
-                    marker.clear();
-                }
-                let message = report.summary(mode);
-                if let Some(tab) = this.active_tab() {
-                    tab.reload();
-                }
-                this.status.set_text(&message);
-            });
+            if mode == ops::transfer::TransferMode::Move {
+                this.cut_marker.clear();
+            }
+            this.start_transfer(sources, destination, mode);
         });
     }
 
     /// 拖放进来的文件：复制到当前文件夹。
-    fn drop_files(self: &Rc<Self>, uris: Vec<String>) {
-        let Some(tab) = self.active_tab() else { return };
-        if tab.in_trash() || uris.is_empty() {
+    fn drop_files(self: &Rc<Self>, uris: Vec<String>, destination: String) {
+        if uris.is_empty() {
             return;
         }
-        let Some(location) = tab.location() else {
+        self.start_transfer(uris, destination, ops::transfer::TransferMode::Copy);
+    }
+
+    /// 入队：先扫冲突，再决定要不要弹"冲突怎么办"。
+    fn start_transfer(
+        self: &Rc<Self>,
+        sources: Vec<String>,
+        destination: String,
+        mode: ops::transfer::TransferMode,
+    ) {
+        if sources.is_empty() {
+            return;
+        }
+        let conflicts = ops::transfer::conflicts(&sources, &destination);
+        let job = |policy| Job {
+            sources: sources.clone(),
+            destination: destination.clone(),
+            mode,
+            policy,
+        };
+        if conflicts.is_empty() {
+            self.queue.push(job(ops::transfer::ConflictPolicy::Rename));
+            return;
+        }
+        let Some(window) = self.window.upgrade() else {
             return;
         };
-        let destination = location.uri().to_string();
+        let examples = conflicts
+            .iter()
+            .take(3)
+            .map(|conflict| conflict.name.clone())
+            .collect::<Vec<_>>()
+            .join("、");
         let weak = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let report =
-                ops::transfer::transfer(uris, destination, ops::transfer::TransferMode::Copy).await;
-            let Some(this) = weak.upgrade() else { return };
-            let message = report.summary(ops::transfer::TransferMode::Copy);
-            if let Some(tab) = this.active_tab() {
-                tab.reload();
+        dialogs::choose_conflict(&window, conflicts.len(), &examples, move |policy| {
+            if let Some(this) = weak.upgrade() {
+                this.queue.push(Job {
+                    sources: sources.clone(),
+                    destination: destination.clone(),
+                    mode,
+                    policy,
+                });
             }
-            this.status.set_text(&message);
         });
     }
 

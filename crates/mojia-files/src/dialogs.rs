@@ -103,6 +103,42 @@ pub fn text_dialog(
     handle
 }
 
+/// 冲突对话框：目标处已有同名文件时问"怎么办"。
+///
+/// 三个选项对应 `core` 的 `ConflictPolicy`；`全部应用` 的语义就是"这一次选择对
+/// 本批所有冲突都生效"（队列是串行的，逐条问会把界面拖成弹窗地狱）。
+pub fn choose_conflict(
+    parent: &impl IsA<gtk::Window>,
+    count: usize,
+    examples: &str,
+    on_choice: impl Fn(mojia_files_core::ops::transfer::ConflictPolicy) + 'static,
+) {
+    use mojia_files_core::ops::transfer::ConflictPolicy;
+    let dialog = gtk::AlertDialog::builder()
+        .message(format!("有 {count} 个同名文件"))
+        .detail(format!(
+            "{examples}\n\n选「重命名」最安全：新文件会变成 name (1).ext。"
+        ))
+        .buttons(["取消", "跳过", "替换", "重命名"])
+        .cancel_button(0)
+        .default_button(3)
+        .modal(true)
+        .build();
+    let choice = RefCell::new(Some(on_choice));
+    dialog.choose(Some(parent), gtk::gio::Cancellable::NONE, move |result| {
+        let policy = match result {
+            Ok(1) => Some(ConflictPolicy::Skip),
+            Ok(2) => Some(ConflictPolicy::Replace),
+            Ok(3) => Some(ConflictPolicy::Rename),
+            _ => None,
+        };
+        let Some(policy) = policy else { return };
+        if let Some(callback) = choice.borrow_mut().take() {
+            callback(policy);
+        }
+    });
+}
+
 /// 二次确认；用户点了确认才执行 `on_accept`。
 pub fn confirm(
     parent: &impl IsA<gtk::Window>,

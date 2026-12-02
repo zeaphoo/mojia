@@ -14,6 +14,7 @@ mod dialogs;
 mod filter;
 mod menus;
 mod model;
+mod queue;
 mod sidebar;
 mod sorter;
 mod tab;

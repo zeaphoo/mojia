@@ -112,31 +112,32 @@ cargo build
 `scheme = "auto"` 跟随系统深浅色。下一步 T4（单实例 `--tab` / 默认终端注册），
 路线见 [docs/19-terminal-plan.md](docs/19-terminal-plan.md)。
 
-文件管理器 `mojia-files` 的 **F3 完成**（[docs/20](docs/20-file-manager-plan.md)）：
+文件管理器 `mojia-files` 的 **F4 完成**（[docs/20](docs/20-file-manager-plan.md)）：
 GTK4 + `gio`（`gio` 只在 `mojia-files-core` 里，UI 层零 gio 文件系统 API），
-可独立运行的浏览器 + 基础文件操作 + 复制/剪切/粘贴/拖拽 —— 列表/图标双视图、标签页、
-地址栏补全、排序菜单、typeahead、`Ctrl+H`、前进/后退/上级；新建、重命名、回收站
-（含还原/清空）、永久删除、`Ctrl+Z` 撤销；`Ctrl+C/X/V`、拖出到别的应用、拖入复制。
+可独立运行的浏览器 + 完整的日常文件操作 —— 列表/图标双视图、标签页、地址栏补全、
+排序菜单、typeahead；新建/重命名/回收站（含还原/清空）/永久删除/撤销；
+复制/剪切/粘贴/拖拽 + **传输队列、进度条与取消、冲突对话框（跳过/替换/重命名）**。
 
 ```bash
 cargo run -p mojia-files                    # 主目录
 sh scripts/files-sandbox.sh                 # 一次性沙箱里试所有破坏性操作
-cargo test -p mojia-files-core              # 97 个测试（含回收站真实 IO），不需要 display
+cargo test -p mojia-files-core              # 103 个测试（含回收站真实 IO），不需要 display
 ```
 
-安全边界（都有测试）：拒绝根/家目录/系统目录、路径不许有 `..`、**不覆盖**同名
-（`name (1).ext`）、复制**先暂存再发布**（中断不留半个文件）、同卷移动是原子 rename、
-跨卷移动是"暂存复制→发布→删源"、符号链接只动链接本身、回收站失败绝不降级为永久删除、
-删除类操作二次确认、撤销只覆盖语义明确的三类操作。
+安全边界（都有测试）：拒绝根/家目录/系统目录、路径不许有 `..`、**不覆盖**同名、
+复制**先暂存再发布**（中断/取消不留半个文件）、同卷移动是原子 rename、跨卷移动是
+"暂存复制→发布→删源"、替换是"先挪开再删，失败就放回"、符号链接只动链接本身、
+回收站失败绝不降级为永久删除、删除类操作二次确认、撤销只覆盖语义明确的四类操作。
 测试与图形验证**全部在临时目录/沙箱 HOME 里**跑，真实 `~/.local/share/Trash` 全程为 0。
 
 快捷键：`Ctrl+T/W`、`Ctrl+PageUp/Down`、`Ctrl+1/2`、`Ctrl+±/0`、`Ctrl+L`、`Ctrl+H`、
 `Ctrl+C/X/V`、`Ctrl+Z`、`F2`、`Delete`、`Shift+Delete`、`Ctrl+Shift+N`、`Alt+←/→/↑`、`F5`。
 
-已知限制（刻意的）：剪贴板的"剪切"语义不跨应用（gtk-rs 0.11 无法按 MIME 读剪贴板），
-别人剪的东西粘贴一律当复制；拖入也一律复制。下一步 F4：传输队列 + 进度 + 冲突对话框。
+已知限制（刻意的）：剪贴板的"剪切"语义不跨应用；拖入一律放到当前文件夹
+（拖到文件夹行上要 gtk-rs 支持从控件反查行，见 docs/20 §19.4）。
+下一步 F5：`FileManager1`、单实例 `--select`、挂载列表、桌面集成。
 
-![F3](docs/images/f3-files.png)
+![F4](docs/images/f4-files.png)
 
 ## 代码结构
 

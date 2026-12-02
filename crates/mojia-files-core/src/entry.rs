@@ -15,7 +15,7 @@ pub mod classify;
 pub mod enumerate;
 pub mod info;
 
-pub use enumerate::{read_all, EntryError, EntryErrorKind, Listing, ListingHandle, Read};
+pub use enumerate::{block_on, read_all, EntryError, EntryErrorKind, Listing, ListingHandle, Read};
 pub use info::entry_from_info;
 
 /// 枚举一个文件夹时请求的属性。

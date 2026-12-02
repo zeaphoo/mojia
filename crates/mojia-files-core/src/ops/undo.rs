@@ -38,6 +38,11 @@ pub enum UndoOp {
         /// 新目录的 URI。
         uri: String,
     },
+    /// 粘贴了一批东西（撤销时把它们删掉）。
+    Pasted {
+        /// 新建出来的 URI。
+        to_uris: Vec<String>,
+    },
 }
 
 /// 撤销日志（有容量上限，先进先出）。
@@ -75,6 +80,7 @@ impl UndoJournal {
             UndoOp::Trashed { .. } => "还原删除",
             UndoOp::Renamed { .. } => "撤销重命名",
             UndoOp::CreatedFolder { .. } => "撤销新建文件夹",
+            UndoOp::Pasted { .. } => "撤销粘贴",
         })
     }
 
@@ -96,6 +102,16 @@ impl UndoJournal {
             UndoOp::Renamed { from_uri, to_uri } => {
                 rename_back_now(&to_uri, &from_uri)?;
                 Ok("已撤销重命名".to_string())
+            }
+            UndoOp::Pasted { to_uris } => {
+                if to_uris.is_empty() {
+                    return Err(OpError::new(OpErrorKind::Other, "没有可撤销的粘贴"));
+                }
+                let report = delete_items_now(&to_uris);
+                if let Some((_, error)) = report.failed.into_iter().next() {
+                    return Err(error);
+                }
+                Ok(format!("已撤销粘贴（删除 {} 项）", to_uris.len()))
             }
             UndoOp::CreatedFolder { uri } => {
                 let folder = gio::File::for_uri(&uri);
@@ -198,6 +214,18 @@ mod tests {
         journal.undo_last_now().expect("撤销");
         assert!(dir.0.join("old.txt").exists());
         assert!(!dir.0.join("new.txt").exists());
+    }
+
+    #[test]
+    fn undoing_a_paste_deletes_what_it_created() {
+        let dir = TempDir::new("paste");
+        std::fs::write(dir.0.join("pasted.txt"), b"x").expect("写");
+        let mut journal = UndoJournal::new(4);
+        journal.record(UndoOp::Pasted {
+            to_uris: vec![dir.uri_of("pasted.txt")],
+        });
+        journal.undo_last_now().expect("撤销");
+        assert!(!dir.0.join("pasted.txt").exists());
     }
 
     #[test]
