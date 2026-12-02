@@ -14,3 +14,7 @@ async-channel = "2"
 thiserror = { workspace = true }
 serde = { workspace = true }
 toml = "0.8"
+# FileManager1 服务端（和 Shell 一样用 zbus，不用 gio::DBus）
+zbus = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }

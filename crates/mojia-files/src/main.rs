@@ -31,6 +31,7 @@ const USAGE: &str = "\
 用法：mojia-files [选项] [目录或文件]
 
 选项：
+  --select FILE    打开 FILE 所在的目录并选中它（供 FileManager1 / 桌面集成调用）
   -h, --help       显示这段帮助
   -v, --version    显示版本
 ";
@@ -45,11 +46,25 @@ fn main() -> glib::ExitCode {
         println!("mojia-files {}", env!("CARGO_PKG_VERSION"));
         return glib::ExitCode::SUCCESS;
     }
-    let initial = args
-        .iter()
-        .find(|arg| !arg.starts_with('-'))
-        .and_then(|arg| resolve_argument(arg).ok())
-        .unwrap_or_else(Location::home);
+    // `--select FILE`：打开父目录并选中；其余位置参数按目录（或文件的父目录）处理。
+    let select = args.iter().any(|arg| arg == "--select");
+    let mut start_select: Option<String> = None;
+    let positional = if select {
+        let file = args
+            .iter()
+            .skip_while(|arg| *arg != "--select")
+            .nth(1)
+            .cloned();
+        start_select = file
+            .as_deref()
+            .and_then(mojia_files_core::location::uri_from_path);
+        file.and_then(|path| resolve_argument(&path).ok())
+    } else {
+        args.iter()
+            .find(|arg| !arg.starts_with('-'))
+            .and_then(|arg| resolve_argument(arg).ok())
+    };
+    let initial = positional.unwrap_or_else(Location::home);
 
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -60,16 +75,35 @@ fn main() -> glib::ExitCode {
     // 后台预热 MIME 数据库：首批行不必等它（见 core::warm_up 的注释）。
     mojia_files_core::warm_up();
 
+    // FileManager1 的请求从 D-Bus 线程来，转进主循环处理。
+    let (requests_sender, requests_receiver) = async_channel::unbounded();
+    if std::env::var("MOJIA_FILES_NO_DBUS").is_err() {
+        mojia_files_core::integration::filemanager1::serve(requests_sender);
+    }
+
     let app = gtk::Application::builder().application_id(APP_ID).build();
     app.connect_startup(|_| load_style());
     app.connect_activate(move |app| {
         // GApplication 默认单实例：第二次启动会激活已有进程的这个回调。
-        if let Some(existing) = app.active_window() {
+        if let Some(existing) = app.active_window().and_downcast::<gtk::ApplicationWindow>() {
             existing.present();
             return;
         }
         let editor = window::Window::new(app, initial.clone());
         editor.present();
+        if let Some(uri) = start_select.clone() {
+            editor.show_files(vec![uri], true);
+        }
+
+        // D-Bus 请求：一直等在主循环里。
+        let weak = std::rc::Rc::downgrade(&editor);
+        let receiver = requests_receiver.clone();
+        glib::spawn_future_local(async move {
+            while let Ok(request) = receiver.recv().await {
+                let Some(editor) = weak.upgrade() else { return };
+                editor.show_files(request.uris, request.select);
+            }
+        });
     });
     app.run_with_args::<&str>(&[])
 }

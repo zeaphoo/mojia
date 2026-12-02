@@ -85,6 +85,8 @@ pub struct Tab {
     zoom: Rc<Cell<i32>>,
     error_label: gtk::Label,
     empty_label: gtk::Label,
+    /// `FileManager1` / `--select` 要求打开后选中的 URI。
+    pending_select: RefCell<Option<String>>,
     on_change: Box<dyn Fn()>,
     load_started: Cell<Option<Instant>>,
     first_batch_logged: Cell<bool>,
@@ -179,6 +181,7 @@ impl Tab {
             zoom,
             error_label,
             empty_label,
+            pending_select: RefCell::new(None),
             on_change: Box::new(on_change),
             load_started: Cell::new(None),
             first_batch_logged: Cell::new(false),
@@ -241,6 +244,14 @@ impl Tab {
 
     /// 导航到 `location` 并入历史。
     pub fn navigate(self: &Rc<Self>, location: Location) {
+        self.pending_select.replace(None);
+        self.history.borrow_mut().push(location.clone());
+        self.show(location);
+    }
+
+    /// 导航过去并把 `uri` 选中（`FileManager1::ShowItems` / `--select`）。
+    pub fn navigate_selecting(self: &Rc<Self>, location: Location, uri: String) {
+        self.pending_select.replace(Some(uri));
         self.history.borrow_mut().push(location.clone());
         self.show(location);
     }
@@ -364,6 +375,27 @@ impl Tab {
         self.selection.select_item(position, true);
     }
 
+    /// 如果请求过"打开后选中某个 URI"，找到它就选中并滚过去。
+    fn apply_pending_select(&self) {
+        let Some(uri) = self.pending_select.borrow().clone() else {
+            return;
+        };
+        for position in 0..self.sort_model.n_items() {
+            let Some(object) = self.sort_model.item(position) else {
+                continue;
+            };
+            let Ok(item) = object.downcast::<FileItem>() else {
+                continue;
+            };
+            if item.entry().uri != uri {
+                continue;
+            }
+            self.focus_row(position);
+            self.pending_select.replace(None);
+            return;
+        }
+    }
+
     /// 当前选中的条目（按列表顺序），给重命名/删除/还原用。
     pub fn selected(&self) -> Vec<Selected> {
         let bitset = self.selection.selection();
@@ -436,6 +468,7 @@ impl Tab {
         let position = self.store.n_items();
         self.store.splice(position, 0, &items);
         self.stack.set_visible_child_name("content");
+        self.apply_pending_select();
         self.notify();
     }
 
@@ -453,6 +486,7 @@ impl Tab {
         } else {
             self.stack.set_visible_child_name("content");
         }
+        self.apply_pending_select();
         self.notify();
     }
 

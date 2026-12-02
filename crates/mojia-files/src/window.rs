@@ -56,6 +56,7 @@ pub struct Window {
     queue: Rc<Queue>,
     cut_marker: CutMarker,
     dialogs: Dialogs,
+    volume_watch: RefCell<Option<mojia_files_core::volume::VolumeWatch>>,
     typeahead: RefCell<(String, Option<Instant>)>,
 }
 
@@ -197,6 +198,7 @@ impl Window {
             queue: queue.clone(),
             cut_marker: CutMarker::default(),
             dialogs: dialogs::dialogs(),
+            volume_watch: RefCell::new(None),
             typeahead: RefCell::new((String::new(), None)),
         });
         this.window.set(Some(&window));
@@ -302,6 +304,25 @@ impl Window {
                 this.navigate(location);
             }
         });
+
+        // 设备：弹出/卸载。
+        let weak = Rc::downgrade(this);
+        this.sidebar.connect_eject(move |uri| {
+            if let Some(this) = weak.upgrade() {
+                this.eject_volume(uri);
+            }
+        });
+
+        // 卷插拔：刷新侧栏（监视器要一直活着，存进字段）。
+        {
+            let weak = Rc::downgrade(this);
+            let watch = mojia_files_core::volume::watch_changes(move || {
+                if let Some(this) = weak.upgrade() {
+                    this.sidebar.refresh_devices();
+                }
+            });
+            this.volume_watch.replace(Some(watch));
+        }
 
         // 地址栏。
         let weak = Rc::downgrade(this);
@@ -1048,6 +1069,57 @@ impl Window {
                 });
             },
         );
+    }
+
+    /// 弹出/卸载一个卷。
+    fn eject_volume(self: &Rc<Self>, uri: String) {
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let result = mojia_files_core::volume::unmount(uri).await;
+            let Some(this) = weak.upgrade() else { return };
+            match result {
+                Ok(()) => this.status.set_text("已弹出"),
+                Err(error) => {
+                    tracing::warn!("弹出失败：{error}");
+                    this.status.set_text(&format!("弹出失败：{error}"));
+                }
+            }
+            this.sidebar.refresh_devices();
+        });
+    }
+
+    /// 处理 `org.freedesktop.FileManager1` / `--select` 的"显示并选中"。
+    pub fn show_files(self: &Rc<Self>, uris: Vec<String>, select: bool) {
+        let Some(first) = uris.first().cloned() else {
+            return;
+        };
+        let Ok(location) = Location::parse(&first) else {
+            return;
+        };
+        // 文件 → 打开它所在的目录（并把文件选中）；目录 → 直接打开。
+        let is_dir = mojia_files_core::location::is_directory(&location);
+        let target = if select && !is_dir {
+            location.parent().unwrap_or_else(|| location.clone())
+        } else {
+            location.clone()
+        };
+        tracing::info!(uri = %target.uri(), select, "打开位置");
+        match self.active_tab() {
+            Some(tab) => {
+                if select {
+                    tab.navigate_selecting(target, first);
+                } else {
+                    tab.navigate(target);
+                }
+                self.sync_from_active();
+            }
+            None => {
+                let tab = self.open_tab(target, true);
+                if select {
+                    tab.navigate_selecting(tab.location().unwrap_or_else(Location::home), first);
+                }
+            }
+        }
     }
 
     /// `Ctrl+C` / `Ctrl+X`：把选中项写进剪贴板。

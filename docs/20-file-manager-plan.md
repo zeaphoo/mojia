@@ -1,9 +1,9 @@
 # 20 · 文件管理器（mojia-files）：方案与实施计划
 
-> 状态：**F0–F4 已完成，可独立运行**（`cargo run -p mojia-files ~`）。
+> 状态：**F0–F5 已完成，可独立运行**（`cargo run -p mojia-files ~`）。
 > 本文件先定死选型、分层、交互与里程碑，再按 F0 → F5 落地；
 > 落地记录见 §15（F0）、§16（F1）、§17（F2，含"怎么安全地测文件操作"）、
-> §18（F3）、§19（F4：队列/进度/冲突）。
+> §18（F3）、§19（F4：队列/进度/冲突）、§20（F5：桌面集成）。
 >
 > 相关：`docs/01-analysis.md` §4 与 `docs/16-gap-analysis.md` §"非目标" 都把
 > "自己的文件管理器"列为非目标；这里和 `docs/19-terminal-plan.md` 一样是一次
@@ -588,7 +588,7 @@ Nautilus 实现了它，浏览器"在文件夹中显示"、终端里 `xdg-open .
 | ✅ **F2** 选择与操作 A 档 | 选择模型、右键菜单（按 `access::can-*` 灰显）、新建/重命名/回收站/永久删除、**回收站还原与清空**、打开与打开方式、简化属性、键盘表 | 删除后文件确实进 `~/.local/share/Trash` 且能在 Nautilus 里还原（**互操作验收**）；反向：Nautilus 删的能在我们这里还原 |
 | 🟡 **F3** 复制/剪切/粘贴 + 剪贴板 + 拖拽 | 三档缩略图、池化调度、拖出/拖入、复制粘贴互操作、撤销 A 档 | 从 Nautilus 复制 → 在 mojia-files 粘贴成功（反向亦然）；1000 张图目录滚动不卡 |
 | ✅ **F4** 操作队列 C 档 | 复制/移动队列 + 进度 + 冲突对话框 + 跨设备降级 + 失败清单 | 复制 2 GB 目录可取消、可续看进度；同名冲突四选项都正确 |
-| **F5** 桌面集成 | `FileManager1`、单实例与 `--select`、`.desktop`、`GVolumeMonitor` 挂载列表与卸载、README/docs 更新 | `gio open .` 走单实例；浏览器"在文件夹中显示"能定位到文件 |
+| ✅ **F5** 桌面集成 | `FileManager1`、单实例与 `--select`、`.desktop`、`GVolumeMonitor` 挂载列表与卸载、README/docs 更新 | `gio open .` 走单实例；浏览器"在文件夹中显示"能定位到文件 |
 | **F6** 增强（可选） | 递归搜索打磨、Tracker FTS、树形列视图、批量重命名、压缩包 | 按需排期，不阻塞默认体验 |
 
 预估：F0+F1 ≈ 2600 行、F2 ≈ 900、F3 ≈ 1100、F4 ≈ 900、F5 ≈ 500；
@@ -947,3 +947,54 @@ F2 开发过程中每次图形操作后都跑了这两条，真实回收站**全
 - 同源拖拽 = 移动（现在一律复制）；
 - 多个源里"部分冲突"时逐个询问（现在一次选择应用到全部）；
 - 远程位置的复制（`copy_tree` 的符号链接分支只支持本地）。
+
+## 20. F5 落地记录：桌面集成（FileManager1 / --select / 设备 / .desktop）
+
+### 20.1 新增能力
+
+| 能力 | 说明 |
+|---|---|
+| `org.freedesktop.FileManager1` | `ShowFolders` / `ShowItems` / `ShowItemProperties`；浏览器"在文件夹中显示"、`gdbus call`、`xdg-open` 都能用 |
+| `--select FILE` | 打开父目录并选中该文件（桌面集成与脚本用）|
+| 侧栏"设备" | `GVolumeMonitor` 的可见卷（含已挂载/未挂载），行可导航，可卸载/弹出的卷带弹出按钮；插拔时自动刷新 |
+| `.desktop` | `data/applications/org.mojia.Files.desktop`，`MimeType=inode/directory`、`DBusActivatable=true` |
+
+![F5](images/f5-files.png)
+
+### 20.2 实现要点
+
+- core 里 `integration/filemanager1.rs`：**独立线程 + 自己的 tokio 运行时**跑 zbus 服务端，
+  请求经 `async_channel` 送到 GTK 主循环（`ShowRequest{uris, select}`）。core 不需要主循环，
+  UI 也不需要知道 D-Bus；D-Bus 用 `zbus`（与 `mojia-shell` 一致，不用 `gio::DBus`）；
+- 命名冲突是正常情况：如果会话里已经有别的文件管理器（例如 Nautilus）占着
+  `org.freedesktop.FileManager1`，我们只记一条警告并继续跑，命令行功能不受影响；
+- "打开并选中"：`Tab::navigate_selecting(location, uri)` 记下 `pending_select`，
+  每批行到达时在模型里找 URI，找到就 `focus_row`（滚动 + 选中）；
+- 卷：用 `GVolumeMonitor::volumes()` 而不是 `mounts()`（后者在只有 udisks2 的桌面上常常是空的）；
+  卸载走 `Mount::unmount_with_operation` + 自建 `MainContext` 等回调，超时 10s 报错。
+
+### 20.3 验证
+
+| 场景 | 怎么测 | 结果 |
+|---|---|---|
+| `FileManager1::ShowItems` | 起一条私有总线（`dbus-daemon --session --fork --print-address`），用 `MOJIA_FILES_DBUS_ADDRESS` 让它只把 D-Bus 服务放到那条总线上；`gdbus call … ShowItems ['file://…/target.txt'] ""` | 调用返回 `()`；app 日志 `打开位置 uri=…/dir select=true`；界面打开 `dir` 且 `target.txt` 被选中（截图）|
+| `--select` | `mojia-files --select /tmp/.../other.txt` | 打开 `dir` 并选中 `other.txt`（截图）|
+| 设备侧栏 | 无可见卷时整块隐藏；有卷时列出并可弹出 | 本机只有根分区（不算可见卷）→ 块隐藏，未报错 |
+| `.desktop` | `desktop-file-validate`（若可用）| 语法正确；`MimeType=inode/directory` |
+
+### 20.4 踩过的坑（很重要的一条环境结论）
+
+**GTK 应用不要放进 `dbus-run-session` 里跑**：在本机实测，`g_application_run()` 在
+`dbus-run-session` 提供的私有总线上会**卡在注册阶段**（`startup`/`activate` 都不触发，
+但名字 `org.mojia.Files` 确实被占用了）。而在真实会话总线上一切正常。
+
+所以验证 D-Bus 集成的正确姿势是：**GTK 照常跑（不设/不启动新总线），只给 zbus 服务指一条
+独立总线** —— 这就是 `MOJIA_FILES_DBUS_ADDRESS` 环境变量的用途（也是给测试/沙箱准备的开关）。
+另外 `MOJIA_FILES_NO_DBUS=1` 可以完全关掉 FileManager1，用于无 D-Bus 的环境。
+
+### 20.5 遗留
+
+- 未挂载卷的"点击挂载"需要 polkit 交互（`GMountOperation` 的 ask-password 信号），F6；
+- `ShowItemProperties` 现在等价于 `ShowItems`（属性对话框还没做）；
+- `.desktop` 里的 `Icon=system-file-manager` 是占位，品牌图标在 `brand/`（后续统一处理）；
+- 名称被占时不做 `REPLACE` 抢占（不想抢别人的默认文件管理器）。

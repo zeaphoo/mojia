@@ -5,6 +5,8 @@
 
 use gio::prelude::*;
 
+pub mod filemanager1;
+
 /// 用默认应用打开一个 URI。
 ///
 /// # Errors

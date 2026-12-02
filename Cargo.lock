@@ -1470,6 +1470,7 @@ dependencies = [
 name = "mojia-files"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "glib",
  "gtk4",
  "mojia-files-core",
@@ -1486,7 +1487,10 @@ dependencies = [
  "glib",
  "serde",
  "thiserror 1.0.69",
+ "tokio",
  "toml 0.8.23",
+ "tracing",
+ "zbus 5.19.0",
 ]
 
 [[package]]

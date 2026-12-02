@@ -235,6 +235,14 @@ impl Location {
     }
 }
 
+/// 这个位置是不是目录（查不到时按"不是"处理，让调用方去开上级目录）。
+pub fn is_directory(location: &Location) -> bool {
+    location
+        .file()
+        .query_file_type(gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE)
+        == gio::FileType::Directory
+}
+
 /// 把绝对路径转成 `file://` URI（剪贴板里常常只有纯文本路径）。
 ///
 /// # Errors

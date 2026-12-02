@@ -20,6 +20,7 @@ pub mod location;
 pub mod ops;
 pub mod places;
 pub mod sort;
+pub mod volume;
 
 /// 预热共享 MIME 数据库与格式化器。
 ///

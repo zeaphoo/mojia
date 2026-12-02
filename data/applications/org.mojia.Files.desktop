@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+Name[zh_CN]=文件
+GenericName=File Manager
+GenericName[zh_CN]=文件管理器
+Comment=Browse and manage files
+Comment[zh_CN]=浏览和管理文件
+Exec=mojia-files %U
+Icon=system-file-manager
+Terminal=false
+Categories=System;FileManager;Utility;
+Keywords=files;folders;browse;manage;文件;文件夹;管理;
+MimeType=inode/directory;
+StartupNotify=true
+DBusActivatable=true
+X-GNOME-UsesNotifications=true

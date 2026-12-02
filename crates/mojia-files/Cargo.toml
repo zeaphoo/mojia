@@ -15,5 +15,6 @@ mojia-files-core = { path = "../mojia-files-core" }
 # 注意：这里**没有** `gio` —— 文件系统语义只在 core（见 docs/20 §4.1/§4.6）。
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 glib = "0.22"
+async-channel = "2"
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
