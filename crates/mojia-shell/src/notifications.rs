@@ -9,7 +9,7 @@
 //! - UI 是 overlay 层的一个 layer surface：右上角竖排气泡，5 秒自动消失，点一下立即关
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     rc::Rc,
     sync::{
@@ -20,8 +20,15 @@ use std::{
 };
 
 use gtk::prelude::*;
+use gtk::gio;
 use tracing::{debug, info, warn};
 use zbus::OwnedVariant;
+
+/// `gio::Settings::new` 在 schema 缺失时会 abort 进程，所以先 lookup。
+fn open_schema(schema_id: &str) -> Option<gio::Settings> {
+    let schema = gio::SettingsSchemaSource::default()?.lookup(schema_id, true)?;
+    Some(gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None))
+}
 
 /// 通知历史里的一條（带到达时间）
 #[derive(Debug, Clone)]
@@ -43,7 +50,11 @@ pub struct NotificationStore {
     listeners: Rc<RefCell<Vec<ChangeListener>>>,
     dnd: Arc<AtomicBool>,
     /// 历史上限：超过就丢最旧的（防止挂着几天把内存吃掉）
-    limit: usize,
+    limit: Cell<usize>,
+    /// 勿扰的真源（`show-banners`）。没有 schema 时是 `None`，UI 退化成只改内存。
+    banners: RefCell<Option<gio::Settings>>,
+    /// 历史条数的真源（`org.mojia.shell notifications-retention`）。
+    retention: RefCell<Option<gio::Settings>>,
 }
 
 impl NotificationStore {
@@ -52,7 +63,9 @@ impl NotificationStore {
             history: Rc::new(RefCell::new(Vec::new())),
             listeners: Rc::new(RefCell::new(Vec::new())),
             dnd: Arc::new(AtomicBool::new(false)),
-            limit: 100,
+            limit: Cell::new(100),
+            banners: RefCell::new(None),
+            retention: RefCell::new(None),
         }
     }
 
@@ -61,9 +74,69 @@ impl NotificationStore {
     }
 
     pub fn set_dnd(&self, enabled: bool) {
+        if self.dnd.load(Ordering::Relaxed) == enabled {
+            return;
+        }
         self.dnd.store(enabled, Ordering::Relaxed);
         tracing::info!(enabled, "勿扰模式");
         self.notify();
+    }
+
+    /// 勿扰开关的**唯一写入口**：有 gsettings 就写它（顶栏和设置中心同源），
+    /// 写完立刻更新内存，不依赖 D-Bus 回环（改了没反应是最糟的体验）。
+    pub fn request_dnd(&self, enabled: bool) {
+        if let Some(settings) = self.banners.borrow().as_ref() {
+            if let Err(err) = settings.set_boolean("show-banners", !enabled) {
+                warn!(%err, "写 show-banners 失败");
+            }
+        }
+        self.set_dnd(enabled);
+    }
+
+    /// 历史上限（设置中心的「保留条数」）。改小要立刻裁剪。
+    pub fn set_limit(&self, limit: usize) {
+        let limit = limit.clamp(1, 1000);
+        if self.limit.get() == limit {
+            return;
+        }
+        self.limit.set(limit);
+        let mut history = self.history.borrow_mut();
+        while history.len() > limit {
+            history.remove(0);
+        }
+        drop(history);
+        self.notify();
+    }
+
+    /// 把勿扰/保留条数接到 dconf 上（会话启动时调一次）。
+    pub fn install_settings(&self) {
+        // 勿扰：show-banners 关掉 = 勿扰
+        if let Some(settings) = open_schema("org.gnome.desktop.notifications") {
+            if settings.settings_schema().map(|schema| schema.has_key("show-banners")).unwrap_or(false) {
+                self.set_dnd(!settings.boolean("show-banners"));
+                let store = self.clone();
+                settings.connect_changed(Some("show-banners"), move |settings, _| {
+                    store.set_dnd(!settings.boolean("show-banners"));
+                });
+                *self.banners.borrow_mut() = Some(settings);
+            }
+        }
+
+        // 历史条数
+        if let Some(settings) = open_schema("org.mojia.shell") {
+            if settings
+                .settings_schema()
+                .map(|schema| schema.has_key("notifications-retention"))
+                .unwrap_or(false)
+            {
+                self.set_limit(settings.int("notifications-retention").max(1) as usize);
+                let store = self.clone();
+                settings.connect_changed(Some("notifications-retention"), move |settings, _| {
+                    store.set_limit(settings.int("notifications-retention").max(1) as usize);
+                });
+                *self.retention.borrow_mut() = Some(settings);
+            }
+        }
     }
 
     pub fn push(&self, notification: Notification) {
@@ -76,7 +149,7 @@ impl NotificationStore {
                 notification,
                 received,
             });
-            if history.len() > self.limit {
+            while history.len() > self.limit.get() {
                 history.remove(0);
             }
         }

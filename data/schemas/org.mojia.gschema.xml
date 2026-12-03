@@ -1,0 +1,257 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Mojia 自有的 gsettings schema。
+
+  规则（docs/22 §4.2）：
+  * 有同名同义的 GNOME 键就复用 `org.gnome.desktop.*`，**不要**在这里复制一份；
+  * 这里只放 GNOME 没有对应语义的桌面级配置；
+  * 应用私有的偏好不进 dconf（它们在自己的 ~/.config/mojia/<app>/config.toml）。
+
+  开发时由 scripts/env.sh 把 data/schemas 挂到 GSETTINGS_SCHEMA_DIR 并编译。
+-->
+<schemalist gettext-domain="mojia">
+
+  <!-- Dock 的持久化配置。以前是 ~/.config/mojia/dock.conf，已迁移（不做兼容读）。 -->
+  <schema id="org.mojia.dock" path="/org/mojia/dock/">
+    <key name="enabled" type="b">
+      <default>true</default>
+      <summary>是否显示 Dock</summary>
+      <description>关掉之后 Dock 不再显示，窗口的工作区也回到整屏。</description>
+    </key>
+    <key name="autohide" type="s">
+      <default>'intelligent'</default>
+      <choices>
+        <choice value="never"/>
+        <choice value="intelligent"/>
+        <choice value="always"/>
+      </choices>
+      <summary>自动隐藏策略</summary>
+      <description>never：常驻；intelligent：有窗口遮挡时让位；always：指针不贴边就隐藏。</description>
+    </key>
+    <key name="pinned" type="as">
+      <default>[]</default>
+      <summary>固定到 Dock 的应用</summary>
+      <description>按顺序存放 .desktop 文件名；Dock 的拖拽重排与右键固定都写这个键。</description>
+    </key>
+  </schema>
+
+
+  <!-- 输入法框架：启用哪些原生引擎、顺序。
+       注意：这里只管"有哪些/启用哪些"，某个引擎的内部偏好仍在它自己的
+       ~/.config/mojia/ime/config.yaml（由 mojia-ime-settings 编辑）。 -->
+  <schema id="org.mojia.ime" path="/org/mojia/ime/">
+    <key name="enabled-engines" type="as">
+      <default>['mojia']</default>
+      <summary>启用的输入法引擎（有序）</summary>
+      <description>会话启动时按这个清单拉起输入法前端；空列表 = 关掉输入法。</description>
+    </key>
+  </schema>
+
+  <!-- Shell 自己的行为（面板/Dock 之外的） -->
+  <schema id="org.mojia.shell" path="/org/mojia/shell/">
+    <key name="search-apps" type="b">
+      <default>true</default>
+      <summary>概览搜索包含应用</summary>
+    </key>
+    <key name="search-settings" type="b">
+      <default>true</default>
+      <summary>概览搜索包含设置项</summary>
+    </key>
+    <key name="search-mode" type="s">
+      <choices>
+        <choice value="contains"/>
+        <choice value="subsequence"/>
+      </choices>
+      <default>'contains'</default>
+      <summary>概览搜索的匹配方式</summary>
+    </key>
+    <key name="search-limit" type="i">
+      <range min="3" max="30"/>
+      <default>12</default>
+      <summary>概览搜索最多显示多少条设置结果</summary>
+    </key>
+    <key name="notifications-retention" type="i">
+      <default>100</default>
+      <range min="1" max="1000"/>
+      <summary>通知历史保留多少条</summary>
+      <description>超过就丢最旧的；内存占用很小，但挂几天也不会无限增长。</description>
+    </key>
+  </schema>
+
+  <!-- 快捷键：一个动作一个 as 键（只取第一条 accelerator）。
+       由 crates/mojia-settings-core/src/keymap.rs 的 KeyAction 生成，改默认值要两边一起改。
+       首次运行时若 org.gnome.desktop.* 里有**用户改过**的值，会继承一次（见 docs/22 §13.4）。 -->
+  <schema id="org.mojia.wm.keybindings" path="/org/mojia/wm/keybindings/">
+    <key name="seeded" type="b">
+      <default>false</default>
+      <summary>是否已从 GNOME 继承过快捷键</summary>
+      <description>只继承用户显式改过的值，避免把 GNOME 的默认值搬过来覆盖我们的默认值。</description>
+    </key>
+    <key name="close-window" type="as">
+      <default>['&lt;Super&gt;q']</default>
+      <summary>关闭窗口</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="minimize-window" type="as">
+      <default>['&lt;Super&gt;h']</default>
+      <summary>最小化窗口</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="switch-windows" type="as">
+      <default>['&lt;Alt&gt;Tab']</default>
+      <summary>切换窗口</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="switch-windows-backward" type="as">
+      <default>['&lt;Shift&gt;&lt;Alt&gt;Tab']</default>
+      <summary>反向切换窗口</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="toggle-overview" type="as">
+      <default>['&lt;Super&gt;a']</default>
+      <summary>概览</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="lock-screen" type="as">
+      <default>['&lt;Super&gt;l']</default>
+      <summary>锁定屏幕</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="quit-session" type="as">
+      <default>['&lt;Super&gt;Escape']</default>
+      <summary>退出会话</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="move-to-side-w" type="as">
+      <default>['&lt;Super&gt;Left']</default>
+      <summary>左半屏</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="move-to-side-e" type="as">
+      <default>['&lt;Super&gt;Right']</default>
+      <summary>右半屏</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="toggle-maximized" type="as">
+      <default>['&lt;Super&gt;Up']</default>
+      <summary>最大化</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="unmaximize" type="as">
+      <default>['&lt;Super&gt;Down']</default>
+      <summary>还原 / 取消最大化</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="switch-to-workspace-left" type="as">
+      <default>['&lt;Super&gt;Page_Up']</default>
+      <summary>上一个工作区</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="switch-to-workspace-right" type="as">
+      <default>['&lt;Super&gt;Page_Down']</default>
+      <summary>下一个工作区</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="switch-to-workspace-1" type="as">
+      <default>['&lt;Super&gt;1']</default>
+      <summary>工作区 1</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="switch-to-workspace-2" type="as">
+      <default>['&lt;Super&gt;2']</default>
+      <summary>工作区 2</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="switch-to-workspace-3" type="as">
+      <default>['&lt;Super&gt;3']</default>
+      <summary>工作区 3</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="switch-to-workspace-4" type="as">
+      <default>['&lt;Super&gt;4']</default>
+      <summary>工作区 4</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="switch-to-workspace-5" type="as">
+      <default>['&lt;Super&gt;5']</default>
+      <summary>工作区 5</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="switch-to-workspace-6" type="as">
+      <default>['&lt;Super&gt;6']</default>
+      <summary>工作区 6</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="switch-to-workspace-7" type="as">
+      <default>['&lt;Super&gt;7']</default>
+      <summary>工作区 7</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="switch-to-workspace-8" type="as">
+      <default>['&lt;Super&gt;8']</default>
+      <summary>工作区 8</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="switch-to-workspace-9" type="as">
+      <default>['&lt;Super&gt;9']</default>
+      <summary>工作区 9</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="move-to-workspace-1" type="as">
+      <default>['&lt;Shift&gt;&lt;Super&gt;1']</default>
+      <summary>把窗口移到工作区 1</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="move-to-workspace-2" type="as">
+      <default>['&lt;Shift&gt;&lt;Super&gt;2']</default>
+      <summary>把窗口移到工作区 2</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="move-to-workspace-3" type="as">
+      <default>['&lt;Shift&gt;&lt;Super&gt;3']</default>
+      <summary>把窗口移到工作区 3</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="move-to-workspace-4" type="as">
+      <default>['&lt;Shift&gt;&lt;Super&gt;4']</default>
+      <summary>把窗口移到工作区 4</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="move-to-workspace-5" type="as">
+      <default>['&lt;Shift&gt;&lt;Super&gt;5']</default>
+      <summary>把窗口移到工作区 5</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="move-to-workspace-6" type="as">
+      <default>['&lt;Shift&gt;&lt;Super&gt;6']</default>
+      <summary>把窗口移到工作区 6</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="move-to-workspace-7" type="as">
+      <default>['&lt;Shift&gt;&lt;Super&gt;7']</default>
+      <summary>把窗口移到工作区 7</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="move-to-workspace-8" type="as">
+      <default>['&lt;Shift&gt;&lt;Super&gt;8']</default>
+      <summary>把窗口移到工作区 8</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+    <key name="move-to-workspace-9" type="as">
+      <default>['&lt;Shift&gt;&lt;Super&gt;9']</default>
+      <summary>把窗口移到工作区 9</summary>
+      <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
+    </key>
+  </schema>
+
+  <schema id="org.mojia.session" path="/org/mojia/session/">
+    <key name="language" type="s">
+      <default>'auto'</default>
+      <summary>会话语言（LANG）；auto = 跟随系统</summary>
+    </key>
+    <key name="timezone" type="s">
+      <default>'auto'</default>
+      <summary>会话时区（TZ）；auto = 跟随系统</summary>
+    </key>
+  </schema>
+</schemalist>

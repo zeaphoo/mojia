@@ -54,7 +54,11 @@
 | `mojia-ipc` | `org.mojia.*` D-Bus 接口（zbus 生成）、`mojia-shell-v1` 客户端/服务端桩 | core, zbus, wayland-* |
 | `mojia-comp` | Smithay 后端、协议实现、渲染、输入分发、Shell 特权通道 | 全部 |
 | `mojia-shell` | GTK4 UI：panel / overview / app grid / quick settings / notifications / OSD / lock | ipc, config |
-| `mojia-control-center` | 设置面板（后期） | config |
+| `mojia-settings(-core)` | 设置中心（原计划叫 `mojia-control-center`）：`-core` 是键目录/校验/搜索（无 GTK），`mojia-settings` 是 GTK4 UI | core |
+
+> **更新（docs/22）**：`mojia-config` 不再单独成 crate，schema 常量/默认值/校验并入
+> `mojia-settings-core`；设置面板定名 `mojia-settings`（用户可见「设置」）。
+> 合成器**不链接 glib、不读 dconf**，设置一律经 Shell 翻译成 ctl-socket 请求。
 
 **硬规则**：`mojia-geom` / `mojia-wm` 里不出现 `wayland_server`、不出现 `std::process`、不出现文件 IO。这样窗口管理逻辑可以用纯单元测试 + 属性测试覆盖，这是这个项目最重要的可维护性保障。
 
@@ -204,8 +208,22 @@ Overview 的分工：
 
 ## 10. 配置与设置（DR-4 的落地方式）
 
+> **更新（docs/22 §4.1）**：改成「两层真源」——桌面级/跨进程的值在 dconf，
+> 应用私有偏好仍在该应用的 `~/.config/mojia/<app>/config.toml`（可 diff、可单测）。
+> 设置中心是层 1 的写端 UI；层 2 v1 只读 + 提供入口。
+
+**会话级区域设置**（docs/22 §24）：`org.mojia.session` 的 `language` / `timezone`
+由 `mojia-session` 在启动时读成 `LANG` / `TZ`（`session/src/region_env.rs`，
+走 `gsettings` 子进程，会话启动器至今不链 glib）。语言/时区必须在**进程环境**里，
+所以只能在这里落地；系统级的 `localectl` / `timedatectl` 我们只读不写。
+
+**工作区模式**（docs/22 §22）：`org.gnome.mutter dynamic-workspaces` +
+`org.gnome.desktop.wm.preferences num-workspaces` → Shell `workspaces.rs` →
+`Request::SetWorkspaces { dynamic, count }` → `mojia-wm::Workspaces::set_fixed`。
+固定模式下 `normalize` 不再改数量、`ensure` 不扩容（否则窗口会被搬到不存在的工作区）。
+
 ```
-真源：dconf（唯一）
+真源：dconf（层 1：桌面级 / 跨进程）
   org.gnome.desktop.interface   ← 兼容视图：gtk-theme / icon-theme / font-name /
                                    text-scaling-factor / color-scheme / accent-color
   org.gnome.desktop.wm.keybindings, org.gnome.mutter.*  ← 部分只读映射

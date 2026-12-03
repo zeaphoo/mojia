@@ -1,0 +1,10 @@
+[package]
+name = "mojia-bluetooth"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "BlueZ 的最小封装：适配器、已配对设备、连接/配对/扫描（走 bluetoothctl）"
+
+[dependencies]
+tracing = { workspace = true }

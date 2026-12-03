@@ -194,6 +194,11 @@ rime-ice 的 `Shift_L` 是 `commit_code`（单击 Shift 会把正在输入的原
 | `mode.full_punct` | `，。` / `,.` | 中文模式下 `, . ? !` → `，。？！`，引号自动交替 |
 | `setup` | `首选项` | 启动 `mojia-ime-settings` 对话框 |
 
+> **和系统设置的分工**（[docs/22](../22-settings-plan.md) §2.4）：这个对话框是**本引擎自己的**首选项
+> （候选数、模糊音、简繁、词库）。系统设置 › 输入法 只管"系统里有哪些引擎、启用哪些、顺序、切换键"，
+> 并在每个引擎旁边给一个「首选项…」按钮按 `setup` 路径拉起本对话框。
+> 应用 ID 已从 `im.mojia.Settings` 改名为 `im.mojia.ImeSettings`，避免和系统设置 `org.mojia.Settings` 混淆。
+
 标点映射取 rime `symbols.yaml` 中 `half_shape`/`full_shape` 的第一个候选；
 `mode.full` 打开时使用 `full_shape` 表并额外把 ASCII 转全角。
 

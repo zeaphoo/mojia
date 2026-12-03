@@ -4,21 +4,27 @@
 //! 组件全景见 docs/08-shell-components.md。
 
 mod client;
+mod clock;
 mod desktop_entry;
+mod dock_settings;
 mod dock;
 mod idle;
+mod keybindings;
 mod lock;
 mod drives;
 mod notifications;
+mod osd;
 mod overview;
 mod pam;
 mod panel;
 mod portal;
+mod search;
 mod surface;
 mod switcher;
 mod thumbnail;
 mod tray;
 mod vitals;
+mod workspaces;
 
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
@@ -65,18 +71,22 @@ fn main() {
 
         // 通知：一份历史 + 勿扰状态，气泡与面板通知中心共用（必须先于 Panel 创建）
         let notification_store = notifications::NotificationStore::new();
+        notification_store.install_settings();
         // 缩略图工作线程：Dock 悬停预览和 Alt-Tab 共用一条 Wayland 连接
         let capture = thumbnail::spawn_worker(socket.clone());
 
         let panel = panel::Panel::new(app, shell_client.clone(), notification_store.clone());
         let dock = dock::Dock::new(app, shell_client.clone(), capture.clone());
         let switcher = switcher::Switcher::new(app, capture);
+        let osd = osd::Osd::new(app);
         let overview = overview::Overview::new(app, shell_client.clone());
         let notifications =
             notifications::NotificationCenter::new(app, notification_store.clone());
         let lock_screen = lock::LockScreen::new(app, shell_client.clone());
         portal::spawn_service();
         idle::watch_idle_delay(shell_client.clone());
+        keybindings::install(shell_client.clone());
+        workspaces::watch(shell_client.clone());
         let notification_rx = notifications::spawn_service();
         panel.present();
         dock.present();
@@ -94,6 +104,7 @@ fn main() {
         let switcher_update = Rc::clone(&switcher);
         let overview_update = Rc::clone(&overview);
         let lock_update = Rc::clone(&lock_screen);
+        let osd_update = Rc::clone(&osd);
         glib::spawn_future_local(async move {
             while let Ok(message) = snapshots.recv().await {
                 match message {
@@ -112,6 +123,10 @@ fn main() {
                     }
                     ShellMessage::Lock { locked } => {
                         lock_update.set_locked(locked);
+                    }
+                    ShellMessage::MediaKey { key } => {
+                        tracing::debug!(key, "媒体键");
+                        osd_update.handle_media_key(&key);
                     }
                 }
             }

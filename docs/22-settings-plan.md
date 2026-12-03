@@ -1,0 +1,1168 @@
+# 22 · 设置中心（mojia-settings）——命名、边界与设计
+
+> 一句话结论：**名字叫「设置」，crate 叫 `mojia-settings`（模型层 `mojia-settings-core`）；
+> 它是 Shell 的「慢速面」，不是 Shell 的一部分。**
+>
+> Shell 负责"现在就要改一下"（状态指示 + Quick Settings + OSD）；
+> 设置中心负责"我想弄明白，然后长期改好"（可解释、可搜索、低频但重要）。
+> 磁盘、字体这些**不再各自成小工具**，而是它的一个 pane；
+> 但**输入法引擎自己的首选项不吞**——系统只管"有哪些输入法、怎么切"，
+> 不管"某一个输入法内部怎么工作"（§2.4）。
+
+---
+
+## 0. 为什么现在必须做
+
+现状：配置散在 **6 种存储、5 个 crate、0 个共享 schema** 里，还有一批只能改代码的硬编码。
+
+| 今天在哪 | 内容 | 谁读 | 用户怎么改 |
+|---|---|---|---|
+| `org.gnome.desktop.interface` | 主题/图标/字体/光标/深色/缩放 | 所有 GTK/adw 应用、portal、shell | `gsettings`/`dconf-editor`（得知道键名） |
+| `org.gnome.desktop.session.idle-delay` | 空闲自动锁 | `mojia-shell/src/idle.rs` → 合成器 | 同上 |
+| `~/.config/mojia/dock.conf` | Dock 自动隐藏 + 固定应用 | `mojia-shell/src/dock.rs` | 手写文件 + 重启 Shell |
+| `~/.config/mojia/terminal/config.toml` | 终端 | `mojia-terminal-core` | 应用内偏好对话框 |
+| `~/.config/mojia/web/config.toml` | 浏览器 | `mojia-web-core` | 手写文件（没有 UI） |
+| `~/.config/mojia/ime/config.yaml` | 输入法 | `mojia-ime-*` | `mojia-ime-settings`（独立二进制） |
+| **不存在**（硬编码） | 快捷键、面板布局、Vitals 间隔、时钟格式、壁纸、通知保留 | 各部门 | 改代码重编 |
+| 计划中（docs/20 §5.6） | 文件管理器 `config.toml` | — | 还没有 |
+
+三个后果：
+
+1. **改不了**：快捷键、面板顺序、Dock 固定项、Vitals 采样间隔、壁纸全是编译期常量。
+2. **发现不了**：`dock.conf` 是"读过源码才知道"的配置；`web/config.toml` 连入口都没有。
+3. **看不全**：连我们自己排查问题都要翻五个文件、跑三条 `gsettings get`。
+
+设置中心是这件事的**强制函数**：有了它，新功能才有地方"放配置"，而不是继续顺手加一个 conf 文件。
+反过来，这也是为什么它必须**先定义好数据模型**再写 UI——否则只是把六个文件换成六个 pane，
+问题一个没解决。
+
+---
+
+## 1. 命名：为什么是 settings 而不是 config / controls
+
+### 1.1 候选对比（按"英文母语者的第一印象"打分，UI 名字最终会被翻译）
+
+| 候选 | 第一印象 | 问题 | 结论 |
+|---|---|---|---|
+| `config` | 开发者词、文件名、`/etc` | 用户不会在应用网格里找 "config"；而且仓库里 `mojia-ime-config` 是**库**，同名会混淆 | ❌ |
+| `controls` | 物理控件 / 媒体控制（media controls） | 复数像"控制器集合"，和 Shell 的快捷开关语义撞车 | ❌ |
+| `control-center` | 2005–2015 年的系统面板集合 | **现代英语里 Control Center = iOS/macOS 的快捷开关面板**，正好是我们 Shell 要做的那块；`center` 还是美式拼写 | ❌ |
+| `preferences` | macOS 旧称，偏"每个应用的偏好" | 我们有网络/电源/存储这类系统项，不只是偏好 | 备选（用于"应用"分段） |
+| **`settings`** | 与 GNOME / Android / Windows 11 / macOS 13+ 一致 | 无 | ✅ |
+
+现代 GUI 的用词已经把两件事分开了：
+
+- **Settings**：慢、全、可搜索的配置（本设计）
+- **Control Center / Quick Settings**：快的开关面板（Shell）
+
+跟进这个名字还有一个实际好处：**用户搜索"设置"就能找到**，且中文译名不用纠结（GNOME 官方译法就是「设置」）。
+
+### 1.2 定名
+
+| 层 | 名字 | 说明 |
+|---|---|---|
+| 用户可见 | **设置**（英文 Settings） | 文档口语里叫「设置中心」，用来和 Shell 的「快速设置」区分 |
+| 二进制 / crate | `mojia-settings` | 沿用 `mojia-files` / `mojia-web` / `mojia-terminal` 的约定 |
+| 模型层 crate | `mojia-settings-core` | 沿用 `*-core` 的约定：无 GTK、可单测 |
+| 应用 ID | `org.mojia.Settings` | 与 `org.mojia.Files` / `org.mojia.Web` 同族 |
+| desktop | `data/applications/org.mojia.Settings.desktop` | `Categories=Settings;DesktopSettings;` + 中文 `Name[zh_CN]=设置` |
+| 深链接 | `mojia-settings --pane appearance --highlight color-scheme` | 见 §7.2 |
+
+**两个应用 ID，各管各的**（见 §2.4）：
+
+| 谁 | 应用 ID | 管什么 |
+|---|---|---|
+| 系统设置 | `org.mojia.Settings` | **输入法框架**：装了哪些引擎、启用哪些、顺序、切换键 |
+| 输入法自己的首选项 | `im.mojia.ImeSettings`（原 `im.mojia.Settings` 改名，避免和系统设置混淆） | **这个引擎的内部行为**：候选数、模糊音、简繁、词库 |
+
+二进制仍然叫 `mojia-ime-settings`（IBus 引擎的 `setup` 属性是按**路径** spawn 它的，
+见 `mojia-ime-ibus/src/ibus/engine.rs:420`，改二进制名反而会拆掉这条链）；
+只改 GTK 应用 ID 这一行，顺带把两个 ID 的语义拉开。
+
+> 顺带修正 docs/02 §2 的历史计划：`mojia-config` 与 `mojia-control-center` 不再单独建。
+> `mojia-config` 的职责（schema 常量、默认值、校验）落在 `mojia-settings-core`；
+> UI 就是 `mojia-settings`。
+
+---
+
+## 2. 三个面：谁负责什么
+
+```
+┌──────────────────────────────────────────────────────────────────┐
+│ mojia-comp      策略与状态：布局、焦点、空闲、输出、壁纸渲染        │  ← 不做 UI
+├──────────────────────────────────────────────────────────────────┤
+│ mojia-shell     「现在就要改一下」                                 │
+│                 顶栏指示（工作区/时钟/托盘/输入法/Vitals/磁盘/电池）  │
+│                 Quick Settings（音量/亮度/勿扰/网络/蓝牙/锁屏/关机） │
+│                 OSD、通知横幅、Dock                                  │
+│                 ★ 同时也是 comp 的「设置入口」：把 dconf 的值翻译成   │
+│                   ctl-socket 请求下发给合成器（今天 idle-delay 已经   │
+│                   是这么走的）                                       │
+├──────────────────────────────────────────────────────────────────┤
+│ mojia-settings  「我要弄明白并长期改好」                            │
+│                 普通 toplevel 窗口（不是 layer-shell！）             │
+│                 侧栏 + pane + 搜索 + 深链接                          │
+└──────────────────────────────────────────────────────────────────┘
+```
+
+### 2.1 三条判定规则
+
+一个开关该放 Shell 还是设置中心：
+
+1. **一天点几次以上？** 是 → Shell（音量、亮度、勿扰、Wi-Fi）。
+2. **需要解释、有 3 个以上取值、或需要搜索才能找到？** 是 → 设置中心（主题、缩放、空闲时间、快捷键）。
+3. **盲操作会不会出事？** 会（格式化磁盘、改时区、切用户）→ 设置中心，并加确认。
+
+**规则 4（防漂移）**：两边**共用同一份键目录**（`mojia-settings-core`），
+Quick Settings 不是"另一套配置"，只是同一批键的一个快捷视图。
+Quick Settings 里的每一项都必须能跳到设置中心的对应位置（GNOME 的做法）。
+
+### 2.2 为什么设置不是 Shell 的一部分
+
+| 方案 | 问题 |
+|---|---|
+| 做成 layer-shell 全屏层（像 Overview） | 不能并排、不能被 Alt-Tab、不能截图/录屏、不能最小化；而且在别的桌面（nested 开发 / GNOME）里根本起不来 |
+| 合并进 `mojia-shell` 进程 | Shell 崩了设置也没了；Shell 已经有面板/Dock/Overview/通知/锁屏，再塞 6k 行会变成第二个"上帝进程" |
+| **普通 toplevel 应用（选定）** | 可多任务、可只跑它、可在 Xvfb 里截图做回归，`org.mojia.Settings` 单实例 |
+
+### 2.3 硬规则：不许有"摆设开关"
+
+设置里出现的每一行，**必须在当前版本对系统有可见影响**。
+每个键在目录里都要声明 `applied_by`（`comp` / `shell` / `host-app`），
+目录测试断言它非空（§9）。没接上的选项先不显示，不要发一半——否则用户会以为坏了。
+
+反面例子（本机实测，都是"看起来能改其实改不动"）：
+
+- `org.gnome.desktop.interface.font-antialiasing` / `font-hinting`：真源在 gnome-settings-daemon → fontconfig，
+  我们没有 gsd → 写了没用。**pane 里不出现**。
+- `org.gnome.desktop.interface.accent-color`：本机 schema（Ubuntu 24.04 / GNOME 46）**没有这个键**
+  （`gsettings get` 报"没有这个键"），GNOME 47 才加。见 §4.4 的降级策略。
+- `org.gnome.desktop.peripherals.keyboard.repeat`：Wayland 下按键重复是**合成器**的事
+  （`wl_keyboard.repeat_info`），我们还没实现。→ 必须先补合成器，再显示这个选项。
+
+### 2.4 框架 vs 插件：系统设置不管"某个插件的内部偏好"
+
+这条边界不只适用于输入法，它决定了整个设置中心的边界：
+
+| 系统设置拥有 | 插件（引擎/后端）自己拥有 |
+|---|---|
+| **有哪些**插件、启用哪些、顺序 | 它自己的行为细节 |
+| 全局快捷键、默认项 | 该插件特有的选项（换一个同类插件就不存在了） |
+| 状态与指示器 | 它自己的数据库/词库 |
+
+判定问句：**"换一个同类插件，这个选项还存在吗？"**
+不存在 → 属于插件，不属于系统设置。
+
+具体到本仓库：
+
+| 系统设置里 | 留在插件里 |
+|---|---|
+| 输入法：引擎清单、启用/顺序、切换键、指示器 | `mojia-ime-settings`：候选数、模糊音、简繁、词库（fcitx5 有自己的 config，IBus 有自己的 setup） |
+| 存储：卷列表、挂载/卸载/弹出 | UDisks2/文件系统自己的参数 |
+| 网络：连哪个 Wi-Fi、代理开关 | NetworkManager 连接配置的细节（将来再说） |
+| 终端/文件/浏览器：**一条都不进**（v1） | 它们自己的 `config.toml` 与应用内偏好 |
+
+实现上就是**委托**：系统设置里每个引擎一行，右侧一个「首选项…」按钮，
+按引擎元数据里声明的 `setup` 命令 spawn 它——IBus 的 `component/*.xml` 本来就是这个惯例
+（本机实测：`<engine>` 下的 `<setup>/usr/libexec/ibus-setup-libpinyin libpinyin</setup>`
+连参数都带）。我们自己的 `data/ime/mojia.xml` 已经补上
+`<setup>mojia-ime-settings</setup>`。
+
+这样"加一个输入法引擎"不需要改设置中心的代码，"某个引擎加一个选项"也不需要。
+
+---
+
+## 3. 小工具去哪了（"不再作为独立工具"的具体含义）
+
+| 今天的小工具 | 现在形态 | 去向 |
+|---|---|---|
+| 磁盘菜单（`shell/drives.rs`，394 行） | 顶栏 popover，只做挂载/卸载 | **popover 保留**（插 U 盘就要立刻挂载）；完整视图进 **设置 › 存储**（所有卷、占用、挂载点、弹出、SMART 只读）。不做 `mojia-disks` |
+| Vitals（`shell/vitals.rs`） | 顶栏指示 | **指示保留**（实时性属于 Shell）；它的配置（间隔、显示哪几项）进 **设置 › 桌面与面板**。**不做**独立的系统监视器——设置页只显示"可改的值"，不放实时图表 |
+| 输入法首选项（`mojia-ime-settings`，405 行） | 独立二进制 | **保留**——这是"某个引擎"的内部偏好（候选数/模糊音/词库）。系统设置只做 **设置 › 输入法** 的框架部分：引擎清单、启用与顺序、切换键，外加每行一个「首选项…」按钮 spawn 它（§2.4） |
+| 字体 | 只有 `gsettings` 键 | **设置 › 外观 › 字体**（系统字体 / 等宽字体 / 缩放 / 光标大小 + 字体选择器）。**不做字体查看器**；"安装字体"只给一个"打开 ~/.local/share/fonts"按钮 + `fc-cache` 提示 |
+| 时钟 / 农历 | 硬编码格式 | **设置 › 日期与时间**（24 小时制、秒、日期、星期、农历开关 → 复用 `org.gnome.desktop.interface.clock-*`） |
+| 快捷键 | 硬编码 + `MOJIA_MOD_KEY` 环境变量 | **设置 › 键盘 › 快捷键**（录制 + 冲突检测；合成器改成从设置读，见 §4.5） |
+| 托盘 / 剪贴板 / 通知 | 固定显示、DND 在内存里 | 开关进 **设置 › 桌面与面板 / 通知**；面板指示与勿扰按钮留在 Shell |
+| 壁纸 / 主题 | 纯色背景 | **设置 › 外观**；合成器补"读图片 + 渲染背景" |
+| 终端 / 文件 / 浏览器的偏好 | 各自的应用内对话框 / TOML | **v1 不动**（见 §4.3）：应用内改，设置中心只给"打开配置文件 / 在该应用中打开偏好" |
+| 网络 / 蓝牙 / 声音 / 用户 | 无 | 设置中心新 pane，但**依赖 NM / BlueZ / PipeWire / polkit**，排在 S3（§8） |
+
+一个判断口诀：**"它是 pane 还是 panel item？"**
+需要解释、有多个值、要搜索 → pane；只需要一眼状态或一键切换 → panel item。
+两条都不满足的东西（比如"独立的小应用"）默认不做。
+
+---
+
+## 4. 数据模型（本设计最重要的部分）
+
+### 4.1 两层真源，只有一个写者
+
+| 层 | 存哪 | 判定问句 | 例子 |
+|---|---|---|---|
+| **层 1：桌面级 / 跨进程** | dconf（gsettings） | **除了本应用，还有别的进程要读吗？** | 外观、字体、空闲、壁纸、快捷键、面板/Dock 布局 |
+| **层 2：应用私有** | `~/.config/mojia/<app>/config.toml`（或 `.yaml`） | 只有本应用读，且希望可 diff / 可手写 / 可单测 | 终端的配色与快捷键、浏览器的下载策略、输入法词库选项 |
+
+**为什么不统一到 dconf**：终端/文件/浏览器选 TOML 是**有意的**（docs/19、20、21 都写了理由：
+可 diff、可移植、可单测、坏文件不覆盖）。强行 dconf 化会丢掉这些性质，还要给每台机器装 schema。
+**为什么不统一到 TOML**：跨进程变更通知（inotify 每个进程一套）、portal 生态兼容、
+`dconf-editor` 可见性都要自己造。dconf 已经免费提供。
+
+**写者唯一**：每个键只有一个"存储 + 一组校验规则"（在 `mojia-settings-core` 里声明），
+但**可以有多个 UI**（Quick Settings 和设置中心都写 `show-banners`）——它们调同一个 API。
+
+### 4.2 schema 清单
+
+**复用 `org.gnome.*`（兼容优先，docs/01 DR-4）**
+
+| schema | 我们真正用到的键 | 读方 |
+|---|---|---|
+| `org.gnome.desktop.interface` | `color-scheme`、`font-name`、`monospace-font-name`、`document-font-name`、`text-scaling-factor`、`gtk-theme`、`icon-theme`、`cursor-theme`、`cursor-size`、`clock-format`、`clock-show-seconds`、`clock-show-date`、`clock-show-weekday`、`enable-animations` | 所有 GTK/adw 应用、portal Settings、shell |
+| `org.gnome.desktop.session` | `idle-delay` | shell → comp（**已在用**） |
+| `org.gnome.desktop.notifications` | `show-banners`（= 勿扰） | shell 通知守护 |
+| `org.gnome.desktop.background` | `picture-uri`、`picture-uri-dark`、`picture-options`、`primary-color` | shell → comp（待实现） |
+| `org.gnome.desktop.peripherals.keyboard` | `repeat`、`delay`、`repeat-interval` | comp（待实现 key repeat） |
+| `org.gnome.desktop.peripherals.mouse` / `.touchpad` | `speed`、`natural-scroll`、`tap-to-click`、`left-handed`、`accel-profile` | comp（接 libinput 后） |
+| `org.gnome.desktop.wm.keybindings` | `close`、`switch-windows`、`switch-windows-backward`、`switch-to-workspace-1..9`、`move-to-workspace-1..9`、`move-to-side-n/e/s/w`、`toggle-maximized`、`unmaximize` | shell → comp |
+| `org.gnome.shell.keybindings` | `toggle-overview`、`screenshot` | shell → comp |
+
+**自有 `org.mojia.*`（GNOME 没有对应语义的）**
+
+| schema（`data/schemas/org.mojia.gschema.xml`） | 键 | 读方 |
+|---|---|---|
+| `org.mojia.shell` | `panel.mode`(separate\|merged)、`panel.position`(top\|bottom)、`panel.height`、`panel.left/center/right`（item id 数组）、`vitals.interval`、`vitals.items`、`notifications.retention`、`clock.show-lunar` | shell |
+| `org.mojia.dock` | `enabled`、`position`、`autohide`(never\|intelligent\|always)、`pinned`（string array） | shell → comp（**autohide 已有链路**，见 §4.5） |
+| `org.mojia.wm` | `layout`(stacking\|tiling)、`snap-threshold`、`animations`、`workspaces.dynamic`、`focus-mode`(click\|sloppy) | shell → comp |
+| `org.mojia.wm.keybindings` | `quit-session`、`lock-screen`、`switch-input-source`、`close-window`（GNOME 语义不同的才放这里） | shell → comp |
+| `org.mojia.ime` | `engines`（启用的引擎，有序）、`default-engine`、`switch-key`、`show-indicator` | mojia-session / 两个前端（切换键经 shell → comp） |
+| `org.mojia.interface` | `accent-color`（**仅在系统 schema 缺键时**作为回退，见 §4.4） | shell/portal |
+
+规则：**有同名同义的 GNOME 键就复用，否则才建自己的。** 不复制一份 `org.mojia.desktop.interface`——
+两份真源必然漂移。
+
+schema 文件放 `data/schemas/`，开发时 `scripts/env.sh` 里加：
+
+```sh
+export GSETTINGS_SCHEMA_DIR="$PWD/data/schemas:$GSETTINGS_SCHEMA_DIR"
+# 改完 xml 要编译；CI 用 --strict 校验
+glib-compile-schemas --strict --dry-run data/schemas
+```
+
+### 4.3 后端抽象
+
+`mojia-settings-core` **不链接 GTK，也不链接 gio**：
+
+```rust
+pub enum Backend { Gsettings, Toml, Yaml }        // 只有元数据用途
+
+pub struct KeyDef {
+    pub id: KeyId,                 // "dock.autohide" / "interface.color-scheme"
+    pub backend: Backend,
+    pub schema: &'static str,      // 层 1
+    pub key: &'static str,
+    pub file: Option<FileSpec>,    // 层 2
+    pub value: ValueType,          // Bool | Int(Range) | Double(Range) | Enum(&[&str])
+                                   // | Str | Color | Font | Accel | Path | StrList | AccelList
+    pub default: Value,
+    pub apply: ApplyScope,         // Immediate | RestartApp | NextSession
+    pub applied_by: AppliedBy,     // Comp | Shell | HostApp —— 防"摆设开关"
+    pub title_zh: &'static str,
+    pub title_en: &'static str,
+    pub subtitle_zh: &'static str,
+    pub subtitle_en: &'static str,
+    pub keywords: &'static [&'static str],
+    pub pane: PaneId,
+    pub section: SectionId,
+}
+```
+
+- **读取/写入**由 UI 层实现 `trait Store { fn get(&self, k: &KeyDef) -> Value; fn set(...); fn watch(...) }`：
+  - `GioStore`：`gio::Settings`（必须在 GTK 主线程；`portal.rs` 的坑：`gio::Settings` 不是 `Sync`，
+    所以**不要**把它塞进 zbus 接口，那边继续走 `gsettings` 子进程）。
+  - `FileStore<T>`：用目标应用自己的 `*-core` 配置类型做 `serde` 读写
+    （`mojia-terminal-core::config::Config`、`mojia-ime-config::Config`……），
+    **校验逻辑只有一份**，不用在设置里复述一遍 schema。
+- **层 2 的注释保护**：`serde` 写 TOML 会丢注释，而终端的契约是"首次运行写带注释的模板"。
+  所以 v1 **不通过设置中心写应用的 TOML**，只提供"打开配置文件 / 打开该应用的偏好对话框"；
+  真要在设置里编辑，就用 `toml_edit`（保留格式），作为独立 PR。
+  输入法的 `config.yaml` 本来就是生成物（没有注释契约），可以直接写。
+- **热应用**：层 1 靠 dconf 广播（免费）；层 2 由**读方**订阅（`GFileMonitor`/inotify）。
+  设置中心写完只管弹 toast，不负责通知别人。
+
+### 4.4 能力探测与降级
+
+启动时探测三件事，并据此决定 pane 的内容（**不能在裸系统上崩**）：
+
+| 探测 | 失败时的行为 |
+|---|---|
+| `gio::SettingsSchemaSource` 有没有 `org.gnome.desktop.interface` | 外观 pane 显示"缺少 gsettings-desktop-schemas" + 一条安装命令；其余 pane 照常 |
+| 有没有 `accent-color` 键（GNOME 47+） | 退回 `org.mojia.interface.accent-color`；portal 的读取顺序保持一致（先看有没有 GNOME 键，再看自己的）。**我们的 portal 是我们自己实现的**（`shell/portal.rs`），所以这条路是合法的 |
+| 能不能连上合成器控制面（`$XDG_RUNTIME_DIR/mojia-*.ctl`） | 依赖 comp 的项标灰并说明"在 mojia 会话中生效"；设置中心在 GNOME/Xvfb 里仍可打开、可截图、可测 |
+
+### 4.5 已迁移：`dock.conf` → `org.mojia.dock`（S1a）
+
+`dock.conf` 现在是"手写文件 + 重启 Shell 生效"，而 Dock 的布局本来就要在设置里改，
+和"层 1"的判定完全吻合。迁移很小：`pinned`（string array）+ `autohide`（enum）。
+
+- **不做兼容读**（已定）：迁移时直接删 `dock.conf`，不写"读旧文件"的过渡代码——
+  用户就是我们自己，留一条兼容分支只会变成下一个没人敢删的包袱。
+- Shell 侧改成 `gio::Settings::connect_changed` → 现有 `Request::SetDockAutohide` 下发（链路已存在）。
+- 拖拽重排直接写 `pinned`（Dock 自己写，设置中心读，同一个键）。
+
+### 4.6 链路图（图里前两条今天已经是通的，只是缺写端 UI；第三条是新增）
+
+```
+设置中心 ──写 dconf──► org.mojia.dock.autohide
+                              │ dconf 变更经 D-Bus 广播
+                              ▼
+                        mojia-shell（gio::Settings::connect_changed）
+                              │ Request::SetDockAutohide（已有）
+                              ▼
+                        mojia-comp（wm.update_dock_autohide，已有）
+
+设置中心 ──写 dconf──► org.gnome.desktop.session.idle-delay
+                              ▼
+                        mojia-shell/src/idle.rs（已有）──IPC──► comp 空闲策略（已有）
+
+设置中心 ──写 dconf──► org.gnome.desktop.interface.clock-*
+                              ▼
+                        mojia-shell/src/clock.rs（S0 新增）──► 顶栏时钟立即重排格式
+
+设置中心 ──写文件──► ~/.config/mojia/ime/config.yaml
+                              ▼
+                        mojia-ime-wayland / -ibus：SIGHUP → 重新 load（**新增**；
+                        今天的行为是"下次登录才生效"，这个洞本来就存在）
+```
+
+**合成器永远不读 dconf。** 它是 smithay 的纯 Rust 进程，不链接 glib；
+所有设置经 **Shell 这一个入口**翻译成 ctl-socket 请求。好处：合成器没有 GSettings 依赖、
+没有线程亲和问题、键值解析与归一化只在一处（可单测）。
+代价：Shell 挂了设置也下发不了——但 Shell 挂了桌面本来就不能用，可接受。
+
+---
+
+## 5. 结构
+
+```
+crates/
+  mojia-settings-core/       无 GTK、无 gio：KeyDef 目录、ValueType、校验、pane 注册表、
+                             keymap（动作清单 + accelerator 解析）、搜索索引、诊断信息
+  mojia-settings/            GTK4 + 手写 CSS：侧栏 + pane + 行控件库 + 录制器 + 截图模式
+```
+
+```
+mojia-settings
+├── main.rs            GtkApplication("org.mojia.Settings")，单实例，--pane/--highlight/--screenshot
+├── window.rs          侧栏(GtkListBox) + GtkStack + 搜索框 + toast
+├── widgets.rs         PrefsGroup / PrefsRow（标题+副标题+尾部控件）/ 提示条 / 空状态
+├── store/
+│   ├── gio.rs         GioStore：gio::Settings 的读写与 watch
+│   └── file.rs        FileStore：任意 serde 文档的读写 + GFileMonitor
+└── panes/
+    ├── appearance.rs  外观（深色、强调色、主题、图标、光标、字体、缩放、动画）
+    ├── datetime.rs    日期与时间
+    ├── keyboard.rs    键盘：快捷键（录制 / 恢复默认 / 冲突提示）
+    ├── keyboard.rs    键盘 + 快捷键录制
+    ├── desktop.rs     面板与 Dock（items、位置、自动隐藏、pinned、Vitals）
+    ├── ime.rs         输入法框架：引擎清单/顺序/切换键 + 每引擎「首选项…」委托（§2.4）
+    ├── storage.rs     存储（UDisks2 详情）
+    ├── power.rs       电源（空闲、息屏、电池只读）
+    ├── notifications.rs
+    ├── about.rs       版本 / GPU / 内核 / 合成器能力 / 复制诊断信息
+    └── …              显示、声音、网络、蓝牙、应用、隐私、用户、可访问性（S1+）
+```
+
+### 5.1 不用 libadwaita（沿用 docs/19 §2 / docs/20 §2 / docs/21 §4 的决定）
+
+本机只有 `libadwaita-1.so.0`（1.5）运行库，**没有 dev 头文件**；引进它就多一个系统依赖，
+还要把可移植下限从 GTK 4.14 抬到 Adw 1.4+。而 adw 里真正省事的六个控件，GTK 4.14 自己都有：
+
+| GNOME（Adw） | 我们（GTK 4.14 + CSS） |
+|---|---|
+| `AdwPreferencesPage/Group/Row` | `GtkScrolledWindow` + `GtkBox` + 自写 `PrefsGroup`/`PrefsRow`（CSS 类） |
+| `AdwNavigationSplitView` | 侧栏 `GtkListBox` + `GtkStack`（窗口默认 960×700，最小 640） |
+| `AdwFontDialog` | `GtkFontDialog`（4.10+，已有） |
+| `AdwColorDialog` | `GtkColorDialog`（4.10+，已有） |
+| `AdwShortcutRow` + 录制 | `GtkEventControllerKey` + 自写录制弹层（要处理"只剩修饰键"和 Esc 取消） |
+| `AdwAboutDialog` | 自绘"关于" pane（正好放诊断信息，比 adw 的更有用） |
+| `AdwToastOverlay` / `AdwBanner` | `GtkRevealer` + 内联提示条 |
+
+因为 `mojia-settings-core` 不含 GTK，将来真要换 adw，只换 UI 层。
+
+### 5.2 行控件的"mojia 味"：右键三件套
+
+每一行右键菜单：**恢复默认 / 复制 `gsettings set` 命令 / 在文件中打开**（层 2 才有第三项）。
+这既是给高级用户的出口，也是给我们自己的排障工具（issue 里贴一条命令就能复现），
+还能让我们少做冷门选项——想做的人自己去 dconf 改，不必等 UI。
+
+---
+
+## 6. 信息架构
+
+目录按"整台机器的设置"排，参考 GNOME 46 / Ubuntu 24.04 的控制中心：五组，
+**已实装的面板可以点进去，没实装的也列出来但置灰、右侧标里程碑**。
+
+理由：① 用户能看见这台机器将来能配什么；② 我们不会忘掉某块没做；
+③ 置灰行点不动，所以不违反"不许有摆设开关"（§2.3）。
+
+| 组 | pane | 名称 | 状态 | 后端 / 依赖 |
+|---|---|---|---|---|
+| 连接 | `network` | 网络 | **✅ S3** | NetworkManager + polkit（经 nmcli） |
+| | `bluetooth` | 蓝牙 | **✅ S3** | BlueZ + `bluetoothctl`（配对走它自带的 agent） |
+| | `sharing` | 共享 | S3 | portal ScreenCast / RDP |
+| 设备与显示 | `display` | 显示器 | S3 | comp：output-management、gamma |
+| | `sound` | 声音 | **✅ S3** | `pactl`（PipeWire 的 pulse 兼容层） |
+| | `power` | 电源 | **✅ S2**（自动锁屏 + 电池只读；DPMS 待 comp） | `org.gnome.desktop.session` + `/sys/class/power_supply` |
+| | `multitasking` | 多任务 | **✅ S2** | GNOME 的 `dynamic-workspaces` / `num-workspaces`，Shell 下发 comp |
+| | `appearance` | 外观 | **✅ S0** | dconf（`org.gnome.desktop.interface`） |
+| | `desktop` | 桌面与面板 | **✅ S1a** | `org.mojia.dock` |
+| 应用 | `apps` | 应用 | **✅ S3** | `.desktop` + `mimeapps.list` + `autostart/` |
+| | `notifications` | 通知 | **✅ S2** | `show-banners`（=勿扰）+ `org.mojia.shell` |
+| | `search` | 搜索 | **✅ S3** | `org.mojia.shell` 的 `search-*`；索引 = 设置目录本身 |
+| | `online-accounts` | 在线账号 | S4 | GNOME Online Accounts 等价物 |
+| 输入与硬件 | `mouse` | 鼠标和触控板 | S2 | `org.gnome.desktop.peripherals.*`；comp 接 libinput |
+| | `keyboard` | 键盘 | **✅ S1b** | `org.mojia.wm.keybindings` + 录制器 |
+| | `ime` | 输入法 | **✅ S1c** | `org.mojia.ime` + 引擎 `component/*.xml` 的 `<setup>` |
+| | `color` | 色彩 | S3 | ICC / colord |
+| | `printers` | 打印机 | S4 | CUPS |
+| 系统 | `a11y` | 无障碍 | S4 | `org.gnome.desktop.a11y.*` |
+| | `privacy` | 隐私与安全 | S2 | 剪贴板历史、最近文件、锁屏 |
+| | `region` | 区域与语言 | **✅ S3** | `org.mojia.session` 的 `language` / `timezone`，会话启动器导出 LANG/TZ |
+| | `users` | 用户 | S4 | accountsservice + polkit |
+| | `datetime` | 日期与时间 | **✅ S0** | `org.gnome.desktop.interface.clock-*` |
+| | `about` | 系统信息 | **✅ S0** | `/proc`、GTK、ctl 快照 |
+
+> **16 / 24 实装**。剩下 9 个不是没排期，而是前置件还不存在（做了就是摆设）——
+> 每个都写清了卡在哪儿：§25。
+
+> 体量：约 4.9k 行（含测试）。S2 之后每加一个面板都是"一个文件 + 一个 section"，
+> 因为数据模型、行控件、搜索、深链接都已经在骨架里了。
+
+## 7. 交互细节
+
+### 7.1 搜索
+
+`mojia-settings-core` 里维护一张扁平索引（每个键一行：中英标题、副标题、关键词、pane、section）。
+匹配沿用 Overview 的风格（大小写无关子串 + 子序列），不引入新依赖。
+结果点一下 → 跳到对应 pane 并**高亮该行**（滚动到可见 + 短暂描边）。
+
+### 7.2 深链接
+
+```
+mojia-settings --pane=appearance --highlight=color-scheme
+```
+
+- Quick Settings 的齿轮 / 每一项的"详细信息" → 上面这条。
+- `<Mod>+,` 打开设置（可选）。
+- `--list-panes` 输出 pane id 与状态（给脚本和文档用）。
+- `--size 980x1200` 调窗口尺寸（小屏；截图长页面时也用得上）。
+- 作为 GApplication action 暴露（`org.mojia.Settings` 已运行时直接跳转，不新开窗口）。
+
+### 7.3 录制快捷键
+
+难点按顺序：①只剩修饰键时不能提交；②Esc 取消；③必须吃掉按键（否则 `<Super>q` 会把窗口关了）；
+④冲突检测（同一个 accel 在另一个 action 上 → 提示"已用于 X，仍要使用吗"）；
+⑤写回时保留我们**不认识**的 accel（GNOME 的键是数组，别人可能塞了 `<Mod>F9`），
+实现方式：读出整个数组 → 只替换第一条 → 其余原样写回（有单测）。
+
+### 7.4 字体 / 颜色
+
+`GtkFontDialog`（带样例文本）和 `GtkColorDialog`。字体名沿用 Pango 描述（`Noto Sans 10`），
+和 `org.gnome.desktop.interface.font-name` 的格式一致；等宽字体另有一个开关"跟随系统等宽字体"
+（终端里已有 `use_system` 的先例）。
+
+### 7.5 空状态与错误
+
+- 没有该 schema → 行级提示，不整页崩。
+- 写失败（dconf 只读 / 权限）→ 行尾红字 + toast，**保留用户输入**，不回弹。
+- 依赖的服务不在（UDisks2 / NM / BlueZ）→ "该服务未运行" + 一条启动命令，不显示假数据。
+
+---
+
+## 8. 里程碑
+
+| 里程碑 | 内容 | 验收（可执行） |
+|---|---|---|
+| **S0 骨架** | `mojia-settings-core` 目录 + `mojia-settings` 窗口/侧栏/搜索/行控件；`appearance`、`datetime`、`about` 三个 pane | ① 改深色/强调色/字号 → 任意 GTK 应用立即变；`gsettings get` 与 UI 一致 ② 搜索"字体/字号/dark"命中 ③ `xvfb-run -a ./target/debug/mojia-settings --pane=appearance --screenshot=/tmp/a.png` 出图 ④ `cargo test -p mojia-settings-core` 覆盖键目录不变式 |
+| **S1 消灭硬编码** | `desktop`（Dock ✅ S1a）、`keyboard`（快捷键 ✅ S1b；重复速率随 comp）、`ime`（**框架** ✅ S1c：引擎清单/首选项委托，会话按清单拉起）；comp 当前需要：key repeat | ① 设置里改 Overview 键 → 立刻生效 ② Dock 自动隐藏改成 always → 立刻生效 ③ 输入法 pane 列出本机引擎，停用后**下次会话**不再拉起 ④ 点「首选项…」打开的**仍是引擎自己的对话框** |
+| **S2 日常闭环** | `storage` ✅、`power` ✅（自动锁屏+电池）、`notifications` ✅；**待做**：壁纸（comp 读图渲染）、DPMS 息屏 | ① 插 U 盘 → 存储 pane 看到、挂载、在文件管理器打开 ② 空闲 N 分钟锁屏（策略由 dconf 下发，Shell 已在工作） ③ 勿扰在顶栏与设置里同源 ④ 换壁纸立即生效（待做） |
+| **S3 生态依赖** | `apps` ✅、`sound` ✅、`network` ✅、`bluetooth` ✅、`region` ✅、`search` ✅、`display`、`sharing`、`color` | 每项都要"服务不在时不显示假数据"的负向测试 |
+| **S4 特权与无障碍** | `users`、`privacy`、`a11y` | polkit 授权流程；不做则整段隐藏 |
+
+S0 就能独立交付价值（改外观 + 关于/诊断），且**不碰合成器**——这是把风险切开的关键。
+
+---
+
+## 9. 测试策略（这个仓库的标准：能命令行跑、不碰用户真环境）
+
+| 层 | 手段 |
+|---|---|
+| 键目录不变式（core 单测） | 每个 KeyDef：`applied_by` 非空、enum 默认值在枚举里、`pane` 存在、中英标题/关键词都非空、`schema` 与 `key` 非空且不自相矛盾；**同一个键不得出现在两个 pane** |
+| schema 一致性（CI） | `glib-compile-schemas --strict --dry-run data/schemas`；再用 `gsettings --schemadir` + `list-keys` 断言我们声明的每个 `org.mojia.*` 键真的存在（缺键 = 测试失败，不是运行时才发现） |
+| 校验/归一化（core 单测） | accel 解析（`<Super>Left`/`<Control><Shift>t`）、未知 accel 保留、数组替换只动一条、旧 `dock.conf` 迁移、`picture-uri` 的 `file://` 与裸路径 |
+| dconf 写入（隔离） | `GSETTINGS_BACKEND=memory`（单测，不碰用户 dconf）；端到端用临时 profile：`XDG_CONFIG_HOME=$TMP DCONF_PROFILE=$TMP/profile` |
+| 写入链路（不进 UI） | `mojia-settings --set=<键 ID>=<值>`：校验 → 写 dconf → **读回确认** → 打印等价的 `gsettings set` 命令。CI 用它验证"写进去真的等于读出来"（注意 `gio::Settings` 的写是异步的，一次性命令必须 `g_settings_sync()`，S0 踩过） |
+| 文件后端（隔离） | `XDG_CONFIG_HOME` 指到临时目录（`mojia-terminal-core` 等已经支持，且各自有测试） |
+| 截图回归 | `xvfb-run -a ./target/debug/mojia-settings --pane=X --screenshot=N.png`。**用 `GtkWidgetPaintable` + `GskRenderNode` 在进程内取图**，不依赖 X11 截屏，也不依赖合成器 |
+| 磁盘（安全地测） | 模型对**录下来的** `GetManagedObjects` JSON 做断言（`drives.rs` 里 `volumes_from_objects` 已有这个形状）；挂载/卸载用 `loop` 设备 + 临时 UDisks2；**测试里禁止 `mkfs`/分区操作**，脚本里 grep 兜底 |
+| 说明 | 与 `scripts/web-acceptance.py` 同一套路：一条命令、无头、可 CI。设置中心天然适合这个模式（纯 GTK，无合成器依赖） |
+
+---
+
+## 10. 风险与"不做"
+
+| 风险 | 处理 |
+|---|---|
+| 变成"第二个上帝进程" | 每个 pane 独立文件、独立测试；core 不含 UI；`panes/` 之外不许出现业务逻辑 |
+| 两套 UI 漂移（Quick Settings vs 设置） | 共用键目录；Quick Settings 只做"同一 KeyDef 的快捷渲染"；目录测试兜底（§9） |
+| 摆了开关但没生效 | `applied_by` 必填 + 该 pane 的验收标准写"改完立刻生效"；没接上的不显示 |
+| 系统没有 GNOME schema / 没有 dconf | 能力探测 + 行级降级；`about` 里能看见"缺什么" |
+| 特权操作（格式化、时区、用户） | v1 一律不做需要 root 的事；不做需要 polkit 的写操作。**宁可少一块** |
+| 破坏用户的注释 | 层 2 只读（§4.3）；要写就上 `toml_edit`，单独 PR |
+| 多显示器 / 真实 DRM | `display` pane 排 S3，且 S3 前只显示"当前输出"（诚实，不假装） |
+| i18n | v1 沿用仓库现状（中文字面量），但标题/副标题/关键词全部集中在 core，将来一次性提 gettext |
+
+**明确不做**：内核参数/驱动管理、打印机（CUPS）、防火墙、分区/格式化、
+字体查看器（字形表）、系统监视器（实时图表留在 Shell）、应用商店、
+"控制中心"式的一屏 dashboard（那是 Quick Settings 的活）。
+
+---
+
+## 11. 需要同步修改的现有文档
+
+| 文档 | 改什么 |
+|---|---|
+| `docs/02-architecture.md` §2 | `mojia-config` / `mojia-control-center` → `mojia-settings-core` / `mojia-settings` |
+| `docs/02-architecture.md` §10 | "真源：dconf（唯一）" → "两层真源"（§4.1），并指向本文 |
+| `docs/08-shell-components.md` | 补一句：面板 items / Dock / 时钟的配置入口在设置中心；Quick Settings 与设置共用键目录 |
+| `docs/16-gap-analysis.md` | 第 4 节（gsd 系列）里 power/media-keys 的落地位置改为"设置中心 + Shell" |
+| `docs/ime/README.md` | 补一句：系统设置 › 输入法只管引擎清单/顺序/切换键，**这个对话框仍是引擎自己的首选项**；应用 ID 改名 `im.mojia.ImeSettings` |
+| `README.md` | 文档表加一行本文；"四个日常软件"→ 加上设置（第五个） |
+| `data/applications/` | 新增 `org.mojia.Settings.desktop` |
+| `scripts/env.sh` | 加 `GSETTINGS_SCHEMA_DIR`（指向 `data/schemas`） |
+
+---
+
+## 12. S0 落地记录（已实装）
+
+![外观](images/s0-settings-appearance.png)
+
+> `mojia-settings` 在 Xvfb 里跑出来的真实截图（不是设计稿）：
+> 左：侧栏（分组 + 搜索）；右：外观 pane。下面两张是「日期与时间」和「关于」。
+> 截图就是验收脚本产出的——`xvfb-run -a mojia-settings --pane=appearance --screenshot=…`。
+
+![日期与时间](images/s0-settings-datetime.png)
+
+![关于](images/s0-settings-about.png)
+
+### 12.1 交付了什么
+
+| 位置 | 内容 |
+|---|---|
+| `crates/mojia-settings-core` | 零依赖纯逻辑：`value`（类型+校验）、`key`+`catalog`（**键目录**，10 个键）、`panes`（3 个 pane）、`search`（扁平索引，中文子串 + ASCII 子序列）、`diagnostics`（可粘贴的纯文本） |
+| `crates/mojia-settings` | GTK4 + 手写 CSS：侧栏/栈/搜索/toast、行控件库（开关、下拉、字体选择器、预设数值）、3 个 pane、`--pane/--highlight/--set/--screenshot/--list-panes` |
+| `crates/mojia-shell/src/clock.rs` | 顶栏时钟改为读 `clock-*` 键并订阅变更（**这就是"改完立刻生效"的证明**；顺带把 12 小时制、秒、星期都接上了） |
+| `data/applications/org.mojia.Settings.desktop` | 应用入口（`Categories=Settings`，中文名「设置」） |
+| 测试 | **+57**（core 40、UI 12、shell clock 6）；`cargo test --workspace` 从 866 → 923 |
+
+### 12.2 怎么跑
+
+```bash
+cargo build
+./target/debug/mojia-settings                       # 打开设置
+./target/debug/mojia-settings --pane=appearance     # 深链接
+./target/debug/mojia-settings --list-panes          # 给脚本用
+./target/debug/mojia-settings \
+    --set=datetime.clock-show-seconds=true          # 不开窗口，写完读回确认
+xvfb-run -a ./target/debug/mojia-settings \
+    --pane=about --screenshot=/tmp/about.png        # 无头截图（CI 用）
+```
+
+在 mojia 会话里改「配色方案 / 字体 / 时钟」，效果应当**同时**出现在设置窗口自己、
+其它 GTK 应用和顶栏时钟上——这三条分别验证了 portal、dconf、Shell 订阅三条链路。
+
+### 12.3 踩到的坑（都写成了测试或代码注释）
+
+1. **`gio::Settings` 的写是异步的**。`--set` 这种一次性命令如果不调 `g_settings_sync()`，
+   进程一退出写就丢了——而读回（命中本地缓存）还会说"成功"。第一次实测就是这个假象：
+   `gsettings get` 和我们的读回不一致。现在 `GioStore::sync()` 负责刷盘。
+2. **`gio::Settings::new()` 在 schema 缺失时 abort 进程**。先 `SettingsSchemaSource::lookup`
+   再构造；"裸系统上打开设置中心不能崩"是硬要求（§4.4）。
+3. **返回 `impl Iterator` + 捕获参数生命周期需要 `use<'_>`**（新版本才有），
+   而仓库的 MSRV 是 1.79。`catalog::by_pane/by_section` 干脆改成返回 `Vec`，
+   还顺手加了 `pane_has_keys`。
+4. **下拉框与"外部改动同步"会打成死循环**：`set_selected` 会发 `notify`，`notify` 又写回 dconf。
+   每个控件一个 `Cell<bool>` guard，写回前先看 guard（`widget.rs`）。
+5. **`GtkWidgetPaintable` + `GskRenderer` 能在 Xvfb 里出图**，不需要合成器、不需要 `xwd`——
+   这条让设置中心可以像 `mojia-web` 一样做无头截图回归。
+
+### 12.4 还没做（S1 剩余入口）
+
+* **强调色 / 光标主题 / 动画开关**没进：前两个要 comp 配合（光标是合成器画的），
+  最后一个要 comp 的动画框架——按"不许有摆设开关"（§2.3）先不显示。
+* 输入法框架（`ime`）、存储（`storage`）两个 pane 排在 S1c/S2（快捷键已在 S1b 完成）。
+  输入法那个 pane **不吞** `mojia-ime-settings`：一个是"系统里有哪些输入法"，
+  另一个是"这一个输入法的内部偏好"，见 §2.4。
+* 面板 items / 面板位置 / Vitals 间隔还差 comp 支持，等 S1 后面一起做。
+
+---
+
+## 13. S1a 落地记录：Dock 配置进 dconf
+
+![桌面与面板](images/s1-settings-desktop.png)
+
+> 第一个"改完立刻生效"的完整闭环：设置在 UI 里改 → 写 `org.mojia.dock` →
+> dconf 广播 → `mojia-shell` 订阅 → 重画 Dock / 下发合成器。
+> 没有任何新协议，也没有重启。
+
+### 13.1 交付了什么
+
+| 位置 | 内容 |
+|---|---|
+| `data/schemas/org.mojia.gschema.xml` | 第一个自有 schema：`org.mojia.dock` 的 `enabled` / `autohide`（带 `<choices>`，dconf 层就拒绝非法值）/ `pinned` |
+| `scripts/env.sh` | 导出 `GSETTINGS_SCHEMA_DIR`，并在 xml 变过时 `glib-compile-schemas --strict`（产物进 `.gitignore`） |
+| `crates/mojia-shell/src/dock_settings.rs` | Dock 配置的读写与订阅；**schema 不存在时退化成内存状态**（没装 schema 的开发机不崩，只是不持久化） |
+| `crates/mojia-shell/src/dock.rs` | 删掉 `dock.conf` 的读写；`pinned` 的三种写入口（右键固定/取消、拖拽重排、设置中心）现在都写同一个键；`enabled` 直接控制 Dock 显示 |
+| `mojia-settings-core` | 新 pane `desktop`（桌面与面板）+ 三个键（`pinned` 是第一个 `StrList`） |
+| `mojia-settings` | 新控件 `str_list_row`（行内 ↑/↓/移除 + 下拉添加 + 外部改动重画）、`desktop` pane、`.desktop` 扫描（只要 `Name=`，跳过 `NoDisplay`/非 Application） |
+| 测试 | +6（core 目录不变式自动覆盖新键；`dock_settings` 的兜底与去重；`desktop` 的解析与排序） |
+
+`cargo test --workspace` 从 923 → **929**，clippy 干净。
+
+### 13.2 一次性迁移（没有"兼容代码"）
+
+按 §4.5 的决定，**不写读旧文件的分支**。做法是手工把值搬过去，然后删文件：
+
+```bash
+. scripts/env.sh
+gsettings set org.mojia.dock pinned "['org.gnome.Calculator.desktop', 'org.gnome.TextEditor.desktop']"
+gsettings set org.mojia.dock autohide 'intelligent'
+rm ~/.config/mojia/dock.conf
+```
+
+这样做的好处：代码里没有"过渡期分支"，一年后不需要有人来考古。
+
+### 13.3 坑
+
+1. **`gio::Settings::new()` 在 schema 缺失时 abort**（S0 已知）。`dock_settings::open()`
+   先 `SettingsSchemaSource::lookup` 再构造，失败就返回 `None` → 内存模式。
+   症状是"能改但重启就没了"，日志里有一行 `Dock 配置 ... persistent=false`。
+2. **`strv` 的类型**：`settings.strv()` 返回 `glib::StrV`，和 `Vec<String>` 不能直接互换；
+   读用 `value().get::<Vec<String>>()`，写用 `set_strv(key, Vec<String>)`。
+3. **gio-rs 没有绑定 `DesktopAppInfo`**（在 gio-unix 里）。为了一个应用列表去引 crate 不划算，
+   自己扫 `.desktop` 的 `Name=`（顺便跳过 `NoDisplay=true` 和 `Type=Link`）。
+4. **打包**：`data/schemas` 里的 xml 必须装到 `/usr/share/glib-2.0/schemas` 并跑
+   `glib-compile-schemas`；开发期由 `scripts/env.sh` 顶替。session 由 `.desktop`
+   直接启动时没有这个变量，所以这条不能只写在 env.sh 里。
+
+### 13.4 下一步（S1b / S1c）
+
+* **S1b 快捷键**：`org.mojia.wm.keybindings` + 一次性从 `org.gnome.desktop.*` 继承；
+  合成器改成数据驱动（Shell 解析 accelerator → ctl-socket 下发），`keyboard` pane 带录制器。
+* **S1c 输入法框架**：`org.mojia.ime`（engines/顺序/切换键）+ 引擎元数据 `<setup>` 委托。
+
+---
+
+## 14. S1b 落地记录：快捷键数据化 + 目录重排
+
+![键盘](images/s1-settings-keyboard.png)
+
+> 左边是重排后的目录：**五组、24 个面板**，没实装的置灰并标 S2/S3/S4；
+> 右边每个动作一行，可以「录制」新组合键、恢复默认。
+> 这张截图里的 31 个键位全部来自 `org.mojia.wm.keybindings`。
+
+### 14.1 目录结构（回答"设置是给整台机器的"）
+
+按 GNOME 46 / Ubuntu 24.04 的控制中心重排，五组：连接 → 设备与显示 → 应用 → 输入与硬件 → 系统。
+**未实装的面板也登记在 `panes.rs` 里**，UI 置灰并显示里程碑；点不动，所以不是假开关。
+详见 §6。
+
+![未实装面板的提示](images/s1-settings-planned.png)
+
+> `--pane=network` 打开的效果：面板置灰不可选，点了只会提示"在 S3 里实装"，
+> 界面停在原来的面板上。
+
+### 14.2 快捷键怎么走通
+
+```
+设置中心（录制 → gdk 名字 → 校验 parse_accel → 写 org.mojia.wm.keybindings）
+        │ dconf 广播
+        ▼
+mojia-shell/keybindings.rs（读 31 个 as 键 → ctl-socket）
+        │ Request::SetKeybindings
+        ▼
+mojia-comp/keymap.rs（解析 → (mods, keysym) → KeyAction 表）
+        │ input.rs：精确匹配修饰键掩码 + raw keysym
+        ▼
+run_action(KeyAction)
+```
+
+关键决定：
+
+| 决定 | 理由 |
+|---|---|
+| 动作/键位/解析器放 `mojia-settings-core`（零依赖） | 合成器不链接 GTK；三个进程必须对"`<Super>q` 是哪个 keysym"有同一个答案 |
+| 合成器只认 `(mods, keysym)`，字符串解析都在 core | 不把 GDK 拖进合成器；也不把解析逻辑写两遍 |
+| **首次运行继承一次** GNOME 的键位，用 `g_settings_get_user_value` 只取**用户改过**的 | 实时复用会把 GNOME 的 schema 默认值（`Super+Home`、空的 `move-to-side-*`）搬过来，直接毁掉 Mod+1 / Mod+← |
+| 匹配是**精确**的（修饰键必须完全一致） | 旧代码 `Mod+Ctrl+Q` 也会关窗口，属于隐患 |
+| 切换器改成"松开任何修饰键即确认" | 没有单一的 `mod_key` 了：Alt-Tab 松 Alt、Super-Tab 松 Super 都成立 |
+| 空数组 = 解绑，**不回退默认值** | 用户清掉就是清掉，别偷偷塞回来 |
+| `MOJIA_MOD_KEY` 仍然有效 | nested 开发时宿主占了 Super；替换发生在合成器解析时，gsettings 里存的还是 `<Super>` |
+
+### 14.3 键盘测试的边界（按你的要求）
+
+**不写会碰真实系统的测试**：没有任何测试去 `gsettings set` 快捷键、也没有测试模拟按键。
+覆盖的都是纯函数：
+
+* `mojia-settings-core`：动作 ID 唯一、默认键全部可解析、GNOME 风格字符串解析、
+  规范化顺序、`<Super>` 替换、9 个工作区的元数据表
+* `mojia-comp`：内置表查找（`Super+Q`、`Alt+Tab`、`Super+3`、`Shift+Super+3`）、
+  替换 Super 后旧位置必须失效、wire 覆盖/解绑/未知动作上报、同键后者胜
+* `mojia-shell`：动作 ↔ GNOME 键名的对应关系（纯数据）
+* `mojia-settings`：无（UI 只做展示，逻辑都在 core）
+
+手动验证留给真实会话：改一个键 → 立刻生效。刻意**没有**做成自动化。
+
+### 14.4 还没做
+
+* **按键重复**（`org.gnome.desktop.peripherals.keyboard` 的 repeat/delay）：需要合成器
+  自己发 `wl_keyboard.repeat_info` 并定时重投按键。做完之后 `keyboard` 面板再加一组"输入"。
+* 重复键位冲突只在录制时提示一句，不做强制（GNOME 也不强制）。
+* 打印/区域/用户这类依赖外部服务的面板仍是 Planned（§6）。
+
+---
+
+## 15. S2 落地记录：存储 / 电源 / 通知
+
+![存储](images/s2-settings-storage.png)
+
+> 「存储」是这套设计里第一个**没有配置项**的面板：它只显示状态 + 执行动作。
+> 系统卷（`/`、`/boot`）不给「卸载」按钮——那不是"保守"，是避免用户把机器点废。
+
+![电源](images/s2-settings-power.png)
+![通知](images/s2-settings-notifications.png)
+
+### 15.1 交付了什么
+
+| 位置 | 内容 |
+|---|---|
+| `crates/mojia-udisks`（新） | UDisks2 的最小封装：卷解析（纯函数）、容量、挂载/卸载、`query_filesystem_info` 占用。**Shell 磁盘菜单与设置中心共用**，删除 `shell/drives.rs` 里那套本地模型 |
+| `shell/src/drives.rs` | 只剩 UI：顶栏菜单（快捷：挂载/卸载），数据与操作全部走 `mojia-udisks` |
+| `settings/panes/storage.rs` | 卷列表 + 占用条 + 挂载/卸载/打开；系统卷只给「打开」；「刷新」按钮；UDisks2 不在时明确说"服务未运行" |
+| `settings/panes/power.rs` | 自动锁屏（`idle-delay`，预设 从不/1/2/5/10/15/30 分钟）+ 电池只读信息（`/sys/class/power_supply`） |
+| `settings/panes/notifications.rs` | 横幅开关（`show-banners`）+ 历史保留条数（`org.mojia.shell notifications-retention`） |
+| `shell/src/notifications.rs` | 新增 `install_settings()`：**勿扰与顶栏铃铛同源**（都读写 `show-banners`），历史上限读 gsettings 并即时裁剪 |
+| `data/schemas/org.mojia.gschema.xml` | 新增 `org.mojia.shell.notifications-retention` |
+| 测试 | +7（udisks 解析/过滤/占用、电源状态翻译、系统卷判断），总共 **957** |
+
+### 15.2 三个设计决定
+
+1. **勿扰只有一个真源**：`org.gnome.desktop.notifications.show-banners`。
+   顶栏铃铛的开关改成写这个键（`request_dnd`），设置中心的横幅开关写同一个键，
+   dconf 广播后两边同步。之前勿扰只在内存里，重启会话就丢。
+2. **系统卷不给卸载**：`/`、`/boot`、`/home` 这类只显示「系统卷 · 打开」。
+   UDisks2 本来也会拒绝（busy），但让用户去试一次失败更糟。
+3. **不提供格式化/分区**：要 polkit、要真机、风险极高，而且和"设置中心"的定位不符
+   （那是磁盘工具的事）。这条写进了 §10 的"不做"。
+
+### 15.3 坑
+
+1. **dconf 的 uint32**：`idle-delay` 是 `u`，用 `i32` variant 写会静默失败（GLib 只打 critical）。
+   现在写之前问 schema：`SettingsSchemaKey::value_type()`，`u` 用 `u32`、`x` 用 `i64`。
+2. **`query_filesystem_info` 在 `gio::prelude::FileExt` 里**，只 import `gio` 会找不到方法。
+3. **`g_settings_get_user_value` 的语义**（S1b 也用到）：它只返回"用户显式设置过"的值，
+   用来做"只继承你改过的 GNOME 设置"，不会把 GNOME 的默认值搬过来。
+4. 存储面板**不做**自动刷新：同步 D-Bus 调用放在主线程，插拔时靠「刷新」按钮；
+   要自动的话得挂 UDisks2 的 `InterfacesAdded/Removed` 信号，属于下一轮。
+
+### 15.4 还没做
+
+* 壁纸（comp 读图渲染）与 DPMS 息屏：都要改合成器，留给下一批。
+* 合盖/电源键策略（logind）、SMART 只读。
+* 存储的自动刷新与"卸载前 flush"提示。
+
+---
+
+## 16. S1c 落地记录：输入法框架
+
+![输入法](images/s1c-settings-ime.png)
+
+> 上面是原生引擎（可停用、有「首选项…」），下面是**系统里装了但用不了**的 IBus 引擎。
+> 这个分界就是 §2.4 那条规则：系统设置管"有哪些、启用哪些"，引擎管"自己怎么工作"。
+
+### 16.1 交付了什么
+
+| 位置 | 内容 |
+|---|---|
+| `mojia-settings-core/src/ime.rs` | 原生引擎注册表（id / 前端二进制 / `setup` 程序 / 中英描述）；`normalize_enabled`、`toggle`、`launch_plan`（纯函数，全有测试） |
+| `data/schemas/org.mojia.gschema.xml` | `org.mojia.ime.enabled-engines`（有序；空 = 关掉输入法） |
+| `settings/panes/ime.rs` | 「启用输入法」开关（StrList 成员映射）+ 引擎行（状态 + 「首选项…」spawn `mojia-ime-settings`）+ **IBus 组件扫描**（只读列表） |
+| `mojia-session/src/ime.rs` | 读 `enabled-engines` → 等 Wayland socket → 按清单拉起前端；退出时收尸。**补上了 `--no-ime` / `--ime`**（帮助里写了、代码里一直没有） |
+| 测试 | +15（引擎注册表/清单归一化/会话计划、IBus XML 解析与实体解码、布局组件过滤、session 参数解析） |
+
+### 16.2 顺手修掉的一个真 bug
+
+`README` / `docs/18` 一直写着"会话启动时自动拉起 `mojia-ime-wayland`"，
+`--no-ime` / `--ime` 也写在帮助里——**但 `mojia-session` 里根本没有这段代码**，
+参数解析也没有这两个分支（传进去会被当成"未知参数"）。S1c 把它补上了：
+现在会话真的会等合成器 socket 就绪，然后按 `enabled-engines` 拉起前端。
+
+没有 schema（开发机没 source `env.sh`）时**保守地按默认引擎拉起**——
+输入法不能因为一个 schema 就没了。
+
+### 16.3 坑
+
+1. **IBus 的组件 XML 里混着 974 个"引擎"**：`simple.xml` 是 XKB 键盘布局，
+   `ibus-engine-simple` 把每种布局都伪装成一个 engine（Abkhazian、Akan…）。
+   过滤方式是看组件级 `<exec>`：`ibus-engine-simple` 整份跳过。
+2. **不引 XML 库**：只读 `<name>/<longname>/<description>/<setup>/<exec>` 五个标签，
+   顺带处理实体（`&#x62FC;` 这种在 symbol 里很常见）。解析失败就跳过，不猜。
+3. **第三方引擎只能是只读列表**：它们要 `ibus-daemon`，Mojia 原生会话跑不了；
+   给它们"启用"开关就是摆设（§2.3）。所以 UI 上分成「原生引擎」和「其他已安装」，
+   后者明确写"需要 ibus-daemon"。
+4. **`enabled-engines` 的生效范围是"下次会话"**：会话只在启动时读一次，
+   所以目录里这个键标了 `NextSession`，UI 会加"（下次登录生效）"。
+
+### 16.4 还没做
+
+* 顶栏输入法指示（中/英 + 候选翻页）——需要引擎把状态发给 Shell（下一轮）。
+* 引擎间切换键（等有第二个原生引擎）。
+* 第三方引擎接入（把 `input-method-v2` 桥到 ibus/fcitx5 的引擎进程）——独立课题。
+
+---
+
+## 17. S3 第一批：应用（默认应用 + 自启动）
+
+![应用](images/s3-settings-apps.png)
+
+> 这一页没有 dconf 键：默认应用写 `mimeapps.list`，自启动写 `autostart/*.desktop`，
+> 都是 xdg 既有规范。所以它展示了一个新形态——**只执行动作、不存配置**的面板**。
+
+### 17.1 交付了什么
+
+| 位置 | 内容 |
+|---|---|
+| `settings/panes/apps.rs` | 9 个常见角色的默认应用（浏览器/邮件/日历/音乐/视频/图片/文本/PDF/文件管理器），下拉里是该 MIME 的真实候选；自启动列表（系统 + 用户目录，同名覆盖）带开关 |
+| 核心逻辑 | `rewrite_autostart`（禁用写 `Hidden=true`，启用加 `X-GNOME-Autostart-enabled=true`，**只动这两个键**）；`autostart_enabled` 按 XDG 规范判断；`desktop_name` 只看 `[Desktop Entry]` 段 |
+| CLI | 新增 `--size <宽x高>`（小屏 + 截图长页面用） |
+| 测试 | +8（自启动读写/组边界、名称解析、角色表完整性、`--size` 解析），总共 **980** |
+
+### 17.2 设计点
+
+1. **默认应用不复制 GNOME 的键**：真源就是 `mimeapps.list`。用
+   `gio::AppInfo::set_as_default_for_type` 写它——和终端里 `xdg-mime default` 等价，
+   所以用户在设置里改完，命令行工具看到的也是同一个结果。
+2. **自启动的"禁用"是最小覆盖**：系统项（`/etc/xdg/autostart`）不动，只在
+   `~/.config/autostart` 写一个 `Hidden=true` 的同名文件；重新启用就把它删掉。
+   这样系统包升级时不会和我们的副本打架。
+3. **写之前先看用户是否已有自己的副本**：有就原地改（保留其余键），没有才创建。
+4. **改完重扫**：创建/删除覆盖文件会改变"哪些项存在"，所以整块重建（`Rc` 回调）。
+
+### 17.3 还没做（S3 剩余）
+
+* `display` / `sound` / `network` / `bluetooth` / `sharing`：都要外部守护
+  （output-management/DPMS、PipeWire、NetworkManager、BlueZ、portal ScreenCast），
+  按"服务不在就明说"的方式逐个接。
+* `color`（ICC/colord）、`region`（locale/时区，要 polkit）、`search`（概览搜索范围）。
+* 应用面板的"已安装应用"列表（当前只在概览里看）。
+
+---
+
+## 18. S3 第二批：声音
+
+![声音](images/s3-settings-sound.png)
+
+> 左边是真实的 HDMI 输出（默认 · 48%），右边是静音与滑块；
+> 输入段只有一个"监视器"回环源，被过滤掉后显示"没有设备"——
+> **不把回环源当成麦克风**，也不假装有设备。
+
+### 18.1 交付了什么
+
+| 位置 | 内容 |
+|---|---|
+| `crates/mojia-audio`（新） | `pactl -f json list sinks/sources` 的解析（纯函数）+ 设默认/音量/静音；`available()` 判断服务在不在 |
+| `settings/panes/sound.rs` | 输出/输入两段：设备行（默认标记、静音、滑块 + 百分比、"设为默认"）、整段「刷新」 |
+| 测试 | +6（JSON 解析、默认排序、监视器标记、百分比容错、摘要文案、坏 JSON 不崩）+ 1 个 `#[ignore]` 的**真实往返**测试 |
+
+### 18.2 三个决定
+
+1. **走 `pactl` 的 JSON，不链接 libpulse**：PipeWire 的 `pipewire-pulse` 和真 PulseAudio
+   都支持 `-f json`，比解析人类可读输出稳；也不必把 C 依赖和线程模型拖进来。
+   （和 `portal.rs` 里"gsettings 走子进程"是同一个取舍思路。）
+2. **拖动不写盘**：滑块停 180ms 才发一次 `pactl set-volume`，并用代次号丢掉中间值——
+   否则一次拖动会 spawn 几十个进程。
+3. **监视器源不算麦克风**：`.monitor` 是回环，默认从输入列表里过滤（GNOME 也不展示），
+   避免"麦克风列表里出现扬声器"这种困惑。
+
+### 18.3 验证方式
+
+* 单元测试只测纯解析（不需要音频服务）。
+* 真实往返是**显式 `#[ignore]`**：`cargo test -p mojia-audio -- --ignored`
+  ——本机实测 `48% → 20% → 恢复 48%`，写完读回一致，不留副作用。
+  这样 CI 不会碰音频设备，人工验证又是真命令。
+
+### 18.4 还没做
+
+* **音量键与 OSD**：XF86AudioRaiseVolume/Lower/Mute 需要合成器拦截后通知 Shell，
+  Shell 再画 OSD 并调 `mojia-audio`（下一批，和 Quick Settings 一起）。
+* 每应用音量（PipeWire 的 stream 级路由）、设备 profile（HDMI 5.1/立体声切换）。
+* 蓝牙音频设备的连接状态联动（依赖 BlueZ 面板）。
+
+---
+
+## 19. 音量键 + OSD（声音闭环）
+
+![音量 OSD](images/s3-osd-volume.png)
+
+> 这是 `scripts/osd-preview.sh` 生成的真截图：Xvfb + 假控制面 + `mojia-shell`，
+> 不需要合成器。改 OSD 的 CSS 后跑一遍就能看出有没有弄坏。
+
+### 19.1 链路
+
+```
+键盘 XF86AudioRaiseVolume/LowerVolume/Mute
+        │ 合成器拦截（无修饰键，不进可配置的快捷键表）
+        ▼
+ipc::ServerMessage::MediaKey { key }      ctl-socket
+        ▼
+mojia-shell/src/osd.rs → mojia-audio（pactl）→ 音量 ±5% / 静音
+        ▼
+OSD 窗口（角色 `osd`，底部居中，1.4 秒后自己隐藏）
+```
+
+### 19.2 决定
+
+| 决定 | 理由 |
+|---|---|
+| 媒体键**不进** `org.mojia.wm.keybindings` | 它们没有修饰键，是"系统键"不是"快捷键"；放进可配置表会让"录音键/亮度键"这类也往里挤 |
+| 合成器只负责拦截 + 转发 | 合成器不碰音频（也就不会因为 PipeWire 卡住而卡住渲染循环） |
+| 音量步进 5%、封顶 100% | `next_volume` 是纯函数，0 和 100 两端都有测试（防 `i16` 回绕） |
+| 静音与音量**独立** | 按静音键不该顺手改音量；按音量键时也不自动取消静音 |
+| OSD 用角色 `osd`（普通 xdg_toplevel + token） | 和面板/Dock 同一套机制：不占工作区、不拿键盘焦点、不 activated |
+
+### 19.3 怎么验证（不需要合成器）
+
+```bash
+cargo build
+sh scripts/osd-preview.sh /tmp/osd.png            # volume-up
+sh scripts/osd-preview.sh /tmp/osd-mute.png mute  # 注意：会真的切换静音
+```
+
+脚本做了三件事：起 Xvfb、在 `$XDG_RUNTIME_DIR` 里造一个假的 ctl-socket 并周期发
+`media_key`、用 `import` 截 `mojia:<token>:osd` 那个窗口。
+（第一次跑踩了个坑：OSD 会调 `pactl`，而我们把 `XDG_RUNTIME_DIR` 换成了临时目录，
+所以要显式给 `PULSE_SERVER`。）
+
+真实会话里则是：按音量键 → 声音变化 + 底部 OSD 出现，1.4 秒后消失。
+
+### 19.4 还没做
+
+* **亮度键**（XF86MonBrightnessUp/Down）：要 comp 先有 gamma/背光控制；
+  OSD 组件可以直接复用（换个图标和标签就行）。
+* 媒体播放键（Play/Pause/Next/Prev）：要走 MPRIS，属于 Quick Settings 那一批。
+* 每应用音量、输出设备切换的快捷键。
+
+---
+
+## 20. S3 第三批：网络
+
+![网络](images/s3-settings-network.png)
+
+> 真机数据：有线已连接 + IPv4/网关/DNS；无线网卡存在但 radio 关着，所以 Wi-Fi 段
+> 老实说"已关闭"，并给一个开关；网卡名旁边写的是**中文类型**（无线/有线）。
+
+### 20.1 交付了什么
+
+| 位置 | 内容 |
+|---|---|
+| `crates/mojia-network`（新） | `nmcli -t` 的封装：状态、设备、Wi-Fi 列表、IPv4、开关 Wi-Fi、连接/断开；**terse 转义解析**（`\:`）、容器噪音过滤、信号排序去重全部是纯函数 |
+| `settings/panes/network.rs` | 状态段（Wi-Fi 开关）+ Wi-Fi 段（连接 / 密码对话框 / 已连接标记 / 重新扫描）+ 设备段（连接、断开、IPv4 明细） |
+| 测试 | +6（terse 转义、噪音过滤与排序、状态翻译、Wi-Fi 列表去重、IPv4 去重、空输出） |
+
+### 20.2 决定
+
+1. **走 `nmcli`，不直连 NetworkManager 的 D-Bus**：真正难的是 secret agent（密码弹窗）
+   和 polkit 授权，`nmcli` 已经把这两条路铺好了；我们解析它稳定的 `-t` 输出即可。
+   密码输入框是我们自己的（模态小窗），但**通过 nmcli 的参数**传给 NM，
+   所以不需要实现 agent 协议。
+2. **容器/虚拟化噪音必须过滤**：这台机器上 `device status` 有 20 多行
+   （docker0、virbr0、十几条 veth）。规则：只留 `ethernet/wifi/wwan/bluetooth`，
+   丢掉 `unmanaged` 和 veth/br-/virbr/docker/tun/tap。
+3. **保留"不可用"的物理网卡**：`wlp4s0` 现在是 unavailable，但用户需要看到它、
+   并且知道 Wi-Fi 是关着的——过滤掉它才是真的误导。
+4. **默认不扫描**：列表用 `--rescan no`，避免每刷新一次都打扰无线；"重新扫描"按钮
+   显式触发，并等 1.2 秒再读列表（扫描是异步的）。
+
+### 20.3 还没做
+
+* 代理（GNOME 有单独的代理页）、VPN、静态 IP／DNS 配置——属于 NM profile 的深处，
+  现阶段只读展示。
+* Wi-Fi 企业认证（802.1X）、隐藏网络手输 SSID。
+* 顶栏 Quick Settings 的网络开关（同一份 `mojia-network` 可以直接复用）。
+
+---
+
+## 21. S3 第四批：蓝牙
+
+![蓝牙](images/s3-settings-bluetooth.png)
+
+> 真机数据：适配器已开启、三个设备已连接（含 FreeBuds）、三个已配对未连接。
+> 每个设备按 `Icon:` 翻译成中文类型（音频 / 输入设备 / 蓝牙设备）。
+
+### 21.1 交付了什么
+
+| 位置 | 内容 |
+|---|---|
+| `crates/mojia-bluetooth`（新） | `bluetoothctl` 封装：适配器、已知设备（合并 `devices` + `devices Paired` + 每个设备 `info`）、开关/可发现、连接/断开/配对/移除/扫描；解析全部是纯函数 |
+| `settings/panes/bluetooth.rs` | 适配器段（开关 + 可发现 + 扫描按钮）+ 设备段（已连接/已配对/未配对 + 对应按钮 + 移除前确认） |
+| `widget::confirm` | 通用确认对话框（移除配对用；后面删除类操作可以直接复用） |
+| 测试 | +5（适配器/设备/`info` 解析、畸形行、类型翻译） |
+
+### 21.2 决定
+
+1. **配对交给 `bluetoothctl`**：BlueZ 的 `Pair()` 要注册 agent 处理 PIN/确认，
+   `bluetoothctl` 内置了 agent；我们只负责发起和展示错误，不自己实现配对协议。
+2. **阻塞操作一律放后台线程**：扫描 10 秒、配对最多 20 秒。用
+   `std::sync::mpsc` + `glib::timeout_add_local(250ms)` 轮询，主线程不冻住。
+   （不引 tokio：这里就是"跑个命令等结果"。）
+3. **设备状态要一次问清楚**：`devices` 只给地址+名字，`Paired`/`Connected`/`Icon`
+   都在 `info` 里。设备数一般 < 20，逐个 `info`（每次约 20ms）是可接受的。
+4. **移除要确认**：这是少数会丢用户数据（配对信息）的操作，弹确认框，
+   文案写清"下次使用需要重新配对"。
+
+### 21.3 验证边界
+
+* 单测只覆盖解析（不连任何设备）。
+* **刻意没有配对/连接的真实测试**：这里连着真实的鼠标/耳机，自动化点一下就会
+  改变用户设备状态。手动验证：改适配器开关、扫描、对已配对设备点连接/断开。
+* 截图是真机上"只读"路径产出的（没有触发任何操作）。
+
+### 21.4 还没做
+
+* profile 切换（A2DP/HFP）、codec、电量显示。
+* 隐藏设备/黑名单、`Trusted` 管理。
+* 顶栏 Quick Settings 的蓝牙开关（`mojia-bluetooth` 可直接复用）。
+
+---
+
+## 22. S2 收尾：多任务（工作区）
+
+![多任务](images/s2-settings-multitasking.png)
+
+### 22.1 为什么不是"摆设开关"
+
+动态工作区一直在工作（`Workspaces::normalize` 末尾留一个空工作区、空工作区自动回收）。
+如果只是加一个「工作区数量」数字，它会被 `normalize` 下一次调用立刻覆盖——
+**那就是典型的摆设**。所以这一批先给 `mojia-wm::Workspaces` 加了"固定模式"：
+
+| 层 | 改动 |
+|---|---|
+| `mojia-wm/src/workspace.rs` | `fixed: Option<usize>`；`set_fixed`；`normalize` 在固定模式下只夹紧 `active` 不动数量；`ensure` 在固定模式**不扩容**（否则窗口会被搬到不存在的工作区、彻底看不见） |
+| `mojia-comp` | `Request::SetWorkspaces { dynamic, count }` → `set_fixed` + `normalize_workspaces` + `publish_state` |
+| `mojia-shell/src/workspaces.rs`（新） | 读 `org.gnome.mutter` 的 `dynamic-workspaces` 与 `org.gnome.desktop.wm.preferences` 的 `num-workspaces`，任何一边变了就下发 |
+| 设置 › 多任务 | 一个开关 + 一个 2–12 的数字 |
+
+键**复用 GNOME 的键**（不是自造的 `org.mojia.wm.workspaces`）：用户从 GNOME 切过来设置还在，
+`gsettings get org.gnome.mutter dynamic-workspaces` 也能直接验证。
+
+### 22.2 边界
+
+* 动态模式下「工作区数量」不生效——照 GNOME 的做法保留控件并在副标题写明，
+  而不是把它禁用掉（用户得知道"为什么这个数字没反应"）。
+* 布局引擎（平铺/叠放）、吸附动画仍然没有：那是 comp 的场景/渲染工作，不在这页。
+
+---
+
+## 23. S3 搜索：概览也能搜设置
+
+![搜索](images/s3-settings-search.png)
+
+### 23.1 交付
+
+| 位置 | 内容 |
+|---|---|
+| `org.mojia.shell`（新键） | `search-apps`、`search-settings`、`search-mode`、`search-limit` |
+| `mojia-shell/src/search.rs`（新） | 读四个键；`matches()`（包含 / 有序子序列）；`settings_hits()`；`open_pane()` |
+| `overview.rs` | 概览变成两段：应用网格（FlowBox）+ 设置结果（ListBox，带"面板 › 分组"面包屑）。回车先开应用，没应用就开第一条设置 |
+| 设置 › 搜索 | 四个键的界面 + 一句"回车/点击会跳转并高亮" |
+
+### 23.2 关键决定
+
+1. **设置索引复用设置中心自己的目录**（`mojia-settings-core::search`），所以
+   "概览能搜到的"和"设置里能搜到的"永远一致，不存在两份索引漂移。
+2. **索引是扁平的、无状态的**：没有历史、不落盘、不发网络请求。`limit` 是硬上限，
+   因为概览是"扫一眼就走"的地方。
+3. **命中就跳转，不复制 UI**：`mojia-settings --pane=X --highlight=key`，
+   和 S0 定的深链接一致（`open_pane` 先试 PATH，再退到同目录兄弟二进制，方便 `cargo run`）。
+4. **空查询不显示设置**：否则一打开概览就是十几行设置，把应用挤没了。
+
+### 23.3 验证
+
+单测覆盖匹配与命中（`settings_hits("蓝牙")` 非空、`limit` 生效、每个 `key_id` 都能在目录里查到）。
+
+视觉回归靠新加的 `scripts/overview-preview.sh`：Xvfb + 假控制面（发一条
+`{"event":"overview","open":true}`）+ `import` 截窗口，**不需要合成器**——
+和 `osd-preview.sh` 同一套路。`MOJIA_OVERVIEW_QUERY` 用来预填搜索词。
+
+```
+sh scripts/overview-preview.sh /tmp/ov.png          # 只有应用网格
+sh scripts/overview-preview.sh /tmp/ov2.png 蓝牙     # 应用 + 设置两段
+```
+
+| 空查询（应用网格） | 搜"蓝牙"（整页命中，标题不重复） |
+|---|---|
+| ![](images/s3-overview-apps.png) | ![](images/s3-overview-settings.png) |
+
+踩到的两个小坑：
+* 假控制面的 socket 名必须叫 `$XDG_RUNTIME_DIR/<WAYLAND_DISPLAY>.ctl`（Shell 按这个名字找）；
+* 整页命中的 `title` 和面包屑相同，重复显示两遍"蓝牙"，已经在渲染时跳过。
+
+---
+
+## 24. S3 区域与语言
+
+![区域与语言](images/s3-settings-region.png)
+
+### 24.1 决定：改会话，不改系统
+
+GNOME 的区域面板调 `localectl set-locale` / `timedatectl set-timezone`，那需要 polkit，
+而且改的是**整台机器**。我们换了条路：
+
+| 键 | 谁应用 | 怎么应用 |
+|---|---|---|
+| `org.mojia.session language` | `mojia-session` | 启动时读出来 `LANG=...`（下次登录生效） |
+| `org.mojia.session timezone` | `mojia-session` | 启动时读出来 `TZ=...`（只影响本会话的进程） |
+
+好处：不需要授权、不碰别人的会话、可测；代价：系统级的 `localectl`/`timedatectl` 值不变，
+所以面板上**并列显示"系统当前值"（只读）**，把两者的差距摆在明处。
+
+* 读 dconf 用 `gsettings` 子进程（`mojia-session` 至今零 glib 依赖，`session/src/region_env.rs`）。
+* `parse_gvariant_string` 只认带单引号的字符串；`'auto'` = "别设这个变量"。
+* 解析 `localectl status` / `timedatectl show` 在 `mojia-settings-core::region`，纯函数带测试。
+* UI 用 `str_options_labeled_row`：**显示的文字和存下去的值分开**
+  （下拉显示"中文（中国） — zh_CN.UTF-8"，存 `zh_CN.UTF-8`）。
+  这一条是被坑出来的：`str_options_row` 会把显示文字当值写进 dconf，`LANG` 就会变成一句中文。
+
+### 24.2 顺手修的 bug
+
+网络面板第一次打开时日志里有
+`nmcli ... "general", "--escape", "yes"` → `不能理解参数 "--escape"`（然后靠 fallback 才拿到数据）。
+`nmcli general` 不接受 `--escape`，字段名也是 `WIFI` 而不是 `GENERAL.WIFI`。已改成一个调用。
+
+---
+
+## 25. 剩下 9 个面板：卡在什么上
+
+不是"不想做"，是**做了就是摆设**（违反 §2.3）。每个都写清楚前置件：
+
+| 面板 | 前置件 | 具体缺什么 |
+|---|---|---|
+| `display` 显示器 | comp：output-management + gamma | 分辨率/刷新率/旋转要先有 `zwlr_output_management_v1`（或被设置的私协议）；夜灯/色温要有 LUT（`wlr-gamma-control` 或渲染管线里做）。当前 comp 只有 winit 后端，没有 DRM 输出、没有 gamma 通道 |
+| `sharing` 共享 | gnome-remote-desktop（或自研 RDP）+ portal ScreenCast | 本机 `grdctl` 在但 `gnome-remote-desktop` 服务不在，也没有 ScreenCast portal 后端；面板只会显示"服务未安装" |
+| `color` 色彩 | comp：ICC LUT + colord 会话 helper | `colormgr` 能列设备/配置文件（本机有 AOC 的 EDID 配置文件），但 Wayland 下没人把 ICC 应用到输出上——分配了也不会有任何变化 |
+| `mouse` 鼠标和触控板 | comp：接 libinput | 指针加速/点按点击/自然滚动是 `libinput` 设备级配置；comp 只有 winit 后端，拿不到 libinput device |
+| `privacy` 隐私 | 若干子系统 | 剪贴板历史、最近文件、位置服务都还不存在，做出来只有"清空"按钮 |
+| `online-accounts` / `printers` / `a11y` / `users` | S4 | 分别要 Goa/Google API、CUPS、AT-SPI、accountsservice + polkit |
+
+> 顺序建议：**display 先做 comp 的 gamma**（夜灯 + 亮度 OSD 是用户每天感知最强的），
+> 再做 output-management；`color` 跟着 gamma 一起（同一张 LUT）；`mouse` 等 DRM 后端接
+> libinput 之后一起做（那时 udev 后端本来就要遍历设备）。

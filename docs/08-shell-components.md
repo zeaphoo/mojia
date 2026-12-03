@@ -78,6 +78,12 @@ lunar = true               # 农历/节气
 
 **这不是扩展 API**，只是我们 Shell 的配置项。用户想要 Dash to Panel 的行为就改 `mode`，不用装扩展、也不用担心扩展随 GNOME 版本失效。
 
+> **更新（docs/22）**：上面这份 TOML 是"样子"，最终真源是 dconf：
+> 面板/Dock/时钟的键落在 `org.mojia.shell` / `org.mojia.dock` / `org.gnome.desktop.interface`，
+> 编辑入口是 **设置中心**（`mojia-settings` › 桌面与面板 / 日期与时间）。
+> 高频开关（音量/亮度/勿扰）留在 Shell 的 Quick Settings，与设置中心**共用同一份键目录**
+> （`mojia-settings-core`），不做两套配置。
+
 ## 4. 对合成器提出的新要求（M2 必须补）
 
 | 要求 | 原因 | 做法 |

@@ -30,6 +30,9 @@
             <description>Mojia IME</description>
             <rank>1</rank>
             <symbol>墨</symbol>
+            <!-- 引擎自己的首选项程序。系统设置 › 输入法 的「首选项…」按钮也按这个字段拉起
+                 （docs/22 §2.4：系统管引擎清单，引擎管自己的偏好）。 -->
+            <setup>mojia-ime-settings</setup>
         </engine>
     </engines>
 </component>

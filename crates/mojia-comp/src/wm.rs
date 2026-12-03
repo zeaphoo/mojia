@@ -424,7 +424,7 @@ impl Mojia {
         let Some(id) = self.focused_id() else {
             return;
         };
-        self.workspaces.ensure(index);
+        let index = self.workspaces.ensure(index);
         if let Some(entry) = self.entry_mut(id) {
             entry.managed.workspace = index;
         }
@@ -749,6 +749,13 @@ impl Mojia {
     }
 
     /// 处理 Shell 发来的请求
+    /// 媒体键交给 Shell（它负责调音量 + 画 OSD）。合成器不碰音频。
+    pub fn send_media_key(&mut self, key: &'static str) {
+        if let Some(control) = self.control.as_ref() {
+            control.publish_media_key(key);
+        }
+    }
+
     pub fn handle_control_request(&mut self, request: ipc::Request) {
         match request {
             ipc::Request::Activate { id } => {
@@ -786,6 +793,17 @@ impl Mojia {
                     None => tracing::warn!(mode, "忽略未知的 Dock 自动隐藏策略"),
                 }
             }
+            ipc::Request::SetKeybindings { bindings } => {
+                let items: Vec<(String, Vec<String>)> =
+                    bindings.into_iter().map(|binding| (binding.action, binding.accels)).collect();
+                let (keymap, rejected) =
+                    crate::keymap::Keymap::from_wire(&items, self.mod_key.super_as());
+                for reason in rejected {
+                    tracing::warn!(reason, "快捷键未应用");
+                }
+                tracing::info!(bindings = keymap.len(), "快捷键表已更新");
+                self.keymap = keymap;
+            }
             ipc::Request::SetIdleTimeout { seconds } => {
                 self.idle_timeout = if seconds == 0 {
                     None
@@ -793,6 +811,13 @@ impl Mojia {
                     Some(std::time::Duration::from_secs(seconds as u64))
                 };
                 tracing::info!(seconds, "空闲自动锁定时间已设置");
+            }
+            ipc::Request::SetWorkspaces { dynamic, count } => {
+                let fixed = (!dynamic).then_some(count);
+                self.workspaces.set_fixed(fixed);
+                self.normalize_workspaces();
+                tracing::info!(dynamic, count, total = self.workspaces.count(), "工作区模式已设置");
+                self.publish_state();
             }
             ipc::Request::Lock => self.set_locked(true),
             ipc::Request::Unlock => self.set_locked(false),
@@ -1435,7 +1460,7 @@ impl Mojia {
 
         match target {
             Some(workspace) if workspace != drag.from_workspace => {
-                self.workspaces.ensure(workspace);
+                let workspace = self.workspaces.ensure(workspace);
                 if let Some(entry) = self.entry_mut(drag.id) {
                     entry.managed.workspace = workspace;
                 }

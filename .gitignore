@@ -8,6 +8,8 @@ Cargo.lock.bak
 /.vscode
 *.png.tmp
 data/**/*.bin
+# glib-compile-schemas 的产物（由 scripts/env.sh 生成）
+data/schemas/gschemas.compiled
 
 # 本地素材与一次性截图：留在工作区，不入库
 /brand/

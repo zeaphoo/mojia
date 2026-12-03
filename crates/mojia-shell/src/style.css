@@ -264,6 +264,42 @@ popover > arrow {
   color: rgba(230, 232, 239, 0.9);
 }
 
+.overview-section-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(230, 232, 239, 0.55);
+  letter-spacing: 0.04em;
+}
+
+.overview-settings {
+  background-color: transparent;
+}
+
+.overview-setting {
+  background-color: transparent;
+  border-radius: 10px;
+  color: rgba(230, 232, 239, 0.95);
+}
+
+.overview-setting:hover {
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
+.overview-setting-title {
+  font-size: 13px;
+  color: rgba(230, 232, 239, 0.95);
+}
+
+.overview-setting-crumb {
+  font-size: 11px;
+  color: rgba(230, 232, 239, 0.55);
+}
+
+.overview-setting-open {
+  font-size: 11px;
+  color: rgba(120, 170, 255, 0.9);
+}
+
 .overview-empty {
   color: rgba(230, 232, 239, 0.55);
   padding: 24px;
@@ -466,4 +502,38 @@ popover > arrow {
 
 .switcher-thumb {
   border-radius: 6px;
+}
+
+/* ---------------- 音量 OSD ---------------- */
+
+.mojia-osd {
+  background-color: transparent;
+}
+
+.osd-box {
+  background-color: rgba(20, 22, 28, 0.82);
+  border-radius: 18px;
+  padding: 14px 20px;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+}
+
+.osd-box image {
+  color: rgba(245, 246, 250, 0.95);
+}
+
+.osd-label {
+  color: rgba(245, 246, 250, 0.95);
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.osd-box levelbar block.filled {
+  background-color: rgba(245, 246, 250, 0.95);
+  border-radius: 3px;
+}
+
+.osd-box levelbar trough {
+  background-color: rgba(255, 255, 255, 0.18);
+  border-radius: 3px;
+  min-height: 6px;
 }

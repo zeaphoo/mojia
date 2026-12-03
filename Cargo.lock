@@ -1637,6 +1637,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "mojia-audio"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
+name = "mojia-bluetooth"
+version = "0.1.0"
+dependencies = [
+ "tracing",
+]
+
+[[package]]
 name = "mojia-capture-test"
 version = "0.1.0"
 dependencies = [
@@ -1656,6 +1672,7 @@ dependencies = [
  "ab_glyph",
  "bitflags 2.13.2",
  "mojia-geom",
+ "mojia-settings-core",
  "mojia-wm",
  "serde",
  "serde_json",
@@ -1796,12 +1813,41 @@ dependencies = [
 ]
 
 [[package]]
-name = "mojia-session"
+name = "mojia-network"
 version = "0.1.0"
 dependencies = [
  "tracing",
+]
+
+[[package]]
+name = "mojia-session"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "mojia-settings-core",
+ "tracing",
  "tracing-subscriber",
 ]
+
+[[package]]
+name = "mojia-settings"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "glib",
+ "gtk4",
+ "mojia-audio",
+ "mojia-bluetooth",
+ "mojia-network",
+ "mojia-settings-core",
+ "mojia-udisks",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "mojia-settings-core"
+version = "0.1.0"
 
 [[package]]
 name = "mojia-shell"
@@ -1813,6 +1859,9 @@ dependencies = [
  "gtk4",
  "libc",
  "memmap2",
+ "mojia-audio",
+ "mojia-settings-core",
+ "mojia-udisks",
  "serde",
  "serde_json",
  "tokio",
@@ -1843,6 +1892,15 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "toml 0.8.23",
+]
+
+[[package]]
+name = "mojia-udisks"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "glib",
+ "tracing",
 ]
 
 [[package]]

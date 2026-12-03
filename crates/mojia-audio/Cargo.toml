@@ -1,0 +1,12 @@
+[package]
+name = "mojia-audio"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "PipeWire/PulseAudio 的音量与设备：走 pactl 的 JSON 输出（设置中心与将来的 OSD 共用）"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }

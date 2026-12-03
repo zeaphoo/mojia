@@ -1,0 +1,186 @@
+/* mojia-settings 的手写 CSS。
+ *
+ * 只用 GTK4 原生 CSS：没有 libadwaita（docs/19 §2），所以 AdwPreferencesGroup 那套
+ * 圆角卡片 + 分组标题是这里自己画出来的。
+ *
+ * 颜色全部走主题变量（@theme_bg_color 等），深浅色切换时不需要第二份样式表。
+ */
+
+.settings-window {
+    background-color: @theme_bg_color;
+}
+
+/* ---- 侧栏 ---------------------------------------------------------------- */
+
+.sidebar {
+    background-color: shade(@theme_bg_color, 0.97);
+    border-right-width: 1px;
+    border-right-style: solid;
+    border-right-color: alpha(currentColor, 0.10);
+}
+
+.sidebar-brand {
+    font-size: 16pt;
+    font-weight: 800;
+}
+
+.sidebar-search {
+    min-height: 30px;
+}
+
+.sidebar-list {
+    background-color: transparent;
+}
+
+.sidebar-list row {
+    margin: 1px 8px;
+    padding: 1px;
+    border-radius: 8px;
+}
+
+.sidebar-list row:hover {
+    background-color: alpha(currentColor, 0.06);
+}
+
+.sidebar-list row:selected {
+    background-color: alpha(@theme_selected_bg_color, 0.90);
+    color: @theme_selected_fg_color;
+}
+
+.sidebar-list row:selected .dim-label {
+    color: alpha(@theme_selected_fg_color, 0.85);
+}
+
+.sidebar-row {
+    padding: 7px 10px;
+}
+
+.sidebar-group {
+    margin: 16px 12px 4px 12px;
+    font-size: 0.78em;
+    font-weight: 700;
+    color: alpha(currentColor, 0.55);
+}
+
+/* ---- 内容 ---------------------------------------------------------------- */
+
+.pane-title {
+    font-size: 21pt;
+    font-weight: 800;
+}
+
+.pane-desc {
+    font-size: 0.95em;
+    color: alpha(currentColor, 0.68);
+}
+
+.section-title {
+    font-size: 1.02em;
+    font-weight: 700;
+    margin-left: 4px;
+}
+
+.section-desc {
+    font-size: 0.85em;
+    color: alpha(currentColor, 0.62);
+    margin-left: 4px;
+}
+
+.card {
+    background-color: @theme_base_color;
+    border-radius: 12px;
+    border-width: 1px;
+    border-style: solid;
+    border-color: alpha(currentColor, 0.09);
+}
+
+.card > .prefs-row {
+    padding: 11px 14px;
+}
+
+.row-title {
+    font-weight: 600;
+}
+
+.row-subtitle {
+    font-size: 0.85em;
+}
+
+/* 搜索跳转时闪一下：outline 不影响布局 */
+.highlighted {
+    outline-style: solid;
+    outline-width: 2px;
+    outline-color: @theme_selected_bg_color;
+    outline-offset: -2px;
+    border-radius: 10px;
+}
+
+/* ---- 搜索结果 ------------------------------------------------------------ */
+
+.results-list {
+    background-color: transparent;
+}
+
+.results-list row {
+    margin: 2px 12px;
+    border-radius: 10px;
+}
+
+.results-list row:hover {
+    background-color: alpha(currentColor, 0.06);
+}
+
+/* ---- toast --------------------------------------------------------------- */
+
+.toast-label {
+    background-color: alpha(black, 0.80);
+    color: white;
+    padding: 8px 16px;
+    border-radius: 99px;
+    font-size: 0.9em;
+}
+
+/* ---- 关于页的等宽块 ------------------------------------------------------ */
+
+.mono {
+    font-family: monospace;
+    font-size: 0.85em;
+    padding: 12px 14px;
+}
+
+/* ---- 快捷键录制行 -------------------------------------------------------- */
+
+.accel {
+    font-family: monospace;
+    font-size: 0.85em;
+    padding: 2px 8px;
+    border-radius: 6px;
+    background-color: alpha(currentColor, 0.08);
+}
+
+.accel.dim-label {
+    background-color: transparent;
+    padding: 0;
+}
+
+.recorder {
+    background-color: @theme_bg_color;
+}
+
+.error-text {
+    color: #e01b24;
+}
+
+/* ---- 列表编辑（固定应用） ----------------------------------------------- */
+
+.list-row {
+    padding: 2px 0;
+}
+
+/* ---- 未实装面板的里程碑角标 --------------------------------------------- */
+
+.pane-badge {
+    font-size: 0.72em;
+    font-weight: 600;
+    color: alpha(currentColor, 0.45);
+}

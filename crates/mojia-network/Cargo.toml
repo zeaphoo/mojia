@@ -1,0 +1,10 @@
+[package]
+name = "mojia-network"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "NetworkManager 的最小封装：设备/连接/IPv4/Wi-Fi（走 nmcli -t，输出解析全部有测试）"
+
+[dependencies]
+tracing = { workspace = true }

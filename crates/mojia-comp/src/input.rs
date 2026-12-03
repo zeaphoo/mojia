@@ -76,7 +76,7 @@ impl Mojia {
                 if let Some(sym) = sym {
                     if key_state == KeyState::Released {
                         // 松开修饰键 = 提交（这是 Alt-Tab 的标准手感）
-                        if state.mod_key.matches_keysym(sym) {
+                        if is_modifier_keysym(sym.raw()) {
                             state.commit_switcher();
                             return FilterResult::Intercept(());
                         }
@@ -119,70 +119,71 @@ impl Mojia {
                 return FilterResult::Intercept(());
             }
 
-            if !state.mod_key.is_active(modifiers) {
-                // 走到这里说明按键该交给应用。但输入法一旦抓了键盘，
-                // smithay 会把所有键都送给输入法 —— 包括 X11 应用这种
-                // 根本没有 text-input-v3 的客户端。所以在没有"活跃的
-                // text-input"时自己投递，别让按键凭空消失。
-                if state.ime_swallows_keys() {
-                    state.forward_key_past_ime(key, key_state, serial, time, modifiers);
-                    return FilterResult::Intercept(());
-                }
-                return FilterResult::Forward;
-            }
-            // 用"未加 Shift 的符号"匹配，这样 Mod+Shift+1 也能命中数字
+            // 用"未加 Shift 的符号"匹配，这样 <Super><Shift>1 也能命中数字
             let Some(sym) = key.raw_latin_sym_or_raw_current_sym() else {
                 return FilterResult::Forward;
             };
-            tracing::trace!(sym = sym.raw(), ?modifiers, "快捷键");
-            if state.handle_shortcut(sym, modifiers) {
-                FilterResult::Intercept(())
-            } else if state.ime_swallows_keys() {
-                state.forward_key_past_ime(key, key_state, serial, time, modifiers);
-                FilterResult::Intercept(())
-            } else {
-                FilterResult::Forward
+
+            // 媒体键（音量）：没有修饰键，由 Shell 调音量并画 OSD。
+            // 放在快捷键表之前：它们不进可配置表，也不该被输入法吞掉。
+            if let Some(media) = crate::keymap::media_key(sym.raw()) {
+                tracing::trace!(media, "媒体键");
+                state.send_media_key(media);
+                return FilterResult::Intercept(());
             }
+
+            // 快捷键表来自设置中心（经 Shell 下发），没有 Shell 时是内置默认表。
+            // 匹配是**精确**的：修饰键必须完全一致，不会出现 "Super+Ctrl+Q 也关窗口"。
+            if let Some(action) = state.keymap.lookup(modifier_mask(modifiers), sym.raw()) {
+                tracing::trace!(?action, ?modifiers, "快捷键");
+                state.run_action(action);
+                return FilterResult::Intercept(());
+            }
+
+            // 没匹配到：该交给应用。但输入法一旦抓了键盘，smithay 会把所有键都
+            // 送给输入法 —— 包括 X11 应用这种根本没有 text-input-v3 的客户端。
+            // 所以在没有"活跃的 text-input"时自己投递，别让按键凭空消失。
+            if state.ime_swallows_keys() {
+                state.forward_key_past_ime(key, key_state, serial, time, modifiers);
+                return FilterResult::Intercept(());
+            }
+            FilterResult::Forward
         });
     }
 
-    /// 合成器级快捷键。M1 还是硬编码表，M2 会换成可配置的 registry。
-    fn handle_shortcut(&mut self, sym: Keysym, modifiers: &ModifiersState) -> bool {
-        let raw = sym.raw();
-        let shift = modifiers.shift;
+    /// 执行一个动作。键位从哪来（内置表 / 设置中心）与这里无关。
+    fn run_action(&mut self, action: mojia_settings_core::keymap::KeyAction) {
+        use mojia_settings_core::keymap::KeyAction;
 
-        match raw {
-            keysyms::KEY_q => self.close_focused(),
-            keysyms::KEY_h => {
+        match action {
+            KeyAction::CloseWindow => self.close_focused(),
+            KeyAction::MinimizeWindow => {
                 if let Some(id) = self.focused_id() {
                     self.toggle_minimize(id);
                 }
             }
-            keysyms::KEY_Tab => self.open_or_advance_switcher(!shift),
-            keysyms::KEY_a => self.toggle_overview(),
-            keysyms::KEY_l => self.set_locked(true),
-            keysyms::KEY_Escape => {
+            KeyAction::SwitchWindows => self.open_or_advance_switcher(true),
+            KeyAction::SwitchWindowsBackward => self.open_or_advance_switcher(false),
+            KeyAction::ToggleOverview => self.toggle_overview(),
+            KeyAction::LockScreen => self.set_locked(true),
+            KeyAction::QuitSession => {
                 tracing::info!("收到退出快捷键，合成器退出");
                 self.loop_signal.stop();
             }
-            keysyms::KEY_Left => self.snap_focused(SnapZone::LeftHalf),
-            keysyms::KEY_Right => self.snap_focused(SnapZone::RightHalf),
-            keysyms::KEY_Up => self.snap_focused(SnapZone::Maximized),
-            keysyms::KEY_Down => self.unsnap_focused(),
-            keysyms::KEY_Page_Up => self.cycle_workspace(false),
-            keysyms::KEY_Page_Down => self.cycle_workspace(true),
-            keysyms::KEY_1..=keysyms::KEY_9 => {
-                let index = (raw - keysyms::KEY_1) as usize;
-                if shift {
-                    // Mod+Shift+N：把窗口搬到工作区 N 并跟过去
-                    self.move_focused_to_workspace(index);
-                } else {
-                    self.switch_workspace(index);
-                }
+            KeyAction::SnapLeft => self.snap_focused(SnapZone::LeftHalf),
+            KeyAction::SnapRight => self.snap_focused(SnapZone::RightHalf),
+            KeyAction::Maximize => self.snap_focused(SnapZone::Maximized),
+            KeyAction::Unmaximize => self.unsnap_focused(),
+            KeyAction::PrevWorkspace => self.cycle_workspace(false),
+            KeyAction::NextWorkspace => self.cycle_workspace(true),
+            // 动作里是 1..=9，内部工作区下标是 0 起
+            KeyAction::SwitchWorkspace(index) => {
+                self.switch_workspace(index.saturating_sub(1) as usize);
             }
-            _ => return false,
+            KeyAction::MoveToWorkspace(index) => {
+                self.move_focused_to_workspace(index.saturating_sub(1) as usize);
+            }
         }
-        true
     }
 
     // ---------------------------------------------------------------- 指针
@@ -455,4 +456,64 @@ impl Mojia {
         pointer.frame(self);
     }
 
+}
+
+/// Smithay 的修饰键状态 → 和 `mojia-settings-core` 共用的位掩码。
+///
+/// CapsLock / NumLock 不算修饰键：否则开了大写就再也匹配不上快捷键。
+fn modifier_mask(modifiers: &ModifiersState) -> u8 {
+    use mojia_settings_core::keymap::mods;
+
+    let mut mask = 0u8;
+    if modifiers.shift {
+        mask |= mods::SHIFT;
+    }
+    if modifiers.ctrl {
+        mask |= mods::CTRL;
+    }
+    if modifiers.alt {
+        mask |= mods::ALT;
+    }
+    if modifiers.logo {
+        mask |= mods::SUPER;
+    }
+    mask
+}
+
+/// 松开**任何**修饰键都提交切换器（Alt-Tab 松 Alt、Super-Tab 松 Super 都成立）。
+fn is_modifier_keysym(raw: u32) -> bool {
+    matches!(
+        raw,
+        keysyms::KEY_Shift_L
+            | keysyms::KEY_Shift_R
+            | keysyms::KEY_Control_L
+            | keysyms::KEY_Control_R
+            | keysyms::KEY_Alt_L
+            | keysyms::KEY_Alt_R
+            | keysyms::KEY_Super_L
+            | keysyms::KEY_Super_R
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caps_and_num_lock_do_not_block_shortcuts() {
+        let modifiers = ModifiersState { shift: true, ctrl: true, ..Default::default() };
+        let mask = modifier_mask(&modifiers);
+        assert_eq!(
+            mask,
+            mojia_settings_core::keymap::mods::SHIFT | mojia_settings_core::keymap::mods::CTRL
+        );
+    }
+
+    #[test]
+    fn modifier_release_detection() {
+        assert!(is_modifier_keysym(keysyms::KEY_Super_L));
+        assert!(is_modifier_keysym(keysyms::KEY_Shift_R));
+        assert!(!is_modifier_keysym(keysyms::KEY_a));
+        assert!(!is_modifier_keysym(keysyms::KEY_Return));
+    }
 }

@@ -1,0 +1,13 @@
+[package]
+name = "mojia-udisks"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "UDisks2 的最小封装：卷列表、挂载/卸载、占用（Shell 面板与设置中心共用）"
+
+[dependencies]
+# 只用 gio 的同步 D-Bus 调用：这些操作都是低频的（打开菜单/点按钮时一次）
+gio = "0.22"
+glib = "0.22"
+tracing = { workspace = true }

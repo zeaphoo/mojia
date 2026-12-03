@@ -13,6 +13,7 @@ mod draws;
 mod grabs;
 mod handlers;
 mod input;
+mod keymap;
 mod ipc;
 mod scene;
 mod state;

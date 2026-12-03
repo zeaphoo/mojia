@@ -26,3 +26,19 @@ done
 export LD_LIBRARY_PATH
 
 export MOJIA_DEPS
+
+# ---- gsettings：自有 schema（org.mojia.*）---------------------------------
+# 必须在仓库根目录 source（`. scripts/env.sh`）。
+# 没有这一步，org.mojia.dock 之类会"读不到"，Dock/设置中心会退化成不持久化。
+MOJIA_SCHEMA_DIR="${MOJIA_SCHEMA_DIR:-$PWD/data/schemas}"
+if [ -d "$MOJIA_SCHEMA_DIR" ]; then
+    export GSETTINGS_SCHEMA_DIR="$MOJIA_SCHEMA_DIR${GSETTINGS_SCHEMA_DIR:+:$GSETTINGS_SCHEMA_DIR}"
+    # 只改过 xml 才重编；`--strict` 让 CI/本地立刻发现写错的 schema
+    if command -v glib-compile-schemas >/dev/null 2>&1; then
+        _compiled="$MOJIA_SCHEMA_DIR/gschemas.compiled"
+        if [ ! -f "$_compiled" ] || [ -n "$(find "$MOJIA_SCHEMA_DIR" -name '*.xml' -newer "$_compiled" 2>/dev/null)" ]; then
+            glib-compile-schemas --strict "$MOJIA_SCHEMA_DIR" \
+                || echo "mojia: data/schemas 编译失败（org.mojia.* 会退化）" >&2
+        fi
+    fi
+fi

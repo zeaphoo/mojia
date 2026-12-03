@@ -10,6 +10,17 @@ members = [
     "crates/mojia-terminal",
     "crates/mojia-files-core",
     "crates/mojia-files",
+    # UDisks2 的共享封装（Shell 磁盘菜单 + 设置中心「存储」）
+    "crates/mojia-udisks",
+    # 声音（pactl JSON）：设置中心「声音」面板
+    "crates/mojia-audio",
+    # 网络（nmcli）：设置中心「网络」面板
+    "crates/mojia-network",
+    # 蓝牙（bluetoothctl）：设置中心「蓝牙」面板
+    "crates/mojia-bluetooth",
+    # 设置中心（见 docs/22-settings-plan.md）
+    "crates/mojia-settings-core",
+    "crates/mojia-settings",
     # 浏览器（见 docs/21-web-browser-plan.md）
     "crates/mojia-web-core",
     "crates/mojia-web-engine",

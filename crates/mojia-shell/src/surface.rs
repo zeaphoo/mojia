@@ -15,6 +15,8 @@ pub enum Role {
     Overview,
     Switcher,
     Notifications,
+    /// 底部居中的 OSD（音量提示）
+    Osd,
     /// 锁屏（M4 下一步用它替换普通窗口角色）
     #[allow(dead_code)]
     Lock,
@@ -28,6 +30,7 @@ impl Role {
             Role::Overview => "overview",
             Role::Switcher => "switcher",
             Role::Notifications => "notifications",
+            Role::Osd => "osd",
             Role::Lock => "lock",
         }
     }

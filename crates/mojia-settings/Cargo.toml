@@ -1,0 +1,24 @@
+[package]
+name = "mojia-settings"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Mojia 设置中心：GTK4 + 手写 CSS 的桌面配置应用"
+
+[[bin]]
+name = "mojia-settings"
+path = "src/main.rs"
+
+[dependencies]
+mojia-settings-core = { path = "../mojia-settings-core" }
+mojia-udisks = { path = "../mojia-udisks" }
+mojia-audio = { path = "../mojia-audio" }
+mojia-network = { path = "../mojia-network" }
+mojia-bluetooth = { path = "../mojia-bluetooth" }
+
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+glib = "0.22"
+gio = "0.22"
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

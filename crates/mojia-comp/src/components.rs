@@ -18,6 +18,7 @@
 //! mojia:<token>:overview      全屏覆盖层（拿键盘焦点）
 //! mojia:<token>:switcher      居中覆盖层
 //! mojia:<token>:notifications 右上角覆盖层
+//! mojia:<token>:osd         底部居中覆盖层（音量/亮度提示）
 //! mojia:<token>:lock          锁屏（锁定时只渲染它）
 //! ```
 //!
@@ -43,6 +44,8 @@ pub enum ShellRole {
     Overview,
     Switcher,
     Notifications,
+    /// 底部居中的 OSD（音量/亮度提示），不占工作区、不拿焦点
+    Osd,
     Lock,
 }
 
@@ -54,6 +57,7 @@ impl ShellRole {
             "overview" => Some(ShellRole::Overview),
             "switcher" => Some(ShellRole::Switcher),
             "notifications" => Some(ShellRole::Notifications),
+            "osd" => Some(ShellRole::Osd),
             "lock" => Some(ShellRole::Lock),
             _ => None,
         }
@@ -66,6 +70,7 @@ impl ShellRole {
             ShellRole::Overview => "overview",
             ShellRole::Switcher => "switcher",
             ShellRole::Notifications => "notifications",
+            ShellRole::Osd => "osd",
             ShellRole::Lock => "lock",
         }
     }
@@ -86,7 +91,8 @@ impl ShellRole {
     /// "已激活"时才真正创建 `xdg_popup`（否则 `popup()` 静默失败，
     /// 表现就是"点了没反应"）。这和键盘收不到按键是同一个根因的不同表现。
     pub fn wants_activated(self) -> bool {
-        !matches!(self, ShellRole::Lock)
+        // OSD 只是提示，不需要 activated（也不需要抢焦点）
+        !matches!(self, ShellRole::Lock | ShellRole::Osd)
     }
 }
 
@@ -198,6 +204,19 @@ impl Mojia {
                     return None;
                 }
                 Rect::new(output.x + output.w - client.w - 12, output.y + 46, client.w, client.h)
+            }
+            // OSD：底部居中，离 Dock 上方一点；不参与 exclusive zone
+            ShellRole::Osd => {
+                if client.w <= 0 || client.h <= 0 {
+                    return None;
+                }
+                let margin = self.component_reserved().1 + 16;
+                Rect::new(
+                    output.x + (output.w - client.w) / 2,
+                    output.y + output.h - client.h - margin,
+                    client.w,
+                    client.h,
+                )
             }
         })
     }

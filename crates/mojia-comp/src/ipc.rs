@@ -50,6 +50,16 @@ pub struct Snapshot {
     pub mod_key: String,
 }
 
+/// 一条快捷键绑定（Shell 原样转发 gsettings 的值）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyBinding {
+    /// `KeyAction::id()`，例如 `close-window`
+    pub action: String,
+    /// GNOME 风格的 accelerator 列表（只用第一条，空列表 = 解绑）
+    #[serde(default)]
+    pub accels: Vec<String>,
+}
+
 /// Shell → 合成器的请求
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "request", rename_all = "snake_case")]
@@ -72,6 +82,13 @@ pub enum Request {
     /// 设置空闲多久自动锁定（秒；0 = 关闭）。由 Shell 读 `org.gnome.desktop.session`
     /// 的 `idle-delay` 后下发 —— 配置的唯一真相在 gsettings（DR-4）。
     SetIdleTimeout { seconds: u32 },
+    /// 工作区模式：`dynamic = false` 时固定 `count` 个（GNOME 的"固定工作区"）。
+    /// 两个值都来自 gsettings（`org.gnome.mutter` / `org.gnome.desktop.wm.preferences`），
+    /// Shell 读、合成器照办。
+    SetWorkspaces { dynamic: bool, count: usize },
+    /// 快捷键表。Shell 从 `org.mojia.wm.keybindings` 读出原始 accelerator 字符串，
+    /// 解析在两边共用的 `mojia-settings-core::keymap`（合成器不链接 GTK）。
+    SetKeybindings { bindings: Vec<KeyBinding> },
     /// 调试/自检
     Ping,
 }
@@ -92,6 +109,8 @@ pub enum ServerMessage {
     Overview { open: bool },
     /// 锁定状态变化
     Lock { locked: bool },
+    /// 媒体键：`volume-up` / `volume-down` / `mute`
+    MediaKey { key: String },
 }
 
 /// 每个连接的写端
@@ -189,6 +208,14 @@ impl ControlServer {
         match serde_json::to_string(&ServerMessage::Overview { open }) {
             Ok(message) => self.broadcast(message),
             Err(err) => warn!(%err, "序列化 overview 状态失败"),
+        }
+    }
+
+    /// 推送媒体键（音量键由 Shell 处理并画 OSD）
+    pub fn publish_media_key(&self, key: &str) {
+        match serde_json::to_string(&ServerMessage::MediaKey { key: key.to_string() }) {
+            Ok(message) => self.broadcast(message),
+            Err(err) => warn!(%err, "序列化媒体键失败"),
         }
     }
 

@@ -1,0 +1,11 @@
+[package]
+name = "mojia-settings-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Mojia 设置中心的纯逻辑层：键目录、取值校验、搜索索引、诊断信息（不依赖 GTK/gio）"
+
+# 刻意零依赖：键目录要能被合成器 / Shell / 设置 UI 同时引用，
+# 任何一条依赖都会变成三个进程都得跟着编的东西。
+[dependencies]

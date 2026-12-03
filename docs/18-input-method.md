@@ -49,7 +49,7 @@
 | `handlers/mod.rs` | `delegate_text_input_manager!` / `delegate_input_method_manager!` |
 | `scene.rs` | 候选窗按"父窗口位置 + 光标矩形"每帧重算并压在最上层 |
 | `input.rs` | 快捷键优先，其次才是输入法（见 §4） |
-| `mojia-session` | 起会话时顺带拉起 `mojia-ime-wayland`（`--no-ime` 可关） |
+| `mojia-session` | 起会话时等合成器 socket 就绪，按 `org.mojia.ime.enabled-engines` 拉起前端（`--no-ime` 可关、`--ime <路径>` 可覆盖）。清单在 设置 › 输入法 里改，见 docs/22 §16 |
 
 焦点/激活是白送的：`wl_keyboard.enter` 时 smithay 会 `activate` 输入法并给
 text-input 发 `enter`；`leave` 时 `deactivate`。所以"点进输入框就能打字"

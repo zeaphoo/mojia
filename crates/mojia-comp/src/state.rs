@@ -81,6 +81,15 @@ impl ModKey {
         }
     }
 
+    /// 内置快捷键里 `<Super>` 要替换成哪个修饰键（nested 开发用）。
+    pub fn super_as(self) -> Option<&'static str> {
+        match self {
+            ModKey::Super => None,
+            ModKey::Alt => Some("Alt"),
+            ModKey::Ctrl => Some("Control"),
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             ModKey::Super => "Super",
@@ -195,8 +204,10 @@ pub struct Mojia {
     pub needs_redraw: bool,
     /// 窗口叠放序列号，用于调试
     pub next_cascade: u32,
-    /// 快捷键修饰键
+    /// 快捷键修饰键（也用于"Mod+拖动窗口"这类指针手势）
     pub mod_key: ModKey,
+    /// 键盘快捷键表：默认内置，Shell 连上后用 dconf 的值覆盖
+    pub keymap: crate::keymap::Keymap,
 
     // ---- 窗口管理（策略来自 mojia-wm，纯逻辑）----
     /// 全部被管理的窗口（含其它工作区上未映射的）
@@ -406,6 +417,7 @@ impl Mojia {
             backend: None,
             needs_redraw: false,
             next_cascade: 0,
+            keymap: crate::keymap::Keymap::builtin(args.mod_key.super_as()),
             mod_key: args.mod_key,
             windows: Vec::new(),
             workspaces: Workspaces::new(),

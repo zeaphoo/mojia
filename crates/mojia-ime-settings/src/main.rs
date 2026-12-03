@@ -65,7 +65,7 @@ fn center_on_screen(window: &gtk::ApplicationWindow) {
 fn main() -> gtk::glib::ExitCode {
     mojia_ime_config::paths::migrate_legacy_layout();
     let app = gtk::Application::builder()
-        .application_id("im.mojia.Settings")
+        .application_id("im.mojia.ImeSettings")
         .build();
     app.connect_activate(build_ui);
     app.run()

@@ -10,6 +10,8 @@ name = "mojia-comp"
 path = "src/main.rs"
 
 [dependencies]
+# 快捷键的动作清单与 accelerator 解析（纯逻辑，和 Shell/设置中心共用）
+mojia-settings-core = { path = "../mojia-settings-core" }
 # 标题栏文字光栅化（SSD 用）：纯 Rust、无 C 依赖
 ab_glyph = "0.2"
 # wlr-screencopy（截图）：协议定义由 wayland-protocols-wlr 生成

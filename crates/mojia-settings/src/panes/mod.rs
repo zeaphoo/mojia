@@ -1,0 +1,47 @@
+//! 每个 pane 一个模块，只做"把 core 的键摆到界面上"。
+//!
+//! 规矩（docs/22 §10）：
+//! * 业务逻辑不许写在这里——取值/校验/默认值都在 `mojia-settings-core`
+//! * 每个键都必须经过 `widget::key_row` 登记，否则搜索跳转会漏
+//! * 没接上的选项不显示（不做摆设开关）
+
+pub mod about;
+pub mod apps;
+pub mod bluetooth;
+pub mod appearance;
+pub mod datetime;
+pub mod desktop;
+pub mod ime;
+pub mod keyboard;
+pub mod network;
+pub mod notifications;
+pub mod power;
+pub mod multitasking;
+pub mod region;
+pub mod search;
+pub mod sound;
+pub mod storage;
+
+use crate::widget::Ctx;
+
+pub fn build(id: &str, ctx: &Ctx) -> Option<gtk::ScrolledWindow> {
+    match id {
+        "apps" => Some(apps::build(ctx)),
+        "appearance" => Some(appearance::build(ctx)),
+        "desktop" => Some(desktop::build(ctx)),
+        "bluetooth" => Some(bluetooth::build(ctx)),
+        "datetime" => Some(datetime::build(ctx)),
+        "ime" => Some(ime::build(ctx)),
+        "keyboard" => Some(keyboard::build(ctx)),
+        "network" => Some(network::build(ctx)),
+        "notifications" => Some(notifications::build(ctx)),
+        "power" => Some(power::build(ctx)),
+        "multitasking" => Some(multitasking::build(ctx)),
+        "region" => Some(region::build(ctx)),
+        "search" => Some(search::build(ctx)),
+        "sound" => Some(sound::build(ctx)),
+        "storage" => Some(storage::build(ctx)),
+        "about" => Some(about::build(ctx)),
+        _ => None,
+    }
+}

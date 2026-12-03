@@ -40,6 +40,7 @@
 | [docs/19-terminal-plan.md](docs/19-terminal-plan.md) | **终端（mojia-terminal）规划**：VTE 4 选型、可移植档位、gnome-terminal 样式对照、里程碑 T0–T5 |
 | [docs/21-web-browser-plan.md](docs/21-web-browser-plan.md) | **浏览器（mojia-web）规划**：WebKitGTK 6.0 + `webkit6 0.6` 绑定（本机已端到端跑通）、横排标签 + 标签组 + 平铺分屏、core/engine/ui 分层、W0–W6 里程碑、风险与性能预算 |
 | [docs/20-file-manager-plan.md](docs/20-file-manager-plan.md) | **文件管理器（mojia-files）**：规划 + F0–F5 落地记录（gio 只在 core、Nautilus 46 实测对照、操作安全规则与“怎么安全地测”、桌面集成） |
+| [docs/22-settings-plan.md](docs/22-settings-plan.md) | **设置中心（mojia-settings）规划**：命名（settings 而不是 config/controls）、与 Shell/Quick Settings 的三面边界、两层真源（dconf vs 应用 TOML）、schema 清单、pane 清单与 S0–S4 里程碑；**磁盘/字体/输入法不再各自成小工具，都变成 pane** |
 | [docs/ime/README.md](docs/ime/README.md) | **输入法子系统的完整文档**（引擎、词典、配置、两个前端、安装） |
 
 ## 当前状态
@@ -62,24 +63,39 @@
   （见 [docs/18](docs/18-input-method.md)、[docs/ime](docs/ime/README.md)）
 - **最小化**（`Mod+H`，Dock 点已聚焦图标也可收起）
 - **通知中心**（历史 + 未读角标 + 勿扰）、**空闲自动锁**（读 gsettings `idle-delay`）、
-  **Dock 右键菜单**（切窗口 / 新建窗口 / 固定或移除）、**Dock 自动隐藏**（`dock.conf` 里
-  `autohide=never|intelligent|always`）、**Dock 拖拽重排**
+  **Dock 右键菜单**（切窗口 / 新建窗口 / 固定或移除）、**Dock 自动隐藏**、
+  **Dock 拖拽重排**（这三件事现在写同一个键：`org.mojia.dock`）
+- **设置中心**（`mojia-settings`，S0–S3）：侧栏按控制中心式分**五组 24 个面板**
+  （未实装的置灰标里程碑），搜索 + 深链接；已实装外观 / 桌面与面板 / 键盘 / 输入法 /
+  存储 / 电源 / 通知 / 多任务 / 声音 / 网络 / 蓝牙 / 应用 / 搜索 / 区域与语言 /
+  日期与时间 / 系统信息。顶栏时钟、Dock、快捷键、勿扰都读 dconf
+  里的同一批键，改完**立即生效**（见 [docs/22](docs/22-settings-plan.md)）
+- **输入法框架**：`org.mojia.ime.enabled-engines` 决定会话拉起哪些原生引擎；
+  设置里列本机已装的 IBus 引擎（只读，需要 ibus-daemon）。**引擎内部偏好仍在
+  `mojia-ime-settings`**——系统管框架，引擎管自己
+- **存储**：`mojia-udisks` 把 UDisks2 封装抽出来，顶栏磁盘菜单与设置中心共用；
+  系统卷只读（不给卸载），不提供格式化/分区
+- **音量键 + OSD**：合成器拦截 `XF86Audio*` 键 → Shell 调 `mojia-audio`（pactl）→
+  底部居中 OSD；`scripts/osd-preview.sh` / `scripts/overview-preview.sh`
+  不需要合成器就能截图回归（OSD / 概览搜索）
 - 两者通过 unix socket 控制面交换窗口列表与工作区状态
-- 空闲 CPU = 0，30 个单元测试，clippy 干净
+- 空闲 CPU = 0，clippy 干净
 
-> **仓库现在有四个"日常软件"**：桌面（合成器 + Shell）、终端（`mojia-terminal`）、
-> 文件管理器（`mojia-files`）、浏览器（`mojia-web`，W0–W6 已收口）。
-> `cargo test --workspace` 现在是 **866 个测试**；`mojia-web` 的端到端验收脚本是
-> `python3 scripts/web-acceptance.py`（无头 Xvfb，19/19）。
+> **仓库现在有五个"日常软件"**：桌面（合成器 + Shell）、终端（`mojia-terminal`）、
+> 文件管理器（`mojia-files`）、浏览器（`mojia-web`，W0–W6 已收口）、
+> 设置中心（`mojia-settings`，S0 已完成）。
+> `cargo test --workspace` 现在是 **1019 个测试**；`mojia-web` 的端到端验收脚本是
+> `python3 scripts/web-acceptance.py`（无头 Xvfb，19/19）；
+> 设置中心的截图回归是 `xvfb-run -a ./target/debug/mojia-settings --pane=about --screenshot=/tmp/a.png`。
 
 ```bash
 sh scripts/setup-deps.sh    # 一次性：编译系统缺失的 gtk4-layer-shell 到 ~/.local/mojia
-. scripts/env.sh
+. scripts/env.sh             # 同时把 data/schemas 编成 GSETTINGS_SCHEMA_DIR（org.mojia.* 要用）
 cargo build
 
 # 起会话：合成器 + Shell + 输入法（同一个 target/，自动拉起 mojia-ime-wayland）
 MOJIA_MOD_KEY=ctrl ./target/debug/mojia-session
-cargo test --workspace        # 桌面 + 输入法 + 终端 + 文件管理器 + 浏览器，866 个测试
+cargo test --workspace        # 桌面 + 输入法 + 终端 + 文件管理器 + 浏览器 + 设置，1019 个测试
 ```
 
 ![M2](docs/images/m2-shell.png)
@@ -90,7 +106,7 @@ cargo test --workspace        # 桌面 + 输入法 + 终端 + 文件管理器 + 
 | `<Mod>`+← → ↑ ↓ | 左半屏 / 右半屏 / 最大化 / 还原 |
 | `<Mod>`+Tab | MRU 切换窗口（+Shift 反向） |
 | `<Mod>`+1..9 / +Shift+1..9 | 切工作区 / 把窗口搬过去 |
-| `<Mod>`+Q / `<Mod>`+Escape | 关闭窗口 / 退出合成器 |
+| `<Mod>`+Q / `<Mod>`+Escape | 关闭窗口 / 退出合成器（都可在 设置 › 键盘 里改） |
 
 > 顶栏的工作区点、Dock 的图标都可以直接点；面板弹出菜单（popover）还没打通，见 docs/09。
 

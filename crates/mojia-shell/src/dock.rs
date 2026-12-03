@@ -1,6 +1,6 @@
 //! 底部 Dock：pinned 应用 + 正在运行的窗口。
 //!
-//! - **pinned**：`~/.config/mojia/dock.conf` 里一行一个 `.desktop` 文件名；
+//! - **pinned**：`org.mojia.dock.pinned`（dconf）里按顺序存 `.desktop` 文件名；
 //!   点 pinned 但没运行的图标 = 启动该应用
 //! - **running**：按 app_id 归并，点击激活
 //! - **右键菜单**：该应用的每个窗口一行（点击切换 / 关闭）、"新建窗口"、
@@ -10,7 +10,6 @@
 
 use std::{
     cell::RefCell,
-    path::PathBuf,
     rc::{Rc, Weak},
 };
 
@@ -33,8 +32,8 @@ pub struct Dock {
     items: gtk::Box,
     client: Client,
     latest: Rc<RefCell<Snapshot>>,
-    /// pinned 的 .desktop 文件名
-    pinned: RefCell<Vec<String>>,
+    /// Dock 的持久化配置（dconf；没有 schema 时退化成内存）
+    settings: Rc<crate::dock_settings::DockSettings>,
     /// 共享的右键菜单（每次右键重新填内容并挂到被点的按钮上）
     menu: gtk::Popover,
     /// 自引用：菜单回调里需要 `&Dock` 来改 pinned 并重建
@@ -62,10 +61,10 @@ impl Dock {
         menu.add_css_class("dock-menu");
         menu.set_has_arrow(false);
 
+        let settings = Rc::new(crate::dock_settings::DockSettings::load());
+
         // 把自动隐藏策略告诉合成器（它负责"指针贴边唤出 / 有窗口就让位"）
-        client.request(&Request::SetDockAutohide {
-            mode: read_dock_autohide(),
-        });
+        client.request(&Request::SetDockAutohide { mode: settings.autohide() });
 
         let dock = Rc::new(Dock {
             window,
@@ -75,16 +74,49 @@ impl Dock {
             items,
             client,
             latest: Rc::new(RefCell::new(Snapshot::default())),
-            pinned: RefCell::new(read_pinned_apps()),
+            settings,
             menu,
             me: RefCell::new(Weak::new()),
         });
         *dock.me.borrow_mut() = Rc::downgrade(&dock);
+        Dock::install_settings_watch(&dock);
         dock
     }
 
     pub fn present(&self) {
-        self.window.present();
+        if self.settings.enabled() {
+            self.window.present();
+        }
+    }
+
+    /// 设置中心 / `gsettings` 改了 Dock 配置：立刻应用到界面。
+    fn install_settings_watch(this: &Rc<Self>) {
+        let weak = Rc::downgrade(this);
+        this.settings.watch(move |key| {
+            let Some(dock) = weak.upgrade() else { return };
+            dock.settings.reload();
+            match key {
+                "enabled" => dock.apply_enabled(),
+                "autohide" => {
+                    dock.client.request(&Request::SetDockAutohide {
+                        mode: dock.settings.autohide(),
+                    });
+                }
+                "pinned" => {
+                    let snapshot = dock.latest.borrow().clone();
+                    dock.rebuild(&snapshot);
+                }
+                other => tracing::debug!(key = other, "Dock 忽略的配置变化"),
+            }
+        });
+    }
+
+    fn apply_enabled(&self) {
+        if self.settings.enabled() {
+            self.window.set_visible(true);
+        } else {
+            self.window.set_visible(false);
+        }
     }
 
     pub fn update(&self, snapshot: Snapshot) {
@@ -98,8 +130,8 @@ impl Dock {
     }
 
     fn rebuild(&self, snapshot: &Snapshot) {
-        // pinned 可能在右键菜单里被改过：这里先克隆一份，避免回调期间重复借用
-        let pinned = self.pinned.borrow().clone();
+        // pinned 可能在右键菜单里被改过：这里先取一份快照，避免回调期间重复借用
+        let pinned = self.settings.pinned();
         tracing::debug!(windows = snapshot.windows.len(), pinned = pinned.len(), "重建 Dock");
 
         while let Some(child) = self.items.first_child() {
@@ -310,7 +342,7 @@ impl Dock {
         let desktop_id = desktop_id.map(|id| id.to_string());
         let is_pinned = desktop_id
             .as_ref()
-            .map(|id| self.pinned.borrow().iter().any(|pinned| pinned == id))
+            .map(|id| self.settings.pinned().iter().any(|pinned| pinned == id))
             .unwrap_or(false);
         let entry = entry.cloned();
         let windows_label: Vec<(u64, String)> = windows.clone();
@@ -612,39 +644,30 @@ impl Dock {
 
     /// 把 `dragged` 移动到 `before` 之前，并写回配置
     fn reorder_pinned(&self, dragged: &str, before: &str) {
-        {
-            let mut pinned = self.pinned.borrow_mut();
-            let Some(from) = pinned.iter().position(|id| id == dragged) else {
-                return;
-            };
-            let item = pinned.remove(from);
-            let to = pinned
-                .iter()
-                .position(|id| id == before)
-                .unwrap_or(pinned.len());
-            pinned.insert(to, item);
-            tracing::info!(dragged, before, order = ?pinned, "Dock 拖拽重排");
-            if let Err(err) = write_pinned_apps(&pinned) {
-                warn!(%err, "写入 dock.conf 失败（本次改动只在内存里生效）");
-            }
-        }
+        let mut pinned = self.settings.pinned();
+        let Some(from) = pinned.iter().position(|id| id == dragged) else {
+            return;
+        };
+        let item = pinned.remove(from);
+        let to = pinned.iter().position(|id| id == before).unwrap_or(pinned.len());
+        pinned.insert(to, item);
+        tracing::info!(dragged, before, order = ?pinned, "Dock 拖拽重排");
+        self.settings.set_pinned(&pinned);
+
         let snapshot = self.latest.borrow().clone();
         self.rebuild(&snapshot);
     }
 
-    /// 固定/取消固定，并写回 `dock.conf`
+    /// 固定/取消固定，写回 `org.mojia.dock.pinned`
     fn toggle_pin(&self, desktop_id: &str) {
-        {
-            let mut pinned = self.pinned.borrow_mut();
-            if let Some(index) = pinned.iter().position(|id| id == desktop_id) {
-                pinned.remove(index);
-            } else {
-                pinned.push(desktop_id.to_string());
-            }
-            if let Err(err) = write_pinned_apps(&pinned) {
-                warn!(%err, "写入 dock.conf 失败（本次改动只在内存里生效）");
-            }
+        let mut pinned = self.settings.pinned();
+        if let Some(index) = pinned.iter().position(|id| id == desktop_id) {
+            pinned.remove(index);
+        } else {
+            pinned.push(desktop_id.to_string());
         }
+        self.settings.set_pinned(&pinned);
+
         let snapshot = self.latest.borrow().clone();
         self.rebuild(&snapshot);
     }
@@ -662,87 +685,19 @@ struct RunningApp {
     focused: bool,
 }
 
-/// 读 `~/.config/mojia/dock.conf`。
-///
-/// 格式：一行一个 `.desktop` 文件名（pinned 项），`#` 开头是注释；
-/// 另有 `key=value` 形式的设置行，目前支持 `autohide=never|intelligent|always`。
-pub fn read_pinned_apps() -> Vec<String> {
-    read_dock_conf().0
-}
-
-/// 读 Dock 自动隐藏策略（默认 intelligent，和 Ubuntu Dock 一样）
-pub fn read_dock_autohide() -> String {
-    read_dock_conf().1
-}
-
-fn read_dock_conf() -> (Vec<String>, String) {
-    let path = dock_config_path();
-    let mut pinned = Vec::new();
-    let mut autohide = "intelligent".to_string();
-
-    let Ok(content) = std::fs::read_to_string(&path) else {
-        return (pinned, autohide);
-    };
-
-    for line in content.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if let Some((key, value)) = line.split_once('=') {
-            if key.trim() == "autohide" {
-                autohide = value.trim().to_string();
-            }
-            continue;
-        }
-        pinned.push(line.to_string());
-    }
-    (pinned, autohide)
-}
-
-/// 写回 `dock.conf`（保留一行注释当说明）
-pub fn write_pinned_apps(pinned: &[String]) -> std::io::Result<()> {
-    let path = dock_config_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let autohide = read_dock_autohide();
-    let mut content = String::from(
-        "# Mojia Dock 配置：一行一个 .desktop 文件名（固定应用）；autohide=never|intelligent|always\n",
-    );
-    content.push_str(&format!("autohide={autohide}\n"));
-    for id in pinned {
-        content.push_str(id);
-        content.push('\n');
-    }
-    std::fs::write(path, content)
-}
-
-pub fn dock_config_path() -> PathBuf {
-    let dir = std::env::var("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-            PathBuf::from(home).join(".config")
-        });
-    dir.join("mojia").join("dock.conf")
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
-    fn dock_config_path_uses_xdg() {
-        std::env::set_var("XDG_CONFIG_HOME", "/tmp/mojia-test-config");
-        let path = super::dock_config_path();
-        assert!(path.ends_with("mojia/dock.conf"));
-        assert!(path.starts_with("/tmp/mojia-test-config"));
-    }
+    fn toggle_and_reorder_keep_order() {
+        // 跟 `DockSettings` 的交互只走内存状态，没装 schema 也能测
+        let settings = crate::dock_settings::DockSettings::load();
+        settings.set_pinned(&["a.desktop".into(), "b.desktop".into(), "c.desktop".into()]);
 
-    #[test]
-    fn write_then_read_pinned_roundtrip() {
-        std::env::set_var("XDG_CONFIG_HOME", "/tmp/mojia-test-dock");
-        let pinned = vec!["a.desktop".to_string(), "b.desktop".to_string()];
-        super::write_pinned_apps(&pinned).expect("写入失败");
-        assert_eq!(super::read_pinned_apps(), pinned);
+        let mut pinned = settings.pinned();
+        // 拖拽：c 放到 a 前面
+        let item = pinned.remove(2);
+        pinned.insert(0, item);
+        settings.set_pinned(&pinned);
+        assert_eq!(settings.pinned(), vec!["c.desktop", "a.desktop", "b.desktop"]);
     }
 }

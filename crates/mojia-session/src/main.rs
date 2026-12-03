@@ -20,6 +20,9 @@ use std::{
     time::Duration,
 };
 
+mod ime;
+mod region_env;
+
 use tracing::{info, warn};
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -40,13 +43,24 @@ fn main() -> Result<(), Box<dyn Error>> {
     let host_wayland = env::var("WAYLAND_DISPLAY").ok();
 
     setup_environment(&socket);
+
+    // 区域设置：设置中心写 org.mojia.session，这里把它变成进程环境。
+    // 必须在起合成器之前，否则 Shell 里的时钟不会用新时区。
+    let regional = region_env::load();
+    for (key, value) in &regional {
+        set(key, value);
+    }
+    if regional.is_empty() {
+        info!("区域设置：跟随系统（未设置 LANG/TZ 覆盖）");
+    }
+
     if args.nested {
         // nested 开发会话跑在别人的桌面上：**不要**把 WAYLAND_DISPLAY 导入
         // D-Bus/systemd 激活环境。否则宿主里的 D-Bus 服务会被激活并反复尝试连接
         // 我们这个临时 compositor（实测每秒一次重连），既不干净也没意义。
         info!("nested 模式：跳过 D-Bus/systemd 环境导入（避免影响宿主会话）");
     } else {
-        import_activation_environment(&socket);
+        import_activation_environment(&socket, &regional);
     }
 
     let compositor = resolve_compositor(&args.compositor);
@@ -85,7 +99,23 @@ fn main() -> Result<(), Box<dyn Error>> {
         )
     })?;
 
+    // 输入法与合成器的关系：合成器先起，等它的 socket 就绪再拉前端。
+    let ime_children = if args.no_ime {
+        info!("--no-ime：不拉起输入法");
+        Vec::new()
+    } else {
+        ime::wait_for_socket(&socket, std::time::Duration::from_secs(5));
+        let enabled = ime::enabled_engines();
+        info!(?enabled, "输入法清单");
+        ime::spawn_all(args.ime.as_deref(), &enabled)
+    };
+
     watch_and_exit(&mut child, &args);
+
+    for (engine, mut child) in ime_children {
+        info!(engine, "停止输入法");
+        let _ = child.kill();
+    }
 
     Ok(())
 }
@@ -156,8 +186,8 @@ fn set(key: &str, value: &str) {
 }
 
 /// 把关键变量导入 D-Bus 激活环境与 systemd user manager
-fn import_activation_environment(socket: &str) {
-    let vars = [
+fn import_activation_environment(socket: &str, regional: &[(&'static str, String)]) {
+    let mut vars = vec![
         "WAYLAND_DISPLAY",
         "XDG_CURRENT_DESKTOP",
         "XDG_SESSION_DESKTOP",
@@ -165,11 +195,13 @@ fn import_activation_environment(socket: &str) {
         "DESKTOP_SESSION",
         "GDK_BACKEND",
     ];
+    // 只导入真的设了的：没设的变量要留给宿主/系统默认
+    vars.extend(regional.iter().map(|(key, _)| *key));
 
     // D-Bus 激活环境：portal / 通知 / GApplication 全靠它
     let result = Command::new("dbus-update-activation-environment")
         .args(["--systemd"])
-        .args(vars)
+        .args(&vars)
         .status();
     match result {
         Ok(status) if status.success() => info!("已导入 D-Bus 激活环境"),
@@ -180,7 +212,7 @@ fn import_activation_environment(socket: &str) {
     // systemd user manager（有 systemd 才需要）
     let result = Command::new("systemctl")
         .args(["--user", "import-environment"])
-        .args(vars)
+        .args(&vars)
         .status();
     match result {
         Ok(status) if status.success() => info!("已导入 systemd user 环境"),
@@ -200,6 +232,10 @@ struct Args {
     keep_session: bool,
     mod_key: Option<String>,
     commands: Vec<String>,
+    /// `--no-ime`：不拉起输入法
+    no_ime: bool,
+    /// `--ime <路径>`：调试时覆盖输入法可执行文件
+    ime: Option<String>,
 }
 
 impl Args {
@@ -213,6 +249,8 @@ impl Args {
             keep_session: false,
             mod_key: env::var("MOJIA_MOD_KEY").ok(),
             commands: Vec::new(),
+            no_ime: false,
+            ime: None,
         };
 
         while let Some(arg) = args.next() {
@@ -247,10 +285,43 @@ impl Args {
                 }
                 "--nested" => parsed.nested = true,
                 "--keep-session" => parsed.keep_session = true,
+                "--no-ime" => parsed.no_ime = true,
+                "--ime" => parsed.ime = Some(args.next().ok_or("--ime 需要参数")?),
                 other => return Err(format!("未知参数: {other}").into()),
             }
         }
 
         Ok(parsed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Args, Box<dyn Error>> {
+        Args::parse(args.iter().map(|arg| arg.to_string()))
+    }
+
+    #[test]
+    fn default_session_launches_ime() {
+        let args = parse(&[]).expect("默认参数应合法");
+        assert!(!args.no_ime);
+        assert!(args.ime.is_none());
+        assert!(args.shell);
+        assert!(args.nested, "nested 是默认（真实会话要显式 --drm）");
+    }
+
+    #[test]
+    fn ime_flags_are_parsed() {
+        let args = parse(&["--no-ime"]).expect("--no-ime");
+        assert!(args.no_ime);
+        let args = parse(&["--ime", "/tmp/fake-ime"]).expect("--ime");
+        assert_eq!(args.ime.as_deref(), Some("/tmp/fake-ime"));
+    }
+
+    #[test]
+    fn unknown_option_is_rejected() {
+        assert!(parse(&["--bogus"]).is_err(), "拼错的选项应该报错，而不是被忽略");
     }
 }

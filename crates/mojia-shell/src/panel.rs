@@ -39,6 +39,12 @@ pub struct Panel {
     seen: std::cell::Cell<usize>,
     client: Client,
     latest: Rc<RefCell<Snapshot>>,
+    /// 时钟显示格式（读 org.gnome.desktop.interface 的 clock-* 键，见 clock.rs）
+    clock_prefs: RefCell<crate::clock::ClockPrefs>,
+    /// 变更信号挂在它身上，所以必须保活
+    clock_settings: Option<gio::Settings>,
+    /// 每秒/每 10 秒刷新的定时器；格式变化时要重新排
+    clock_source: RefCell<Option<glib::SourceId>>,
 }
 
 impl Panel {
@@ -152,6 +158,12 @@ impl Panel {
 
         window.set_child(Some(&center));
 
+        let clock_settings = crate::clock::settings();
+        let clock_prefs = clock_settings
+            .as_ref()
+            .map(crate::clock::ClockPrefs::from_settings)
+            .unwrap_or_default();
+
         let panel = Rc::new(Panel {
             window,
             workspaces,
@@ -168,10 +180,14 @@ impl Panel {
             seen: std::cell::Cell::new(0),
             client,
             latest: Rc::new(RefCell::new(Snapshot::default())),
+            clock_prefs: RefCell::new(clock_prefs),
+            clock_settings,
+            clock_source: RefCell::new(None),
         });
 
         panel.update_clock();
-        Panel::install_clock_timer(&panel);
+        Panel::install_clock_settings(&panel);
+        Panel::schedule_clock(&panel);
         Panel::install_notification_center(&panel, &badge, &dnd_switch, &clear);
         panel
     }
@@ -186,7 +202,8 @@ impl Panel {
         // 勿扰开关 ↔ store
         let store = this.store.clone();
         dnd_switch.connect_state_set(move |_, active| {
-            store.set_dnd(active);
+            // 写 gsettings（顶栏与设置中心同源）；没有 schema 时只改内存
+            store.request_dnd(active);
             glib::Propagation::Proceed
         });
 
@@ -210,10 +227,13 @@ impl Panel {
         {
             let weak = Rc::downgrade(this);
             let badge = badge.clone();
+            let dnd_switch = dnd_switch.clone();
             this.store.connect_changed(Rc::new(move || {
                 let Some(panel) = weak.upgrade() else {
                     return;
                 };
+                // 设置中心改了 show-banners：把开关同步过来（值一样时 set_active 是空操作）
+                dnd_switch.set_active(panel.store.dnd());
                 if panel.notification_popover.is_visible() {
                     panel.rebuild_notifications();
                     panel.seen.set(panel.store.list().len());
@@ -433,31 +453,46 @@ impl Panel {
     }
 
     fn update_clock(&self) {
-        let now = glib::DateTime::now_local()
-            .ok()
-            .and_then(|dt| dt.format("%H:%M").ok())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "--:--".into());
-
-        let date = glib::DateTime::now_local()
-            .ok()
-            .and_then(|dt| dt.format("%a %b %e").ok())
-            .map(|s| s.to_string())
-            .unwrap_or_default();
-
-        self.clock.set_text(&format!("{date}  {now}"));
+        let text = match glib::DateTime::now_local() {
+            Ok(now) => self.clock_prefs.borrow().render(&now),
+            Err(_) => "--:--".into(),
+        };
+        self.clock.set_text(&text);
     }
 
-    fn install_clock_timer(this: &Rc<Self>) {
+    /// 显示秒时每秒刷一次，否则 10 秒——没必要为了一个不显示秒的钟每秒醒一次。
+    fn schedule_clock(this: &Rc<Self>) {
+        if let Some(source) = this.clock_source.borrow_mut().take() {
+            source.remove();
+        }
+        let interval = if this.clock_prefs.borrow().seconds { 1 } else { 10 };
         let weak = Rc::downgrade(this);
-        glib::timeout_add_seconds_local(10, move || {
-            match weak.upgrade() {
-                Some(panel) => {
-                    panel.update_clock();
-                    glib::ControlFlow::Continue
-                }
-                None => glib::ControlFlow::Break,
+        let source = glib::timeout_add_seconds_local(interval, move || match weak.upgrade() {
+            Some(panel) => {
+                panel.update_clock();
+                glib::ControlFlow::Continue
             }
+            None => glib::ControlFlow::Break,
+        });
+        *this.clock_source.borrow_mut() = Some(source);
+    }
+
+    /// 设置中心改完 `clock-*` 键，dconf 把变更送到这里：重新读 + 重新排定时器。
+    fn install_clock_settings(this: &Rc<Self>) {
+        let Some(settings) = this.clock_settings.clone() else { return };
+        let weak = Rc::downgrade(this);
+        settings.connect_changed(None::<&str>, move |settings, key| {
+            // 这个 schema 里还有一堆别的键（字体/主题），别为它们重排定时器
+            if !matches!(
+                key,
+                "clock-format" | "clock-show-seconds" | "clock-show-date" | "clock-show-weekday"
+            ) {
+                return;
+            }
+            let Some(panel) = weak.upgrade() else { return };
+            *panel.clock_prefs.borrow_mut() = crate::clock::ClockPrefs::from_settings(settings);
+            panel.update_clock();
+            Panel::schedule_clock(&panel);
         });
     }
 }

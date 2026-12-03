@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Name[zh_CN]=设置
+Comment=Configure the Mojia desktop
+Comment[zh_CN]=配置 Mojia 桌面：外观、字体、时钟、输入法……
+Exec=mojia-settings
+Icon=preferences-system
+Terminal=false
+Categories=Settings;DesktopSettings;
+Keywords=settings;preferences;system;appearance;font;theme;设置;外观;字体;主题;系统;
+StartupNotify=true
+StartupWMClass=org.mojia.Settings

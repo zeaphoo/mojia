@@ -66,7 +66,19 @@ pub enum Request {
     SetIdleTimeout { seconds: u32 },
     /// Dock 自动隐藏策略：never / intelligent / always
     SetDockAutohide { mode: String },
+    /// 工作区模式（`org.gnome.mutter` + `org.gnome.desktop.wm.preferences`）
+    SetWorkspaces { dynamic: bool, count: usize },
+    /// 快捷键表（原样转发 `org.mojia.wm.keybindings` 的值）
+    SetKeybindings { bindings: Vec<KeyBinding> },
     Ping,
+}
+
+/// 一条快捷键绑定（与 `mojia-comp/src/ipc.rs` 保持一致）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyBinding {
+    pub action: String,
+    #[serde(default)]
+    pub accels: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -86,6 +98,9 @@ enum ServerMessage {
     Lock {
         locked: bool,
     },
+    MediaKey {
+        key: String,
+    },
 }
 
 /// 从合成器收到的消息
@@ -101,6 +116,9 @@ pub enum ShellMessage {
     },
     Lock {
         locked: bool,
+    },
+    MediaKey {
+        key: String,
     },
 }
 
@@ -148,6 +166,11 @@ impl Client {
                                 }
                                 Ok(ServerMessage::Lock { locked }) => {
                                     if sender.send_blocking(ShellMessage::Lock { locked }).is_err() {
+                                        break;
+                                    }
+                                }
+                                Ok(ServerMessage::MediaKey { key }) => {
+                                    if sender.send_blocking(ShellMessage::MediaKey { key }).is_err() {
                                         break;
                                     }
                                 }
