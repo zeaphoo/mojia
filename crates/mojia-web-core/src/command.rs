@@ -223,6 +223,7 @@ pub static COMMANDS: &[Command] = &[
     Command { id: "nav.reload", title: "重新加载", key: Some("<Ctrl>r") },
     Command { id: "nav.hard_reload", title: "强制重新加载", key: Some("<Ctrl><Shift>r") },
     Command { id: "nav.stop", title: "停止加载", key: Some("Escape") },
+    Command { id: "page.print", title: "打印…", key: Some("<Ctrl>p") },
     Command { id: "zoom.in", title: "放大", key: Some("<Ctrl>plus") },
     Command { id: "zoom.out", title: "缩小", key: Some("<Ctrl>minus") },
     Command { id: "zoom.reset", title: "恢复缩放", key: Some("<Ctrl>0") },

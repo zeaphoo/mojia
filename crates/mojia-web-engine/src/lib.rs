@@ -117,6 +117,18 @@ pub enum EngineEvent {
         tab: TabId,
         matches: u32,
     },
+    /// 下载已开始但**还没定路径**（配置里 `downloads.ask = true`）：
+    /// 外壳弹「另存为…」，用户选完调 `set_download_destination`，取消就 `cancel_download`
+    DownloadNeedsDestination {
+        url: String,
+        suggested: String,
+        default_dir: String,
+    },
+    /// 页面在放声音（用来抑制空闲锁屏）
+    AudioPlaying {
+        tab: TabId,
+        playing: bool,
+    },
     DownloadStarted {
         url: String,
         path: String,
@@ -130,6 +142,10 @@ pub enum EngineEvent {
         path: String,
         ok: bool,
         message: String,
+    },
+    /// 用户取消了下载（"另存为"里点了取消 / 面板里点取消）：面板上不留记录
+    DownloadCancelled {
+        url: String,
     },
 }
 
@@ -147,10 +163,13 @@ impl EngineEvent {
             | Self::TlsError { tab, .. }
             | Self::ExternalNavigation { tab, .. }
             | Self::FindResult { tab, .. }
+            | Self::AudioPlaying { tab, .. }
             | Self::NewWindowRequested { from: tab, .. } => *tab,
             Self::DownloadStarted { .. }
             | Self::DownloadProgress { .. }
-            | Self::DownloadFinished { .. } => 0,
+            | Self::DownloadFinished { .. }
+            | Self::DownloadNeedsDestination { .. }
+            | Self::DownloadCancelled { .. } => 0,
         }
     }
 }
@@ -188,6 +207,15 @@ pub trait Engine {
 
     /// 取消一个正在进行/排队的下载（按 URL 匹配）
     fn cancel_download(&mut self, _url: &str) {}
+
+    /// 配置下载行为：是否每次询问保存位置、默认目录
+    fn configure_downloads(&mut self, _ask: bool, _dir: &str) {}
+
+    /// 用户选好了路径（回应 `DownloadNeedsDestination`）
+    fn set_download_destination(&mut self, _url: &str, _path: &str) {}
+
+    /// 打印（WebKit 自己弹打印对话框）
+    fn print(&mut self, _tab: TabId, _parent: Option<&gtk::Window>) {}
 
     /// 页内查找：空字符串 = 结束查找；`forward` 决定"下一个/上一个"
     fn find(&mut self, _tab: TabId, _text: &str, _forward: bool) {}

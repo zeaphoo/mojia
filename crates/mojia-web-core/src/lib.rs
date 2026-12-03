@@ -20,6 +20,7 @@
 //! | [`internal`] | 内部页 `mojia://start` / `mojia://about` 的 HTML |
 //! | [`suggest`] | 地址栏补全：标签/书签/历史/搜索四档打分 |
 //! | [`splitview`] | 左右分屏（Firefox Split View 那种两栏，不分上下） |
+//! | [`config`] | 配置（`config.toml`）：下载询问/下载目录 |
 //! | [`atomic`] | 原子写文件（会话/书签共用） |
 //! | [`paths`] | XDG 路径（`MOJIA_WEB_HOME` 可整体重定向，测试用） |
 
@@ -28,6 +29,7 @@ pub mod bookmarks;
 pub mod bookmarks_io;
 pub mod cli;
 pub mod command;
+pub mod config;
 pub mod history;
 pub mod internal;
 pub mod permissions;

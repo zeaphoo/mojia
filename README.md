@@ -153,13 +153,13 @@ cargo test -p mojia-files-core                    # 128 个测试（含回收站
 - **会话恢复**：关窗（或 `Ctrl+Q`）落盘，下次启动还原窗口/标签/当前标签；坏文件改名 `session.json.bad`，不静默丢
 - **单实例**：再敲一次 `mojia-web URL` 不开新进程，直接在当前窗口开标签（GApplication 命令行转发）
 - 地址栏判定：URL / 搜索 / 本地路径 / `mailto:` 交给系统 / `javascript:` 绝不执行；`mojia://start` 起始页（快速拨号）
-- 键位表在 `mojia-web-core::command`（38 条命令，窗口用 `EventControllerKey` 派发）：
-  `Ctrl+L`、`Alt+←/→`、`Ctrl+R`、`Ctrl+=/-/0`、`F11`、`F12`、`Ctrl+Q`
+- 键位表在 `mojia-web-core::command`（39 条命令，窗口用 `EventControllerKey` 派发）：
+  `Ctrl+L`、`Alt+←/→`、`Ctrl+R`、`Ctrl+=/-/0`、`Ctrl+F`、`Ctrl+P`、`Ctrl+Shift+N`、`Ctrl+Q`
 - **标签组**：`Ctrl+Shift+G` 把当前标签成组；组头色片可折叠（成员不占位置、`Ctrl+Tab` 跳过），
   ▾ 菜单里改色/改名/关闭组/解散组；组随会话保存
 - **侧栏四面板**（`F9` 开关）：书签 JSON（`Ctrl+D` 收藏）、历史 SQLite（搜索/单条删除/清空）、
   下载（进度 + 失败原因，落到 `~/Downloads` 并自动去重名）、笔记（`Ctrl+Shift+K`，存成 `notes/*.md`）
-- **命令面板 `F2`**：搜索全部 38 条命令、`↑↓` 选择、`Enter` 执行（与键盘走同一个 `run_command`）
+- **命令面板 `F2`**：搜索全部 39 条命令、`↑↓` 选择、`Enter` 执行（与键盘走同一个 `run_command`）
 - **真正的 `mojia://` 内部页**：`mojia://start`（快速拨号）、`mojia://about`；进历史、进补全
 - **地址栏补全**：已开标签 / 书签 / 历史 / 搜索四类打分，`↑↓` + `Enter` 直接打开
 - **书签导入/导出**（Netscape HTML，Chrome/Firefox 通用）、**历史搜索/删除/清空**
@@ -169,6 +169,11 @@ cargo test -p mojia-files-core                    # 128 个测试（含回收站
 - **隐私窗口**：`--private` 或 `Ctrl+Shift+N`；ephemeral 会话，不写历史/会话/权限，标题带 `[隐私]`
 - **页内查找 `Ctrl+F`**：输入即查，Enter/Shift+Enter 前后跳，显示「共 N 处」
 - **默认浏览器**：`sh scripts/install-web.sh`（`--set-default` 会调 `xdg-settings`）
+- **打印 `Ctrl+P`**：走 WebKit 的打印对话框（打印机 / 打印到文件 / PDF）
+- **下载另存为**：`config.toml` 里 `[downloads] ask = true` → 每次下载弹系统「另存为」；
+  `dir` 可改下载目录（默认 `~/Downloads`，重名自动去重）
+- **看视频不锁屏**：页面在出声时调 `GtkApplication::inhibit(IDLE)`（GNOME 的
+  SessionManager 或 portal），没声音立刻释放
 - **左右分屏（Firefox Split View 那种两栏）**：`Ctrl+Shift+S` 进出，标签右键也能进；
   拖分隔条调比例、`Ctrl+Shift+←/→` 或点栏切焦点（焦点栏描蓝边）、点第三个标签就换掉焦点那一栏；
   比例与焦点随会话恢复；关掉分屏里的标签会自动退出分屏
@@ -195,6 +200,14 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 ./target/debug/mojia-web https://example.com/
 左右分屏（`Ctrl+Shift+S`，右栏是焦点栏）：
 
 ![W3 split](docs/images/w3-web-split.png)
+
+打印（`Ctrl+P`，走系统打印对话框）：
+
+![W6 print](docs/images/w6-web-print.png)
+
+下载「另存为…」（`config.toml` 里 `ask = true`，走系统 portal 的保存对话框）：
+
+![W6 save as](docs/images/w6-web-saveas.png)
 
 页内查找（`Ctrl+F`，右下角显示命中数）：
 
@@ -238,7 +251,7 @@ crates/
   mojia-files-core/  文件管理器平台层 + 纯逻辑：gio 枚举/属性/回收站 + 排序/面包屑/历史（零 GTK）
   mojia-files/       文件管理器 UI（GTK4，bin: mojia-files；Cargo.toml 里没有 gio）
   # 浏览器（见 docs/21-web-browser-plan.md）
-  mojia-web-core/    浏览器纯逻辑：地址栏判定/补全、键位与命令表（38 条）、标签组、左右分屏模型、
+  mojia-web-core/    浏览器纯逻辑：地址栏判定/补全、键位与命令表（39 条）、标签组、左右分屏模型、
                      会话、书签（含 HTML 导入导出）、历史 SQL、权限、内部页 HTML、XDG 路径
                      （零 GTK、123 个单测）
   mojia-web-engine/  引擎层：Engine trait + WebKitEngine（唯一 use webkit6 的地方）+ StubEngine

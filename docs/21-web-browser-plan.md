@@ -453,7 +453,7 @@ XDG 路径（`MOJIA_WEB_HOME` 可整体重定向 —— 测试用）：
 
 | 内容 | 路径 | 格式 | 理由 |
 |---|---|---|---|
-| 配置 | `~/.config/mojia/web/config.toml` | TOML | 可 diff、可手改（同 `mojia-terminal`） |
+| 配置 | `~/.config/mojia/web/config.toml` | TOML（首次运行写带注释的模板） | 可 diff、可手改；目前只有 `[downloads] ask/dir`（`core::config`，6 个单测） |
 | 会话（关窗 + 每 15s 脏则写） | `~/.local/state/mojia/web/session.json` | JSON + **原子写**（`.tmp` → fsync → rename） | 崩溃恢复；损坏时改名 `session.json.bad` 并开空白会话，**不静默丢** |
 | 书签 | `~/.local/share/mojia/web/bookmarks.json` | JSON（树） | 人可读、可同步、与 session 同一个写入器 |
 | **历史** | `~/.local/share/mojia/web/history.sqlite` | **SQLite（WAL）+ `rusqlite`（bundled）** | 10 万条以上还要"边输边补全"，JSON 全量加载不可行；`bundled` 自带 amalgamation，不依赖系统 sqlite |
@@ -524,7 +524,7 @@ CREATE INDEX visits_at ON visits(at);
 | **W3 分屏** ✅ **已完成**（记录见 §19，范围收窄成左右两栏） | 左右两栏 + 拖分隔条 + 焦点栏 + 会话恢复 + 标签右键入口 | `Ctrl+Shift+S` 进出、点栏切焦点、关成员标签自动退出、重启恢复比例；`core::splitview` 10 个单测 |
 | **W4 数据层** ✅ **已落地**（记录见 §20） | 书签（含 **HTML 导入/导出**）+ 历史 SQLite（搜索/删除/清空）+ 下载（**响应阶段判定 + 取消/重试/打开/移除**）+ 笔记 + 补全接真数据 + 会话恢复 | 导入导出往返；`file.bin` 真下到 `~/Downloads`；`downloads.json`/`history.sqlite`/`bookmarks.json` 内容核对 |
 | **W5 安全与隐私** | 权限询问 UI + 下载确认 + 外链策略 + 隐私窗口 + 清除数据 + 证书错误页 + `idle-inhibit` + 默认浏览器注册 | §7 每行一条手测步骤；隐私窗口关掉后 `~/.cache/mojia/web` 无残留 |
-| **W6 打磨** 🟡 **这一轮落地了 4 项**（记录见 §21） | **隐私窗口**（ephemeral + 不落历史/会话/权限）、**页内查找条**、DevTools 挂上 WebKit inspector（受发行版构建限制）、**默认浏览器安装脚本** | 隐私窗口不进 `session.json`；查找条显示「共 2 处」；`scripts/install-web.sh` 可装成默认浏览器 |
+| **W6 打磨** 🟡 **已落地 7 项**（记录见 §21/§22） | **隐私窗口**、**页内查找**、DevTools（受发行版构建限制）、**默认浏览器安装脚本**、**下载另存为**、**打印**、**idle-inhibit（看视频不锁屏）** | 隐私窗口不进 `session.json`；查找条显示「共 2 处」；`scripts/install-web.sh` 可装成默认浏览器 |
 
 依赖：W1 卡 W0；W2/W3 可并行；W4 只依赖 core；W5 依赖 W1+W4；W6 最后。
 
@@ -677,7 +677,7 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 ./target/debug/mojia-web https://example.com/
 
 | crate | 内容 | 测试 |
 |---|---|---|
-| `mojia-web-core` | `cli`（参数/`--engine`）、`omnibox`（地址栏判定 + 搜索引擎 + 百分号编码）、`command`（键位解析 + 38 条命令表 + 面板搜索）、`session`（窗口/标签条/标签组/分屏树 + 不变量校验）、`paths`（XDG + `MOJIA_WEB_HOME`） | **124** 个单测，零 GTK |
+| `mojia-web-core` | `cli`（参数/`--engine`）、`omnibox`（地址栏判定 + 搜索引擎 + 百分号编码）、`command`（键位解析 + 39 条命令表 + 面板搜索）、`session`（窗口/标签条/标签组/分屏树 + 不变量校验）、`paths`（XDG + `MOJIA_WEB_HOME`） | **130** 个单测，零 GTK |
 | `mojia-web-engine` | `Engine` trait + `EngineEvent`；`WebKitEngine`（`webkit6`，安全代码；`mojia://` 协议、下载、缩放）；`StubEngine`（假页面，事件时序是真的） | 8 个（stub 历史栈、Profile 路径、事件、下载文件名去重） |
 | `mojia-web` | 外壳（+ `src/sidebar.rs` 四面板、`src/palette.rs` 命令面板、`src/history_db.rs`、`src/downloads.rs`）：**第一排**标签页块（`GtkHeaderBar`：标签块组内互斥 + 关闭 + `+`，溢出横向滚动；`target=_blank` 自动开新标签）+ **第二排**工具栏（后退/前进/刷新·停止 + 地址栏）+ 3px 进度条 + 页面区（`Gtk::Stack`，每标签一页）+ 状态栏；键位从 `core::command` 接线（单一来源） | ——（UI 层，靠 `--engine stub` 手验/截图 + `MOJIA_WEB_TABS`） |
 
@@ -731,7 +731,7 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 ./target/debug/mojia-web https://example.com/
 | **会话恢复** | `core::session::SessionSnapshot` + `core::session_store`（原子写、2s 防抖、坏文件隔离）；关窗 `close_request` 立即落盘 | 开 3 标签 → 关 → 重启 → 3 标签 + 原来的当前标签 |
 | **单实例转发** | `GtkApplication` + `HANDLES_COMMAND_LINE` + `connect_command_line`：第二个 `mojia-web URL` 不开新进程，把命令行交给已运行实例 | `pgrep -c mojia-web` 始终 1，标签数 +1，且新标签是当前标签 |
 | **标签搜索 `Ctrl+Shift+E`** | `core::tabsearch::rank`（连续子串 120 分 / 子序列 60 分 / recency 微调）+ 浮层（Entry + ListBox，Enter 切换、Esc 关闭） | `docs/images/w1-web-tabsearch.png`；XTEST 实测"输入 com + Enter"切到 example.com 标签 |
-| **键位表** | `core::command`：38 条命令、`chord()` 从 GDK 键名归一化、`by_chord()` 查表；窗口 `EventControllerKey`（Capture）→ `run_command(id)` | 见 §17.2 的 XTEST 序列 |
+| **键位表** | `core::command`：39 条命令、`chord()` 从 GDK 键名归一化、`by_chord()` 查表；窗口 `EventControllerKey`（Capture）→ `run_command(id)` | 见 §17.2 的 XTEST 序列 |
 | **缩放 / 全屏 / 关闭窗口** | `Engine::zoom/set_zoom` + `win.fullscreen()`；`Ctrl+Q` 先存会话再退 | 状态栏 `缩放 121%` |
 
 ### 17.2 验收（用 XTEST 打真键盘事件，不是手点）
@@ -960,3 +960,49 @@ Ctrl+F，输入 domain
   GTK4 不直接暴露；等合成器侧给出"按 app_id 抑制"的控制面再做；
 - 打印（`webkit_print_operation_*`）、下载"另存为…"与断点续传；
 - 隐私窗口的独立配色/图标（现在只是标题后缀 + 状态；机制已经是对的）。
+
+## 22. 收尾三项：下载另存为 / 打印 / idle-inhibit
+
+### 22.1 新增能力
+
+| 能力 | 实现 | 验证 |
+|---|---|---|
+| **下载另存为** | `config.toml` 里 `[downloads] ask = true` → 引擎在 `decide-destination` 里**返回 true 但先不设路径**（WebKit 允许异步设置），发 `DownloadNeedsDestination`；UI 弹系统「另存为」（`GtkFileDialog` → xdg-desktop-portal）；用户选完调 `set_download_destination`，取消则 `cancel_download` | `:1`（有 portal 的真实会话）弹出「另存为 / 名称 file.bin / 目录 ~/Downloads」（截图 `w6-web-saveas.png`）；无 portal 的 Xvfb 里对话框不出现（§22.3 坑 1） |
+| **打印** | `Engine::print` → `webkit6::PrintOperation::new(view).run_dialog(Some(window))`；命令 `page.print`（`Ctrl+P`），命令面板也能搜到 | 打印对话框正常弹出（识别到系统打印机 / 打印到文件 / PDF、页范围、份数），截图 `w6-web-print.png` |
+| **idle-inhibit（看视频不锁屏）** | 每页接 `is-playing-audio` → `AudioPlaying { tab, playing }`；有任意标签在出声 → `GtkApplication::inhibit(IDLE)`（走 `org.gnome.SessionManager` 或 portal 的 Inhibit），没声音 → `uninhibit` | 验收钩子 `MOJIA_WEB_AUDIO=1`：`gdbus … SessionManager.IsInhibited 8` 从 `false` → **`true`**；进程退出后回到 `false` |
+| **取消下载的记录** | 取消（面板按钮 / 另存为里取消）发 `DownloadCancelled`，面板里**不留记录**；`finished` 回调里若 `destination` 为空也按取消处理 | 之前的 bug（`path=""` 且 `state=done`）已修 |
+| **配置模板** | 首次运行写 `~/.config/mojia/web/config.toml`（注释掉的两项），改完重开生效 | `core::config` 6 个单测（默认值/往返/坏文件/模板不覆盖/`~/` 展开） |
+
+### 22.2 验收
+
+```text
+# 打印
+Ctrl+P → 出现「打印」对话框（打印机列表 + 页范围 + 份数）
+
+# idle-inhibit
+gdbus … IsInhibited 8        → (false,)      # 应用启动前
+MOJIA_WEB_AUDIO=1 mojia-web  → 抑制空闲
+gdbus … IsInhibited 8        → (true,)
+pkill mojia-web              → (false,)      # 退出自动释放
+
+# 另存为（在真实会话 :1 上）
+[downloads] ask = true + 打开 1MB 的 file.bin
+→ xdg-desktop-portal 的「另存为」窗口：名称 file.bin、目录 ~/Downloads、取消/保存
+```
+
+### 22.3 三个坑
+
+1. **`GtkFileDialog` 在无 portal 的环境里静默不显示**：Xvfb（没有 `xdg-desktop-portal`）里
+   `dialog.save()` 既不报错也不出窗口，下载就一直"等目的地"。真实桌面会话（`:1`）立刻就有窗口。
+   验收这类功能必须用真实会话，别无头硬测。
+2. **portal 的「另存为」窗口不接受合成点击**：应用不是被 WM 激活的，portal 提示是"惰性"的，
+   XTEST 点上去没反应；所以这个功能只做到"窗口正确弹出 + 名称/目录正确"，
+   点按钮那一步留给真人验证。
+3. **取消 ≠ 失败**：WebKit 取消下载时走的是 `failed` 回调（GError），一开始被记成
+   「失败/已完成（path 为空）」。现在用 `cancelled` 集合 + `destination.is_none()` 双重判断，
+   取消的一律从面板移除。
+
+### 22.4 剩余（W6 尾巴）
+
+标签休眠/悬停缩略图、鼠标手势、DevTools（换构建）、下载断点续传、
+隐私窗口独立配色、`idle-inhibit` 在 mojia 自己的会话里需要合成器侧支持。

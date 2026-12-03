@@ -37,6 +37,12 @@ pub struct WebKitEngine {
     tls_certs: Rc<RefCell<HashMap<(TabId, String), gio::TlsCertificate>>>,
     /// 进行中的下载（取消要拿到对象）；session 的回调里也要用，所以共享
     downloads: Rc<RefCell<HashMap<String, webkit6::Download>>>,
+    /// 下载前是否询问保存位置（来自 config.toml）
+    ask_destination: Rc<Cell<bool>>,
+    /// 默认下载目录
+    download_dir: Rc<RefCell<std::path::PathBuf>>,
+    /// 用户主动取消的下载（`failed` 回调里要区分"取消"和"真失败"）
+    cancelled: Rc<RefCell<std::collections::HashSet<String>>>,
     next_id: TabId,
     tx: async_channel::Sender<EngineEvent>,
     rx: async_channel::Receiver<EngineEvent>,
@@ -84,6 +90,13 @@ impl WebKitEngine {
             find_wired: std::collections::HashSet::new(),
             tls_certs: Rc::new(RefCell::new(HashMap::new())),
             downloads: Rc::new(RefCell::new(HashMap::new())),
+            ask_destination: Rc::new(Cell::new(false)),
+            cancelled: Rc::new(RefCell::new(std::collections::HashSet::new())),
+            download_dir: Rc::new(RefCell::new(
+                mojia_web_core::paths::home_dir()
+                    .map(|home| home.join("Downloads"))
+                    .unwrap_or_else(|| std::path::PathBuf::from("/tmp")),
+            )),
             next_id: 1,
             tx,
             rx,
@@ -103,8 +116,11 @@ impl WebKitEngine {
         };
         let tx = self.tx.clone();
         let downloads = self.downloads.clone();
+        let ask = self.ask_destination.clone();
+        let dir = self.download_dir.clone();
+        let cancelled = self.cancelled.clone();
         session.connect_download_started(move |_, download| {
-            watch_download(&tx, &downloads, download);
+            watch_download(&tx, &downloads, &ask, &dir, &cancelled, download);
         });
         session
     }
@@ -114,12 +130,13 @@ impl WebKitEngine {
 fn watch_download(
     tx: &async_channel::Sender<EngineEvent>,
     downloads: &Rc<RefCell<HashMap<String, webkit6::Download>>>,
+    ask_destination: &Rc<Cell<bool>>,
+    download_dir: &Rc<RefCell<std::path::PathBuf>>,
+    cancelled: &Rc<RefCell<std::collections::HashSet<String>>>,
     download: &webkit6::Download,
 ) {
-        let dir = mojia_web_core::paths::home_dir()
-            .map(|home| home.join("Downloads"))
-            .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
-        let _ = std::fs::create_dir_all(&dir);
+    let dir = download_dir.borrow().clone();
+    let _ = std::fs::create_dir_all(&dir);
 
         let url = download
             .request()
@@ -134,7 +151,17 @@ fn watch_download(
         let tx_for_dest = tx.clone();
         let url_for_dest = url.clone();
         let dir_for_dest = dir.clone();
+        let ask = ask_destination.clone();
         download.connect_decide_destination(move |download, suggested| {
+            if ask.get() {
+                // 返回 true 但先不设路径：WebKit 会等我们（文档保证可以异步设）
+                let _ = tx_for_dest.try_send(EngineEvent::DownloadNeedsDestination {
+                    url: url_for_dest.clone(),
+                    suggested: suggested.to_string(),
+                    default_dir: dir_for_dest.to_string_lossy().to_string(),
+                });
+                return true;
+            }
             let path = unique_path(&dir_for_dest, suggested);
             download.set_destination(&path.to_string_lossy());
             let _ = tx_for_dest.try_send(EngineEvent::DownloadStarted {
@@ -158,6 +185,13 @@ fn watch_download(
         let url_for_finish = url.clone();
         download.connect_finished(move |download| {
             downloads_for_finish.borrow_mut().remove(&url_for_finish);
+            // 没有目的地 = 被取消/没真正落盘，不要记成"已完成"
+            if download.destination().is_none() {
+                let _ = tx_for_finish.try_send(EngineEvent::DownloadCancelled {
+                    url: url_for_finish.clone(),
+                });
+                return;
+            }
             let _ = tx_for_finish.try_send(EngineEvent::DownloadFinished {
                 url: url_for_finish.clone(),
                 path: download
@@ -171,9 +205,16 @@ fn watch_download(
 
         let tx_for_failed = tx.clone();
         let downloads_for_failed = downloads.clone();
+        let cancelled_for_failed = cancelled.clone();
         let url_for_failed = url.clone();
         download.connect_failed(move |download, error| {
             downloads_for_failed.borrow_mut().remove(&url_for_failed);
+            if cancelled_for_failed.borrow_mut().remove(&url_for_failed) {
+                let _ = tx_for_failed.try_send(EngineEvent::DownloadCancelled {
+                    url: url_for_failed.clone(),
+                });
+                return;
+            }
             let _ = tx_for_failed.try_send(EngineEvent::DownloadFinished {
                 url: url.clone(),
                 path: download
@@ -343,6 +384,15 @@ impl Engine for WebKitEngine {
             decision.ignore();
             let _ = tx.try_send(EngineEvent::ExternalNavigation { tab: id, uri });
             true
+        });
+
+        // ── 音频播放状态：用来抑制空闲锁屏 ──────────────────────────────
+        let tx = self.tx.clone();
+        view.connect_is_playing_audio_notify(move |view| {
+            let _ = tx.try_send(EngineEvent::AudioPlaying {
+                tab: id,
+                playing: view.is_playing_audio(),
+            });
         });
 
         // ── 证书有问题：记下证书（"仍然继续"要用），先不加载 ────────────
@@ -531,10 +581,37 @@ impl Engine for WebKitEngine {
         }
     }
 
+    fn configure_downloads(&mut self, ask: bool, dir: &str) {
+        self.ask_destination.set(ask);
+        *self.download_dir.borrow_mut() = std::path::PathBuf::from(dir);
+        let _ = std::fs::create_dir_all(&*self.download_dir.borrow());
+    }
+
+    fn set_download_destination(&mut self, url: &str, path: &str) {
+        let Some(download) = self.downloads.borrow().get(url).cloned() else {
+            return;
+        };
+        download.set_destination(path);
+        let _ = self.tx.try_send(EngineEvent::DownloadStarted {
+            url: url.to_string(),
+            path: path.to_string(),
+        });
+    }
+
+    fn print(&mut self, tab: TabId, parent: Option<&gtk::Window>) {
+        let Some(view) = self.tabs.get(&tab) else { return };
+        let operation = webkit6::PrintOperation::new(view);
+        operation.run_dialog(parent);
+    }
+
     fn cancel_download(&mut self, url: &str) {
+        self.cancelled.borrow_mut().insert(url.to_string());
         if let Some(download) = self.downloads.borrow().get(url) {
             download.cancel();
         }
+        let _ = self.tx.try_send(EngineEvent::DownloadCancelled {
+            url: url.to_string(),
+        });
     }
 }
 

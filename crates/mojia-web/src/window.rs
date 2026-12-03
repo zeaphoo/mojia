@@ -90,6 +90,11 @@ pub struct WebWindow {
     bookmarks: RefCell<Bookmarks>,
     downloads: RefCell<Downloads>,
     permissions: RefCell<Permissions>,
+    config: mojia_web_core::config::Config,
+    /// 正在出声的标签（>0 就抑制空闲锁屏）
+    playing_audio: RefCell<std::collections::HashSet<u64>>,
+    /// `GtkApplication::inhibit` 返回的 cookie
+    idle_cookie: Cell<Option<u32>>,
     history: RefCell<Option<HistoryDb>>,
 
     // 覆盖层与面板
@@ -161,6 +166,7 @@ impl WebWindow {
         });
         let downloads = Downloads::load(&state.paths.downloads_file());
         let permissions = Permissions::load(&state.paths.permissions_file());
+        let config = mojia_web_core::config::Config::load_default(&state.paths);
         let history = match HistoryDb::open(&state.paths.history_db()) {
             Ok(db) => Some(db),
             Err(err) => {
@@ -222,6 +228,9 @@ impl WebWindow {
             bookmarks: RefCell::new(bookmarks),
             downloads: RefCell::new(downloads),
             permissions: RefCell::new(permissions),
+            config: config.clone(),
+            playing_audio: RefCell::new(std::collections::HashSet::new()),
+            idle_cookie: Cell::new(None),
             history: RefCell::new(history),
             sidebar: RefCell::new(None),
             palette: RefCell::new(None),
@@ -252,6 +261,14 @@ impl WebWindow {
             setting_split_position: Cell::new(false),
         });
         *this.self_ref.borrow_mut() = Rc::downgrade(&this);
+
+        {
+            let mut engine = this.engine.borrow_mut();
+            engine.configure_downloads(
+                this.config.downloads.ask,
+                &this.config.download_dir().to_string_lossy(),
+            );
+        }
 
         this.build_ui();
         this.wire_actions();
@@ -316,6 +333,14 @@ impl WebWindow {
                     _ => Panel::Bookmarks,
                 };
                 this2.open_panel(panel);
+            });
+        }
+        // 验收钩子：假装有页面在放音频，用来验证"抑制空闲锁屏"这条链路
+        // （真实路径是 WebView 的 is-playing-audio 信号；无头环境点不到播放按钮）
+        if std::env::var("MOJIA_WEB_AUDIO").is_ok() {
+            let this2 = this.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
+                this2.sync_idle_inhibit(true);
             });
         }
         if std::env::var("MOJIA_WEB_PALETTE").is_ok() {
@@ -779,6 +804,12 @@ impl WebWindow {
                 // WebKit 的 inspector 是发行版构建决定的：Ubuntu 的 libwebkitgtk-6.0
                 // 没带 inspector 前端资源，这里就是空操作（docs/21 §21.3 有记录）
                 self.set_status("DevTools：调用 WebKit inspector（发行版构建可能未带前端）");
+            }
+            "page.print" => {
+                let tab = self.engine_tab();
+                let parent = self.window.clone().upcast_ref::<gtk::Window>().clone();
+                self.engine.borrow_mut().print(tab, Some(&parent));
+                self.set_status("打印：已打开打印对话框");
             }
             "find.show" => self.show_find(),
             "find.next" => self.find_next(true),
@@ -1927,6 +1958,76 @@ impl WebWindow {
 
     // ---------------------------------------------------------------- 数据（书签/历史/下载/笔记）
 
+    // ---------------------------------------------------------------- 下载另存为 / 空闲抑制
+
+    /// `downloads.ask = true` 时：弹出「另存为…」，选完再让 WebKit 落盘
+    fn ask_download_destination(self: &Rc<Self>, url: &str, suggested: &str, default_dir: &str) {
+        let suggested = suggested.to_string();
+        let default_dir = default_dir.to_string();
+        let dialog = gtk::FileDialog::builder()
+            .title("另存为")
+            .modal(true)
+            .initial_name(&suggested)
+            .initial_folder(&gio::File::for_path(&default_dir))
+            .build();
+
+        let this = self.clone();
+        let url = url.to_string();
+        dialog.save(
+            Some(&self.window),
+            None::<&gio::Cancellable>,
+            move |result| match result {
+                Ok(file) => {
+                    if let Some(path) = file.path() {
+                        // 目标可能是个目录或已存在的文件：规整到"目录 + 去重名"
+                        let (dir, name) = match (path.parent(), path.file_name()) {
+                            (Some(dir), Some(name)) => (dir.to_path_buf(), name.to_string_lossy().to_string()),
+                            _ => (
+                                std::path::PathBuf::from(&default_dir),
+                                suggested.clone(),
+                            ),
+                        };
+                        let target = unique_download_path(&dir, &name);
+                        this.engine
+                            .borrow_mut()
+                            .set_download_destination(&url, &target.to_string_lossy());
+                        this.set_status(&format!("下载到 {}", target.display()));
+                    }
+                }
+                Err(_) => {
+                    this.engine.borrow_mut().cancel_download(&url);
+                    this.set_status("已取消下载");
+                }
+            },
+        );
+    }
+
+    /// 有页面在出声 → 抑制空闲（避免看视频被锁屏）；没声音了立刻恢复
+    fn sync_idle_inhibit(&self, playing: bool) {
+        let Some(app) = self.window.application() else {
+            return;
+        };
+        match (playing, self.idle_cookie.get()) {
+            (true, None) => {
+                let cookie = app.inhibit(
+                    Some(&self.window),
+                    gtk::ApplicationInhibitFlags::IDLE,
+                    Some("正在播放音频"),
+                );
+                if cookie != 0 {
+                    self.idle_cookie.set(Some(cookie));
+                    self.set_status("正在播放音频：已抑制空闲锁屏");
+                }
+            }
+            (false, Some(cookie)) => {
+                app.uninhibit(cookie);
+                self.idle_cookie.set(None);
+                self.set_status("音频已停止：恢复空闲检测");
+            }
+            _ => {}
+        }
+    }
+
     // ---------------------------------------------------------------- 权限 / 证书
 
     /// 站点要权限：记过的直接放行，没记过的弹窗问（默认拒绝）
@@ -2589,6 +2690,34 @@ impl WebWindow {
                 self.set_status(&format!("交给系统打开：{uri}"));
                 return;
             }
+            EngineEvent::DownloadNeedsDestination {
+                url,
+                suggested,
+                default_dir,
+            } => {
+                let this = self.this();
+                this.ask_download_destination(url, suggested, default_dir);
+                return;
+            }
+            EngineEvent::AudioPlaying { tab, playing } => {
+                let mut playing_set = self.playing_audio.borrow_mut();
+                if *playing {
+                    playing_set.insert(*tab);
+                } else {
+                    playing_set.remove(tab);
+                }
+                let any = !playing_set.is_empty();
+                drop(playing_set);
+                self.sync_idle_inhibit(any);
+                return;
+            }
+            EngineEvent::DownloadCancelled { url } => {
+                self.downloads.borrow_mut().remove(url);
+                self.save_downloads();
+                self.refresh_sidebar();
+                self.set_status("已取消下载");
+                return;
+            }
             EngineEvent::DownloadStarted { url, path } => {
                 self.downloads.borrow_mut().started(url, path);
                 self.save_downloads();
@@ -2713,7 +2842,10 @@ impl WebWindow {
             | EngineEvent::PermissionRequested { .. }
             | EngineEvent::TlsError { .. }
             | EngineEvent::ExternalNavigation { .. }
-            | EngineEvent::FindResult { .. } => {}
+            | EngineEvent::FindResult { .. }
+            | EngineEvent::DownloadNeedsDestination { .. }
+            | EngineEvent::AudioPlaying { .. }
+            | EngineEvent::DownloadCancelled { .. } => {}
         }
 
         if is_active {
@@ -2724,7 +2856,74 @@ impl WebWindow {
 
 // ---------------------------------------------------------------- 小部件工厂
 
+/// `report.pdf` 已存在 → `report (1).pdf`（与引擎里的落盘规则保持一致）
+fn unique_download_path(dir: &std::path::Path, suggested: &str) -> std::path::PathBuf {
+    let name = std::path::Path::new(suggested)
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "download".to_string());
+    let stem = std::path::Path::new(&name)
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().to_string())
+        .unwrap_or_else(|| "download".to_string());
+    let ext = std::path::Path::new(&name)
+        .extension()
+        .map(|ext| format!(".{}", ext.to_string_lossy()))
+        .unwrap_or_default();
+    let mut candidate = dir.join(&name);
+    let mut n = 1;
+    while candidate.exists() && n < 10_000 {
+        candidate = dir.join(format!("{stem} ({n}){ext}"));
+        n += 1;
+    }
+    candidate
+}
+
 /// 分屏的一栏：占满、可放一页，带自己的内边距与焦点高亮 class
+#[cfg(test)]
+mod tests {
+    use super::unique_download_path;
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "mojia-web-ui-{}-{tag}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn unique_download_path_dedupes_and_strips_dirs() {
+        let dir = temp_dir("dl");
+        let first = unique_download_path(&dir, "a.txt");
+        assert_eq!(first.file_name().unwrap(), "a.txt");
+        std::fs::write(&first, b"x").unwrap();
+
+        let second = unique_download_path(&dir, "a.txt");
+        assert_eq!(second.file_name().unwrap(), "a (1).txt");
+        std::fs::write(&second, b"x").unwrap();
+        assert_eq!(
+            unique_download_path(&dir, "a.txt").file_name().unwrap(),
+            "a (2).txt"
+        );
+
+        // "另存为"里用户可能粘贴带路径的名字：只取文件名
+        assert_eq!(
+            unique_download_path(&dir, "../../etc/passwd")
+                .file_name()
+                .unwrap(),
+            "passwd"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
 fn split_pane() -> gtk::Box {
     let area = gtk::Box::new(gtk::Orientation::Vertical, 0);
     area.add_css_class("split-pane");
