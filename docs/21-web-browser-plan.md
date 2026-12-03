@@ -524,7 +524,7 @@ CREATE INDEX visits_at ON visits(at);
 | **W3 分屏** ✅ **已完成**（记录见 §19，范围收窄成左右两栏） | 左右两栏 + 拖分隔条 + 焦点栏 + 会话恢复 + 标签右键入口 | `Ctrl+Shift+S` 进出、点栏切焦点、关成员标签自动退出、重启恢复比例；`core::splitview` 10 个单测 |
 | **W4 数据层** ✅ **已落地**（记录见 §20） | 书签（含 **HTML 导入/导出**）+ 历史 SQLite（搜索/删除/清空）+ 下载（**响应阶段判定 + 取消/重试/打开/移除**）+ 笔记 + 补全接真数据 + 会话恢复 | 导入导出往返；`file.bin` 真下到 `~/Downloads`；`downloads.json`/`history.sqlite`/`bookmarks.json` 内容核对 |
 | **W5 安全与隐私** | 权限询问 UI + 下载确认 + 外链策略 + 隐私窗口 + 清除数据 + 证书错误页 + `idle-inhibit` + 默认浏览器注册 | §7 每行一条手测步骤；隐私窗口关掉后 `~/.cache/mojia/web` 无残留 |
-| **W6 打磨** 🟡 **已落地 9 项**（记录见 §21/§22/§23） | **隐私窗口**、**页内查找**、DevTools（受发行版构建限制）、**默认浏览器安装脚本**、**下载另存为**、**打印**、**idle-inhibit**、**悬停缩略图**、**标签休眠** | 隐私窗口不进 `session.json`；查找条显示「共 2 处」；`scripts/install-web.sh` 可装成默认浏览器 |
+| **W6 打磨** 🟡 **已落地 11 项**（记录见 §21–§24） | **隐私窗口**、**页内查找**、DevTools（受发行版构建限制）、**默认浏览器安装脚本**、**下载另存为**、**打印**、**idle-inhibit**、**悬停缩略图**、**标签休眠**、**缩略图缓存**、**隐私窗口配色** | 隐私窗口不进 `session.json`；查找条显示「共 2 处」；`scripts/install-web.sh` 可装成默认浏览器 |
 
 依赖：W1 卡 W0；W2/W3 可并行；W4 只依赖 core；W5 依赖 W1+W4；W6 最后。
 
@@ -677,7 +677,7 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 ./target/debug/mojia-web https://example.com/
 
 | crate | 内容 | 测试 |
 |---|---|---|
-| `mojia-web-core` | `cli`（参数/`--engine`）、`omnibox`（地址栏判定 + 搜索引擎 + 百分号编码）、`command`（键位解析 + 40 条命令表 + 面板搜索）、`session`（窗口/标签条/标签组/分屏树 + 不变量校验）、`paths`（XDG + `MOJIA_WEB_HOME`） | **138** 个单测，零 GTK |
+| `mojia-web-core` | `cli`（参数/`--engine`）、`omnibox`（地址栏判定 + 搜索引擎 + 百分号编码）、`command`（键位解析 + 40 条命令表 + 面板搜索）、`session`（窗口/标签条/标签组/分屏树 + 不变量校验）、`paths`（XDG + `MOJIA_WEB_HOME`） | **143** 个单测，零 GTK |
 | `mojia-web-engine` | `Engine` trait + `EngineEvent`；`WebKitEngine`（`webkit6`，安全代码；`mojia://` 协议、下载、缩放）；`StubEngine`（假页面，事件时序是真的） | 8 个（stub 历史栈、Profile 路径、事件、下载文件名去重） |
 | `mojia-web` | 外壳（+ `src/sidebar.rs` 四面板、`src/palette.rs` 命令面板、`src/history_db.rs`、`src/downloads.rs`）：**第一排**标签页块（`GtkHeaderBar`：标签块组内互斥 + 关闭 + `+`，溢出横向滚动；`target=_blank` 自动开新标签）+ **第二排**工具栏（后退/前进/刷新·停止 + 地址栏）+ 3px 进度条 + 页面区（`Gtk::Stack`，每标签一页）+ 状态栏；键位从 `core::command` 接线（单一来源） | ——（UI 层，靠 `--engine stub` 手验/截图 + `MOJIA_WEB_TABS`） |
 
@@ -1037,3 +1037,24 @@ pkill mojia-web              → (false,)      # 退出自动释放
 - 缩略图缓存（现在每次悬停都抓一张，30 个标签悬停一圈会有点浪费）；
 - 休眠标签在会话恢复后是"全新加载"（不保留滚动位置/表单）——这本来也是休眠的语义；
 - 鼠标手势、下载断点续传、隐私窗口独立配色、DevTools（换构建）仍未做。
+
+## 24. 缩略图缓存 + 隐私窗口配色
+
+### 24.1 新增能力
+
+| 能力 | 实现 | 验证 |
+|---|---|---|
+| **缩略图缓存** | `core::lru::LruCache`（60 行 + 5 个单测，不引 `lru` crate）；UI 侧 `tab → (版本号, 纹理)`，容量 16（约 230KB/张）。悬停命中缓存**直接弹**，不再等 400ms、不再抓图 | 第一次悬停日志 `抓图 tab=2 ok=true`，第二次 `命中缓存 tab=2`（没有新的 snapshot） |
+| **缓存失效** | 每个标签一个版本号：`UriChanged`、`LoadState::Finished` 时 +1；关标签/休眠时清掉条目 —— 换页之后不会弹旧图 | 代码路径；版本号对不上就走抓图 |
+| **隐私窗口配色** | 窗口加 `private-window` class：工具栏/标签栏淡紫底、状态栏淡紫底；工具栏里一枚「隐私」胶囊；状态栏每一行都带「· 隐私窗口」（导航会覆盖状态栏，所以标记必须跟着每行走） | 截图 `w6-web-private.png` |
+
+### 24.2 为什么缓存要带版本号
+
+只按"标签 id"缓存会弹旧图：同一个标签可以从 A 页跳到 B 页。用"id + 内容版本"做 key，
+比"导航时手动删缓存"更不容易漏（`UriChanged` 会连重定向一起触发，`Finished` 兜底）。
+
+### 24.3 还剩
+
+- 鼠标手势（用户明确说先跳过）；
+- 下载断点续传：WebKit 的 `Download` 没有续传 API，真要做只能自己接管网络栈（不做，文档里写明）；
+- DevTools：Ubuntu 的 `libwebkitgtk-6.0` 没打包 inspector 前端，命令已接通，换构建才有窗口。

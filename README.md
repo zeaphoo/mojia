@@ -177,6 +177,8 @@ cargo test -p mojia-files-core                    # 128 个测试（含回收站
 - **悬停缩略图**：鼠标在标签上停 400ms 弹出该页缩略图（snapshot 缩到 320 宽）
 - **标签休眠**：`[memory] max_live_tabs`（默认 8）超了就把"最久没看、且不是固定/没出声/不在分屏"
   的标签页面释放掉，标签变暗，点回去自动重载；命令面板里还有手动 `tab.discard`
+- **缩略图缓存**：每个标签的缩略图按"id + 内容版本"缓存 16 张，换页才失效，悬停再看不重复抓图
+- **隐私窗口一眼可辨**：淡紫工具栏 + 「隐私」胶囊 + 状态栏「· 隐私窗口」
 - **左右分屏（Firefox Split View 那种两栏）**：`Ctrl+Shift+S` 进出，标签右键也能进；
   拖分隔条调比例、`Ctrl+Shift+←/→` 或点栏切焦点（焦点栏描蓝边）、点第三个标签就换掉焦点那一栏；
   比例与焦点随会话恢复；关掉分屏里的标签会自动退出分屏
@@ -212,7 +214,11 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 ./target/debug/mojia-web https://example.com/
 
 ![W6 save as](docs/images/w6-web-saveas.png)
 
-悬停缩略图（每个标签的页面小图）：
+隐私窗口（`--private` / `Ctrl+Shift+N`，工具栏淡紫 + 「隐私」标记 + 状态栏提示）：
+
+![W6 private](docs/images/w6-web-private.png)
+
+悬停缩略图（每个标签的页面小图，带缓存）：
 
 ![W6 thumb](docs/images/w6-web-thumb.png)
 
@@ -238,7 +244,7 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 ./target/debug/mojia-web https://example.com/
 
 分层和文件管理器同款纪律：`grep -rn webkit6 crates/mojia-web/src` 必须为空（WebKit 只在 engine），
 `grep -rn 'gtk::' crates/mojia-web-core/src` 必须为空（纯逻辑可无显示单测，现在 48 个）。
-W6 剩余项（鼠标手势、下载断点续传、隐私窗口独立配色）见 docs/21 §23.3；
+W6 剩余项（鼠标手势、下载断点续传）见 docs/21 §24.3；
 DevTools 受发行版 WebKit 构建限制（Ubuntu 的包里没带 inspector 前端），命令已接通。
 
 ## 代码结构

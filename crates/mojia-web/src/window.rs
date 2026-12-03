@@ -108,6 +108,9 @@ pub struct WebWindow {
     hover_popover: gtk::Popover,
     hover_picture: gtk::Picture,
     hover_timeout: RefCell<Option<glib::SourceId>>,
+    /// 缩略图缓存：tab → (版本号, 纹理)；版本号在导航/加载完成时 +1
+    thumb_cache: RefCell<mojia_web_core::lru::LruCache<u64, (u64, gtk::gdk::Texture)>>,
+    thumb_rev: RefCell<std::collections::HashMap<u64, u64>>,
     hover_hide: RefCell<Option<glib::SourceId>>,
     thumb_tab: Cell<Option<u64>>,
     // 页内查找（Ctrl+F）
@@ -248,6 +251,10 @@ impl WebWindow {
             hover_popover: gtk::Popover::new(),
             hover_picture: gtk::Picture::new(),
             hover_timeout: RefCell::new(None),
+            thumb_cache: RefCell::new(mojia_web_core::lru::LruCache::new(
+                THUMB_CACHE_SIZE,
+            )),
+            thumb_rev: RefCell::new(std::collections::HashMap::new()),
             hover_hide: RefCell::new(None),
             thumb_tab: Cell::new(None),
             find_revealer: gtk::Revealer::builder()
@@ -417,6 +424,12 @@ impl WebWindow {
         toolbar.append(&self.forward);
         toolbar.append(&self.reload);
         toolbar.append(&self.entry);
+        if self.private {
+            let badge = gtk::Label::new(Some("隐私"));
+            badge.add_css_class("private-badge");
+            badge.set_tooltip_text(Some("隐私窗口：不写历史、会话、权限"));
+            toolbar.append(&badge);
+        }
         toolbar.append(&self.star);
         toolbar.append(&self.sidebar_button);
 
@@ -455,8 +468,11 @@ impl WebWindow {
         self.status.set_xalign(0.0);
         self.status.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         self.status.add_css_class("statusbar");
-        self.status
-            .set_text(&format!("{} · 就绪", self.backend()));
+        self.status.set_text(&if self.private {
+            format!("{} · 隐私窗口（不记录历史/会话/权限）", self.backend())
+        } else {
+            format!("{} · 就绪", self.backend())
+        });
 
         // 页内查找条（默认隐藏）
         let find_bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
@@ -543,6 +559,10 @@ impl WebWindow {
 
         self.window.set_child(Some(&root));
         self.window.set_title(Some(&self.title_with_suffix(None)));
+        if self.private {
+            // 隐私窗口的视觉标识：整窗加 class（CSS 里给工具栏/标题栏上色）+ 工具栏里的胶囊
+            self.window.add_css_class("private-window");
+        }
 
         // 拖动分隔条：位置 → 比例（夹在 20%~80%）
         {
@@ -1176,6 +1196,8 @@ impl WebWindow {
 
         let removed = self.tabs.borrow_mut().remove(index);
         self.chips.borrow_mut().remove(&removed.engine_tab);
+        self.thumb_cache.borrow_mut().remove(&removed.engine_tab);
+        self.thumb_rev.borrow_mut().remove(&removed.engine_tab);
         self.pages.remove(&removed.page);
         self.engine.borrow_mut().close_tab(removed.engine_tab);
 
@@ -1267,6 +1289,21 @@ impl WebWindow {
             return;
         }
         self.cancel_thumbnail();
+
+        // 缓存命中且没换过页：直接弹，不用再等 400ms / 再抓一次
+        let cached = {
+            let rev = self.thumb_rev_for(engine_tab);
+            match self.thumb_cache.borrow_mut().get(&engine_tab) {
+                Some((cached_rev, texture)) if *cached_rev == rev => Some(texture.clone()),
+                _ => None,
+            }
+        };
+        if let Some(texture) = cached {
+            tracing::debug!("thumbnail: 命中缓存 tab={engine_tab}");
+            self.show_thumbnail(engine_tab, &texture);
+            return;
+        }
+
         let this = self.clone();
         let id = glib::timeout_add_local_once(std::time::Duration::from_millis(400), move || {
             *this.hover_timeout.borrow_mut() = None;
@@ -1305,6 +1342,21 @@ impl WebWindow {
         *self.hover_hide.borrow_mut() = Some(id);
     }
 
+    fn thumb_rev_for(&self, engine_tab: u64) -> u64 {
+        self.thumb_rev
+            .borrow()
+            .get(&engine_tab)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// 页面内容可能变了：把缩略图标记为过期（下次悬停重抓）
+    fn bump_thumb_rev(&self, engine_tab: u64) {
+        let mut map = self.thumb_rev.borrow_mut();
+        let entry = map.entry(engine_tab).or_insert(0);
+        *entry = entry.wrapping_add(1);
+    }
+
     fn cancel_hover_hide(&self) {
         if let Some(id) = self.hover_hide.borrow_mut().take() {
             id.remove();
@@ -1335,6 +1387,12 @@ impl WebWindow {
         if discarded || !chip.is_visible() {
             return;
         }
+        {
+            let rev = self.thumb_rev_for(engine_tab);
+            self.thumb_cache
+                .borrow_mut()
+                .insert(engine_tab, (rev, texture.clone()));
+        }
         self.hover_picture.set_paintable(Some(texture));
         self.thumb_tab.set(Some(engine_tab));
         self.cancel_hover_hide();
@@ -1357,6 +1415,8 @@ impl WebWindow {
             (tab.engine_tab, placeholder_page())
         };
         self.engine.borrow_mut().discard(engine_tab);
+        self.thumb_cache.borrow_mut().remove(&engine_tab);
+        self.thumb_rev.borrow_mut().remove(&engine_tab);
 
         let old = self.tabs.borrow()[index].page.clone();
         self.pages.remove(&old);
@@ -2083,7 +2143,7 @@ impl WebWindow {
         }
 
         if !uri.is_empty() {
-            self.status.set_text(&format!("{} · {uri}", self.backend()));
+            self.status.set_text(&self.status_with_uri(&uri));
         }
     }
 
@@ -2105,6 +2165,16 @@ impl WebWindow {
         match title.filter(|t| !t.trim().is_empty()) {
             Some(title) => format!("{title}{suffix}"),
             None => format!("mojia-web{suffix}"),
+        }
+    }
+
+    /// 状态栏的"backend · URL"，隐私窗口再加个标记（导航会不停覆盖状态栏文字，
+    /// 所以标记必须跟着每一行走，不能只在启动时写一次）
+    fn status_with_uri(&self, uri: &str) -> String {
+        if self.private {
+            format!("{} · {uri} · 隐私窗口", self.backend())
+        } else {
+            format!("{} · {uri}", self.backend())
         }
     }
 
@@ -3042,6 +3112,8 @@ impl WebWindow {
                 LoadState::Finished => {
                     self.tabs.borrow()[index].loading.set(false);
                     self.record_visit(index);
+                    let engine_tab = self.tabs.borrow()[index].engine_tab;
+                    self.bump_thumb_rev(engine_tab);
                 }
             },
             EngineEvent::TitleChanged { title, .. } => {
@@ -3069,6 +3141,8 @@ impl WebWindow {
             }
             EngineEvent::UriChanged { uri, .. } => {
                 self.tabs.borrow_mut()[index].uri = uri.clone();
+                let engine_tab = self.tabs.borrow()[index].engine_tab;
+                self.bump_thumb_rev(engine_tab);
                 if is_active {
                     if !self.editing_entry.get() {
                         self.set_entry_text(&uri);
@@ -3078,7 +3152,7 @@ impl WebWindow {
                         self.window
                             .set_title(Some(&self.title_with_suffix(Some(&title))));
                     }
-                    self.status.set_text(&format!("{} · {uri}", self.backend()));
+                    self.status.set_text(&self.status_with_uri(&uri));
                 }
                 self.state.schedule_save();
             }
@@ -3213,6 +3287,9 @@ fn split_pane() -> gtk::Box {
     area.set_vexpand(true);
     area
 }
+
+/// 缩略图缓存条数上限（320px 宽的纹理约 230KB/张）
+const THUMB_CACHE_SIZE: usize = 16;
 
 fn nav_button(icon: &str, tooltip: &str) -> gtk::Button {
     let button = gtk::Button::from_icon_name(icon);

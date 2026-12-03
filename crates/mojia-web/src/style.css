@@ -286,3 +286,21 @@ popover.thumb-popover contents,
 popover.thumb-popover {
     padding: 0;
 }
+
+/* ── 隐私窗口 ─────────────────────────────────────────────
+   只用一点色差把"这是隐私窗口"讲清楚，不做成另一套主题。 */
+.private-window .toolbar,
+.private-window .tab-header {
+    background-color: alpha(#a56de2, 0.20);
+}
+
+.private-window .statusbar {
+    background-color: alpha(#a56de2, 0.08);
+}
+
+.private-badge {
+    padding: 0 8px;
+    border-radius: 999px;
+    font-size: 0.82em;
+    background-color: alpha(#a56de2, 0.28);
+}
