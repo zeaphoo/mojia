@@ -423,16 +423,16 @@ mojia-settings
 | | `keyboard` | 键盘 | **✅ S1b** | `org.mojia.wm.keybindings` + 录制器 |
 | | `ime` | 输入法 | **✅ S1c** | `org.mojia.ime` + 引擎 `component/*.xml` 的 `<setup>` |
 | | `color` | 色彩 | S3 | ICC / colord |
-| | `printers` | 打印机 | S4 | CUPS |
+| | `printers` | 打印机 | **✅ S4** | CUPS（`lpstat` / `lpoptions` / `cancel`，`LC_ALL=C`） |
 | 系统 | `a11y` | 无障碍 | S4 | `org.gnome.desktop.a11y.*` |
-| | `privacy` | 隐私与安全 | S2 | 剪贴板历史、最近文件、锁屏 |
+| | `privacy` | 隐私与安全 | **✅ S2**（回收站 + 最近使用） | 本机 Trash 目录 + `recently-used.xbel` |
 | | `region` | 区域与语言 | **✅ S3** | `org.mojia.session` 的 `language` / `timezone`，会话启动器导出 LANG/TZ |
 | | `users` | 用户 | S4 | accountsservice + polkit |
 | | `datetime` | 日期与时间 | **✅ S0** | `org.gnome.desktop.interface.clock-*` |
 | | `about` | 系统信息 | **✅ S0** | `/proc`、GTK、ctl 快照 |
 
-> **16 / 24 实装**。剩下 9 个不是没排期，而是前置件还不存在（做了就是摆设）——
-> 每个都写清了卡在哪儿：§25。
+> **18 / 25 实装**（打印机与隐私已经补上，见 §26 / §27）。剩下 7 个不是没排期，
+> 而是前置件还不存在（做了就是摆设）——每个都写清了卡在哪儿：§25。
 
 > 体量：约 4.9k 行（含测试）。S2 之后每加一个面板都是"一个文件 + 一个 section"，
 > 因为数据模型、行控件、搜索、深链接都已经在骨架里了。
@@ -666,7 +666,7 @@ rm ~/.config/mojia/dock.conf
 
 ![键盘](images/s1-settings-keyboard.png)
 
-> 左边是重排后的目录：**五组、24 个面板**，没实装的置灰并标 S2/S3/S4；
+> 左边是重排后的目录：**五组、25 个面板**，没实装的置灰并标 S2/S3/S4；
 > 右边每个动作一行，可以「录制」新组合键、恢复默认。
 > 这张截图里的 31 个键位全部来自 `org.mojia.wm.keybindings`。
 
@@ -1150,7 +1150,7 @@ GNOME 的区域面板调 `localectl set-locale` / `timedatectl set-timezone`，�
 
 ---
 
-## 25. 剩下 9 个面板：卡在什么上
+## 25. 剩下的面板：卡在什么上（还剩 7 个）
 
 不是"不想做"，是**做了就是摆设**（违反 §2.3）。每个都写清楚前置件：
 
@@ -1160,9 +1160,75 @@ GNOME 的区域面板调 `localectl set-locale` / `timedatectl set-timezone`，�
 | `sharing` 共享 | gnome-remote-desktop（或自研 RDP）+ portal ScreenCast | 本机 `grdctl` 在但 `gnome-remote-desktop` 服务不在，也没有 ScreenCast portal 后端；面板只会显示"服务未安装" |
 | `color` 色彩 | comp：ICC LUT + colord 会话 helper | `colormgr` 能列设备/配置文件（本机有 AOC 的 EDID 配置文件），但 Wayland 下没人把 ICC 应用到输出上——分配了也不会有任何变化 |
 | `mouse` 鼠标和触控板 | comp：接 libinput | 指针加速/点按点击/自然滚动是 `libinput` 设备级配置；comp 只有 winit 后端，拿不到 libinput device |
-| `privacy` 隐私 | 若干子系统 | 剪贴板历史、最近文件、位置服务都还不存在，做出来只有"清空"按钮 |
-| `online-accounts` / `printers` / `a11y` / `users` | S4 | 分别要 Goa/Google API、CUPS、AT-SPI、accountsservice + polkit |
+| `a11y` 无障碍 | 需要 Shell 自己消费 | `high-contrast` / `enable-animations` 由 GNOME Shell/Adwaita 消费，我们的面板是手写 CSS，开关不会真的改观感 |
+| `online-accounts` 在线账号 | Goa / Google API | 账号同步整体没做，列一个空列表没有意义 |
+| `users` 用户 | accountsservice + polkit | 改姓名/头像/密码都要授权，只读一页没有价值 |
 
 > 顺序建议：**display 先做 comp 的 gamma**（夜灯 + 亮度 OSD 是用户每天感知最强的），
 > 再做 output-management；`color` 跟着 gamma 一起（同一张 LUT）；`mouse` 等 DRM 后端接
 > libinput 之后一起做（那时 udev 后端本来就要遍历设备）。
+
+---
+
+## 26. S4 打印机：CUPS 队列 + 任务
+
+![打印机](images/s4-settings-printers.png)
+
+> 真机数据：`PDF`（CUPS-PDF 虚拟队列）+ 两台 Pantum（一台网络 `@Pantum-2071BA.local`）。
+> 系统和用户都没有默认打印机，所以三行都显示「设为默认」。
+
+### 26.1 为什么现在能做（之前标 S4 是低估了）
+
+打印**不需要合成器**：CUPS 是系统服务，`lpstat` 是纯客户端。之前把它归到 S4 是因为
+"添加打印机要 root"，但**列出队列 / 看任务 / 取消 / 改自己的默认**都不需要授权。
+现在把边界划清楚，只做不需要授权的那部分。
+
+| 位置 | 内容 |
+|---|---|
+| `crates/mojia-printers`（新） | `lpstat -p -d`（状态+默认）、`lpstat -l -p <名字>`（描述/位置/连接）、`lpstat -o`（任务）、`lpoptions -d`（用户级默认）、`cancel`（取消任务） |
+| 设置 › 打印机 | 队列段（状态 + 描述 + 「设为默认」）+ 任务段（ID/队列/用户/大小/时间 + 「取消」，带确认）+ 「打开 CUPS 管理界面（631）」 |
+
+### 26.2 三个决定
+
+1. **一律 `LC_ALL=C`**。本机 `lpstat` 输出是中文（"目前空闲。从 … 开始启用"），
+   按中文解析等于把系统 locale 焊进代码。设 C 之后 `printer X is idle.  enabled since …`
+   是稳定的，解析函数可以纯函数测试。
+2. **默认打印机写用户级**（`lpoptions -d` → `~/.cups/lpoptions`），不是 `lpadmin -d`
+   （系统级，要 admin 授权）。这也是 GNOME 打印对话框里"默认"的实际含义：
+   只影响你自己。改动只落在自己的家目录，可逆。
+3. **增删队列引导到 631**，不自己实现一遍 CUPS 管理界面。CUPS 自带网页界面是
+   WebKit 能打开的普通网页，`mojia-web http://localhost:631` 就行。
+
+### 26.3 验证
+
+8 个解析单测（含 `disabled` 不能被 `contains("enabled")` 骗了、`stopped` 带原因行、
+任务 ID 里带 `-` 要按最后一个 `-` 切队列名）。真实数据用只读路径截图，没有点「取消」。
+
+---
+
+## 27. S2 隐私：回收站 + 最近使用
+
+![隐私](images/s2-settings-privacy.png)
+
+> 真机数据：回收站空着；`recently-used.xbel` 里 336 条（GTK 文件选择器攒的）。
+
+### 27.1 只做真能删的东西
+
+普查之后，隐私面板里我们能**真的生效**的只有两件：
+
+| 段 | 做什么 | 怎么实现 |
+|---|---|---|
+| 回收站 | 显示条目数/大小、清空 | 复用 `mojia-files-core::ops::trash`（本机 `$XDG_DATA_HOME/Trash`，9 个真实 IO 测试已经在跑）；这次新加 `trash_stats_now()` |
+| 最近使用的文件 | 显示条数、清空 | 数 `recently-used.xbel` 里的 `<bookmark `（不引 XML 解析器：文件可能正被别的进程写） |
+| 屏幕 | 只放一句"自动锁屏在电源里" | 不重复造第二个开关 |
+
+**不摆空开关**：位置服务、相机/麦克风权限、剪贴板历史在我们的栈里都还不存在，
+这一页一个字都不提它们。
+
+### 27.2 细节
+
+* 两个动作都**不可撤销**，都过确认框；`可清空回收站` 的按钮在回收站为空时是灰的。
+* 清空后**就地刷新**副标题和按钮状态（不是只弹个 toast 就完事）。
+* `count_bookmarks` 用 `"<bookmark "`（带空格）计数——`<bookmark:application` 里也有
+  `<bookmark`，带空格才不会多算；这条有测试守着。
+* `trash_stats_now()` 递归求大小但**不跟符号链接**（否则可能顺着链接绕到 `/`）。

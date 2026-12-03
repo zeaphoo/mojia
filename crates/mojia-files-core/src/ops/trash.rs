@@ -174,6 +174,47 @@ pub fn restore_original_now(original_path: &str) -> Result<Restored, OpError> {
     })
 }
 
+/// 回收站有多大（设置中心的「隐私」面板要显示这个）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TrashStats {
+    /// 顶层条目数（一个目录算一条）
+    pub items: usize,
+    /// 总字节数（目录递归累加）
+    pub bytes: u64,
+}
+
+/// 统计本机回收站。取不到目录就返回全零（= 空的，不报错）。
+pub fn trash_stats_now() -> TrashStats {
+    let Some(trash) = local_trash_dir() else { return TrashStats::default() };
+    let files = trash.join("files");
+    let Ok(entries) = std::fs::read_dir(&files) else {
+        return TrashStats::default();
+    };
+    let mut stats = TrashStats::default();
+    for entry in entries.flatten() {
+        stats.items += 1;
+        stats.bytes += size_of_path(&entry.path());
+    }
+    stats
+}
+
+/// 递归求大小（符号链接只算链接本身，不跟进去——否则可能绕到 `/`）。
+fn size_of_path(path: &Path) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return 0 };
+    if meta.is_file() {
+        return meta.len();
+    }
+    if !meta.is_dir() {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(path) else { return 0 };
+    let mut total = 0;
+    for entry in entries.flatten() {
+        total += size_of_path(&entry.path());
+    }
+    total
+}
+
 /// 清空本机回收站（`$XDG_DATA_HOME/Trash`）。
 ///
 /// 为什么不用 `trash:///`：那要经过 gvfsd-trash，既看不到测试进程里的临时回收站，

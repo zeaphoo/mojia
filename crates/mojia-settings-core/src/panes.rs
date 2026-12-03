@@ -312,6 +312,49 @@ const NOTIFICATIONS_SECTIONS: &[SectionDef] = &[SectionDef::new(
     "The banner switch is do-not-disturb; the panel toggle writes the same key.",
 )];
 
+const PRINTER_SECTIONS: &[SectionDef] = &[
+    SectionDef::info(
+        "printers",
+        "打印队列",
+        "Queues",
+        "CUPS 里配好的队列。「设为默认」只改你自己（~/.cups/lpoptions）：系统级默认要 admin 授权，\
+         我们不动。",
+        "Queues configured in CUPS. Set-default only affects your account; the system default \
+         needs admin rights.",
+    ),
+    SectionDef::info(
+        "jobs",
+        "任务",
+        "Jobs",
+        "还没打完的任务。取消只能取消你自己有权限的（CUPS 会拒绝别人的）。",
+        "Pending jobs. You can only cancel jobs you are allowed to cancel.",
+    ),
+];
+
+const PRIVACY_SECTIONS: &[SectionDef] = &[
+    SectionDef::info(
+        "trash",
+        "回收站",
+        "Trash",
+        "本机 $XDG_DATA_HOME/Trash。清空是不可撤销的，所以会先问一次。",
+        "The local trash directory. Emptying is irreversible, hence the confirmation.",
+    ),
+    SectionDef::info(
+        "recent",
+        "最近使用的文件",
+        "Recent Files",
+        "recently-used.xbel：GTK 文件选择器、看图、办公软件都会往里写。清掉只是删记录，文件不动。",
+        "recently-used.xbel, written by GTK dialogs and apps. Clearing removes only the record.",
+    ),
+    SectionDef::info(
+        "lock",
+        "屏幕",
+        "Screen",
+        "自动锁屏在「电源」里（同一个键：org.gnome.desktop.session 的 idle-delay）。",
+        "Auto-lock lives in Power and uses the same key (idle-delay).",
+    ),
+];
+
 const MULTITASKING_SECTIONS: &[SectionDef] = &[SectionDef::new(
     "workspaces",
     "工作区",
@@ -480,20 +523,22 @@ pub static PANES: &[PaneDef] = &[
         "色彩", "Color", "ICC 配置与显示颜色管理。",
         "ICC profiles and display color management.",
         ["color", "icc", "profile", "色彩", "颜色", "校色"]),
-    planned!("S4", "printers", PaneGroup::Input, "printer-symbolic",
-        "打印机", "Printers", "打印机与打印队列（CUPS）。",
-        "Printers and print queues (CUPS).",
-        ["printer", "cups", "打印", "打印机", "队列"]),
+    ready!("printers", PaneGroup::Input, "printer-symbolic",
+        "打印机", "Printers", "CUPS 队列与任务（lpstat / cancel）；增删队列引导到 631。",
+        "CUPS queues and jobs (lpstat / cancel); adding queues links to port 631.",
+        ["printer", "cups", "print", "job", "打印机", "打印", "队列", "任务"],
+        PRINTER_SECTIONS),
 
     // ---- 系统 ----------------------------------------------------------
     planned!("S4", "a11y", PaneGroup::System, "preferences-desktop-accessibility-symbolic",
         "无障碍", "Accessibility", "屏幕阅读器、放大镜、虚拟键盘、粘滞键。",
         "Screen reader, magnifier, on-screen keyboard and sticky keys.",
         ["accessibility", "a11y", "zoom", "screen reader", "无障碍", "放大镜", "屏幕阅读器"]),
-    planned!("S2", "privacy", PaneGroup::System, "preferences-system-privacy-symbolic",
-        "隐私与安全", "Privacy & Security", "剪贴板历史、最近文件、锁屏与屏幕截图权限。",
-        "Clipboard history, recent files, lock and screenshot permissions.",
-        ["privacy", "security", "clipboard", "lock", "隐私", "安全", "剪贴板", "锁屏"]),
+    ready!("privacy", PaneGroup::System, "preferences-system-privacy-symbolic",
+        "隐私与安全", "Privacy & Security", "回收站与最近使用记录；锁屏指向「电源」。",
+        "Trash and recent files; screen lock is in Power.",
+        ["privacy", "security", "trash", "recent", "隐私", "安全", "回收站", "最近使用"],
+        PRIVACY_SECTIONS),
     ready!("region", PaneGroup::System, "preferences-desktop-locale-symbolic",
         "区域与语言", "Region & Language", "会话语言与时区（下次登录生效）+ 系统当前值。",
         "Session language and time zone (next login) plus current system values.",
@@ -617,8 +662,8 @@ mod tests {
             ids,
             vec![
                 "about", "appearance", "apps", "bluetooth", "datetime", "desktop", "ime",
-                "keyboard", "multitasking", "network", "notifications", "power", "region",
-                "search", "sound", "storage"
+                "keyboard", "multitasking", "network", "notifications", "power", "printers",
+                "privacy", "region", "search", "sound", "storage"
             ]
         );
     }

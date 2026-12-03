@@ -17,6 +17,8 @@ pub mod network;
 pub mod notifications;
 pub mod power;
 pub mod multitasking;
+pub mod printers;
+pub mod privacy;
 pub mod region;
 pub mod search;
 pub mod sound;
@@ -37,6 +39,8 @@ pub fn build(id: &str, ctx: &Ctx) -> Option<gtk::ScrolledWindow> {
         "notifications" => Some(notifications::build(ctx)),
         "power" => Some(power::build(ctx)),
         "multitasking" => Some(multitasking::build(ctx)),
+        "printers" => Some(printers::build(ctx)),
+        "privacy" => Some(privacy::build(ctx)),
         "region" => Some(region::build(ctx)),
         "search" => Some(search::build(ctx)),
         "sound" => Some(sound::build(ctx)),

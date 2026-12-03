@@ -233,3 +233,25 @@ fn the_trash_view_lists_local_trash_entries() {
     assert!(row.trash_deletion_date.is_some(), "要有删除时间");
     assert!(!row.uri.is_empty());
 }
+
+#[test]
+fn stats_count_items_and_bytes_then_drop_to_zero() {
+    let _serial = serial();
+    // 目录里套文件：统计要递归，但条目数只算顶层一条
+    let dir = unique("stats-dir");
+    std::fs::create_dir_all(&dir).expect("建目录");
+    std::fs::write(dir.join("a.txt"), vec![b'x'; 1000]).expect("写文件");
+    std::fs::write(dir.join("b.txt"), vec![b'y'; 24]).expect("写文件");
+
+    let before = ops::trash::trash_stats_now();
+    let report = ops::trash::trash_items_now(&[uri_of(&dir)]);
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+
+    let after = ops::trash::trash_stats_now();
+    assert_eq!(after.items, before.items + 1, "一个目录算一条");
+    assert!(after.bytes >= before.bytes + 1024, "大小要把目录里的文件算进去");
+
+    let emptied = ops::trash::empty_trash_now();
+    assert!(!emptied.all_failed());
+    assert_eq!(ops::trash::trash_stats_now(), ops::trash::TrashStats::default());
+}
