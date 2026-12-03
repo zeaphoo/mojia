@@ -10,6 +10,7 @@ description = "mojia-web 的引擎层：唯一允许 use webkit6 的地方；另
 mojia-web-core = { path = "../mojia-web-core" }
 
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+gdk = { package = "gdk4", version = "0.11" }
 glib = "0.22"
 async-channel = "2"
 tracing = { workspace = true }

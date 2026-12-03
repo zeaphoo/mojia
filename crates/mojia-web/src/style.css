@@ -257,3 +257,32 @@ paned > separator {
     padding: 6px;
     min-width: 200px;
 }
+
+/* ── 标签休眠 + 悬停缩略图 ──────────────────────────────── */
+.tab-chip.discarded {
+    opacity: 0.5;
+}
+
+.placeholder-page {
+    padding: 48px;
+}
+
+.placeholder-title {
+    font-size: 1.2em;
+    opacity: 0.75;
+}
+
+.placeholder-hint {
+    font-size: 0.85em;
+    opacity: 0.5;
+}
+
+.thumb-picture {
+    border-radius: 6px;
+}
+
+/* 缩略图浮层不要留内边距 */
+popover.thumb-popover contents,
+popover.thumb-popover {
+    padding: 0;
+}

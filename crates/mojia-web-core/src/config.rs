@@ -16,15 +16,43 @@ pub const COMMENTED_TEMPLATE: &str = r#"# mojia-web 的配置（删掉注释即�
 #   ask = true  → 每次下载都先问「另存为…」（默认 false，直接落到 dir）
 #   dir = "…"   → 下载目录（默认 ~/Downloads）
 #
+# 内存：
+#   max_live_tabs = 0 → 不限制（默认 8）；超过就把"最久没看、且不是固定/没在放声音/不在分屏"
+#   的标签休眠：页面释放、点回去重新加载
+#
 # [downloads]
 # ask = false
 # dir = "~/Downloads"
+#
+# [memory]
+# max_live_tabs = 8
 "#;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
     pub downloads: DownloadPrefs,
+    #[serde(default)]
+    pub memory: MemoryPrefs,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryPrefs {
+    /// 同时存活的标签上限（0 = 不限制）
+    #[serde(default = "default_max_live_tabs")]
+    pub max_live_tabs: usize,
+}
+
+fn default_max_live_tabs() -> usize {
+    8
+}
+
+impl Default for MemoryPrefs {
+    fn default() -> Self {
+        Self {
+            max_live_tabs: default_max_live_tabs(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +141,16 @@ mod tests {
     }
 
     #[test]
+    fn memory_default_and_parse() {
+        let config = Config::default();
+        assert_eq!(config.memory.max_live_tabs, 8);
+        let parsed: Config = toml::from_str("[memory]\nmax_live_tabs = 0\n").unwrap();
+        assert_eq!(parsed.memory.max_live_tabs, 0);
+        let parsed: Config = toml::from_str("").unwrap();
+        assert_eq!(parsed.memory.max_live_tabs, 8);
+    }
+
+    #[test]
     fn parses_toml_and_roundtrips() {
         let dir = temp_dir("roundtrip");
         let path = dir.join("config.toml");
@@ -121,6 +159,7 @@ mod tests {
                 ask: true,
                 dir: Some("/data/dl".into()),
             },
+            ..Config::default()
         };
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path), config);
@@ -157,6 +196,7 @@ mod tests {
                 ask: false,
                 dir: Some("~/下载".into()),
             },
+            ..Config::default()
         };
         let resolved = config.download_dir();
         assert!(resolved.ends_with("下载"));

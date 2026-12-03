@@ -245,6 +245,7 @@ pub static COMMANDS: &[Command] = &[
     Command { id: "panel.downloads", title: "下载面板", key: Some("<Ctrl><Shift>j") },
     Command { id: "panel.notes", title: "笔记面板", key: Some("<Ctrl><Shift>k") },
     Command { id: "tab.search", title: "搜索标签页", key: Some("<Ctrl><Shift>e") },
+    Command { id: "tab.discard", title: "休眠当前标签（省内存）", key: None },
     Command { id: "palette.show", title: "命令面板", key: Some("F2") },
     Command { id: "quit", title: "退出", key: Some("<Ctrl>q") },
 ];

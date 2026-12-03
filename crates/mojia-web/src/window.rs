@@ -50,6 +50,8 @@ struct TabView {
     uri: String,
     loading: Cell<bool>,
     recency: Cell<u32>,
+    /// 已休眠：`page` 是占位控件，真正的 WebView 已释放
+    discarded: Cell<bool>,
 }
 
 pub struct WebWindow {
@@ -68,6 +70,8 @@ pub struct WebWindow {
 
     // 标签条 / 页面区
     tabbar: gtk::Box,
+    /// headerbar 里那个"标签条 + 加号"的容器：popover 挂它（稳定、不会被 rebuild_strip 清空）
+    tab_strip: gtk::Box,
     plus: gtk::Button,
     pages: gtk::Stack,
     tabs: RefCell<Vec<TabView>>,
@@ -100,6 +104,12 @@ pub struct WebWindow {
     // 覆盖层与面板
     sidebar: RefCell<Option<Rc<Sidebar>>>,
     palette: RefCell<Option<Rc<Palette>>>,
+    // 标签悬停缩略图
+    hover_popover: gtk::Popover,
+    hover_picture: gtk::Picture,
+    hover_timeout: RefCell<Option<glib::SourceId>>,
+    hover_hide: RefCell<Option<glib::SourceId>>,
+    thumb_tab: Cell<Option<u64>>,
     // 页内查找（Ctrl+F）
     find_revealer: gtk::Revealer,
     find_entry: gtk::Entry,
@@ -207,6 +217,7 @@ impl WebWindow {
             progress: gtk::ProgressBar::new(),
             status: gtk::Label::new(None),
             tabbar: gtk::Box::new(gtk::Orientation::Horizontal, 0),
+            tab_strip: gtk::Box::new(gtk::Orientation::Horizontal, 4),
             plus: nav_button("list-add-symbolic", "新建标签 (Ctrl+T)"),
             pages: gtk::Stack::new(),
             tabs: RefCell::new(Vec::new()),
@@ -234,6 +245,11 @@ impl WebWindow {
             history: RefCell::new(history),
             sidebar: RefCell::new(None),
             palette: RefCell::new(None),
+            hover_popover: gtk::Popover::new(),
+            hover_picture: gtk::Picture::new(),
+            hover_timeout: RefCell::new(None),
+            hover_hide: RefCell::new(None),
+            thumb_tab: Cell::new(None),
             find_revealer: gtk::Revealer::builder()
                 .transition_type(gtk::RevealerTransitionType::SlideDown)
                 .reveal_child(false)
@@ -272,6 +288,7 @@ impl WebWindow {
 
         this.build_ui();
         this.wire_actions();
+        this.build_hover_popover();
         this.build_search_popover();
         this.build_suggest_popover();
         this.install_keymap();
@@ -383,14 +400,13 @@ impl WebWindow {
         scroller.set_child(Some(&self.tabbar));
         scroller.add_css_class("tab-scroller");
 
-        let strip = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        strip.add_css_class("tabstrip");
-        strip.append(&scroller);
-        strip.append(&self.plus);
+        self.tab_strip.add_css_class("tabstrip");
+        self.tab_strip.append(&scroller);
+        self.tab_strip.append(&self.plus);
 
         let header = gtk::HeaderBar::new();
         header.set_show_title_buttons(true);
-        header.pack_start(&strip);
+        header.pack_start(&self.tab_strip);
         header.set_title_widget(Some(&gtk::Box::new(gtk::Orientation::Horizontal, 0)));
         header.add_css_class("tab-header");
         self.window.set_titlebar(Some(&header));
@@ -507,6 +523,24 @@ impl WebWindow {
         root.append(&self.content);
         root.append(&self.status);
 
+        // 悬停缩略图：等比缩放的小图，无边框
+        self.hover_picture.set_size_request(320, 200);
+        self.hover_picture.set_content_fit(gtk::ContentFit::Contain);
+        self.hover_picture.add_css_class("thumb-picture");
+        // 外面套一个定尺寸的盒子：Popover 自己不怎么吃 size_request，
+        // 而 GtkPicture + Contain 在没有 paintable 时自然尺寸是 0（踩过）
+        let thumb_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        thumb_box.set_size_request(320, 200);
+        thumb_box.append(&self.hover_picture);
+        self.hover_popover.set_child(Some(&thumb_box));
+        self.hover_popover.set_has_arrow(true);
+        // 不抢输入抓取（否则鼠标悬停时会把地址栏/页面输入抢走）
+        self.hover_popover.set_autohide(false);
+        self.hover_popover.set_can_focus(false);
+        // 缩略图浮层给个固定尺寸：GtkPicture + Contain 单独放在 popover 里时
+        // 量出来的自然尺寸是 0（踩过），直接给 popover 定死
+        self.hover_popover.set_size_request(324, 220);
+
         self.window.set_child(Some(&root));
         self.window.set_title(Some(&self.title_with_suffix(None)));
 
@@ -552,7 +586,7 @@ impl WebWindow {
         content.append(&scroller);
 
         self.search_popover.set_child(Some(&content));
-        self.search_popover.set_parent(&self.tabbar);
+        self.search_popover.set_parent(&self.tab_strip);
         self.search_popover.set_has_arrow(true);
         self.search_popover.set_width_request(440);
 
@@ -581,6 +615,14 @@ impl WebWindow {
             });
         }
         self.search_entry.add_controller(keys);
+    }
+
+    /// 悬停缩略图浮层：必须等 `tabbar` 已经挂在 toplevel 上之后再 `set_parent`，
+    /// 否则 `popup()` 会走"widget 不在 toplevel 里"的断言路径把进程带崩（踩过）。
+    fn build_hover_popover(&self) {
+        // **不要**挂到 `tabbar` 上：`rebuild_strip()` 会清空它的子控件，
+        // popover 也是子控件，会被顺手摘掉 → 之后 popup 走"不在 toplevel 里"的断言路径直接崩
+        self.hover_popover.set_parent(&self.tab_strip);
     }
 
     /// 地址栏补全下拉
@@ -778,6 +820,25 @@ impl WebWindow {
             "tab.next" => self.cycle_tab(1),
             "tab.prev" => self.cycle_tab(-1),
             "tab.search" => self.show_tab_search(),
+            "tab.discard" => {
+                // 当前标签不能休眠（会看不见）；休眠"最久没看的另一个"
+                let me = self.active.get();
+                let other = {
+                    let tabs = self.tabs.borrow();
+                    tabs.iter()
+                        .enumerate()
+                        .filter(|(index, tab)| *index != me && !tab.discarded.get())
+                        .max_by_key(|(_, tab)| tab.recency.get())
+                        .map(|(index, _)| index)
+                };
+                match other {
+                    Some(index) => {
+                        self.discard_tab(index);
+                        self.set_status("已休眠一个标签（点它恢复）");
+                    }
+                    None => self.set_status("没有可以休眠的标签"),
+                }
+            }
             "bookmark.toggle" => self.toggle_bookmark_current(),
             "bookmarks.export" => self.export_bookmarks(),
             "bookmarks.import" => self.import_bookmarks(),
@@ -900,6 +961,18 @@ impl WebWindow {
             });
         }
 
+        // 悬停 400ms → 抓缩略图
+        {
+            let this = self.clone();
+            let motion = gtk::EventControllerMotion::new();
+            motion.connect_enter(move |_, _, _| this.schedule_thumbnail(engine_tab));
+            motion.connect_leave({
+                let this = self.clone();
+                move |_| this.cancel_thumbnail()
+            });
+            chip.add_controller(motion);
+        }
+
         // 右键菜单（分屏的发现入口，和 Firefox 的标签右键一致）
         {
             let this = self.clone();
@@ -934,6 +1007,7 @@ impl WebWindow {
             uri: String::new(),
             loading: Cell::new(false),
             recency: Cell::new(0),
+            discarded: Cell::new(false),
         });
 
         self.rebuild_strip();
@@ -963,6 +1037,10 @@ impl WebWindow {
     fn activate(&self, index: usize) {
         if index >= self.tabs.borrow().len() {
             return;
+        }
+        // 休眠的标签：先重建页面
+        if !self.ensure_live(index) {
+            self.set_status("这个标签恢复失败（可以重新加载或关掉）");
         }
 
         // ── 分屏模式 ──────────────────────────────────────────────
@@ -1026,6 +1104,9 @@ impl WebWindow {
         self.sync_chrome();
         GtkWindowExt::set_focus(&self.window, None::<&gtk::Widget>);
         self.state.schedule_save();
+
+        let this = self.this();
+        this.maybe_discard();
     }
 
     /// 折叠组之后，让焦点落到第一个可见标签上（否则"看不见但还在前台"）
@@ -1174,6 +1255,190 @@ impl WebWindow {
             }
         }
         self.rebuild_strip();
+    }
+
+    // ---------------------------------------------------------------- 缩略图 / 休眠
+
+    /// 悬停 400ms 才抓图：鼠标扫过一排标签时不至于每格都发一次请求
+    fn schedule_thumbnail(self: &Rc<Self>, engine_tab: u64) {
+        // 已经在显示这个标签的缩略图了：别重复抓（enter 事件会重复来）
+        if self.thumb_tab.get() == Some(engine_tab) && self.hover_popover.is_visible() {
+            self.cancel_hover_hide();
+            return;
+        }
+        self.cancel_thumbnail();
+        let this = self.clone();
+        let id = glib::timeout_add_local_once(std::time::Duration::from_millis(400), move || {
+            *this.hover_timeout.borrow_mut() = None;
+            let this2 = this.clone();
+            this.engine.borrow_mut().snapshot(
+                engine_tab,
+                Box::new(move |texture| {
+                    tracing::debug!(
+                        "thumbnail: 抓图 tab={engine_tab} ok={}",
+                        texture.is_some()
+                    );
+                    if let Some(texture) = texture {
+                        this2.show_thumbnail(engine_tab, &texture);
+                    }
+                }),
+            );
+        });
+        *self.hover_timeout.borrow_mut() = Some(id);
+    }
+
+    /// 鼠标离开标签：稍等一下再收（否则"弹出来后指针在浮层上"会把浮层关掉）
+    fn cancel_thumbnail(&self) {
+        if let Some(id) = self.hover_timeout.borrow_mut().take() {
+            id.remove();
+        }
+        if !self.hover_popover.is_visible() {
+            return;
+        }
+        self.cancel_hover_hide();
+        let this = self.this();
+        let id = glib::timeout_add_local_once(std::time::Duration::from_millis(250), move || {
+            *this.hover_hide.borrow_mut() = None;
+            this.hover_popover.popdown();
+            this.thumb_tab.set(None);
+        });
+        *self.hover_hide.borrow_mut() = Some(id);
+    }
+
+    fn cancel_hover_hide(&self) {
+        if let Some(id) = self.hover_hide.borrow_mut().take() {
+            id.remove();
+        }
+    }
+
+    /// 某个子控件在窗口坐标系里的位置（`popover.set_pointing_to` 用的是 parent 的坐标系）
+    fn rect_below(&self, widget: &impl IsA<gtk::Widget>, width: i32) -> gtk::gdk::Rectangle {
+        let widget = widget.as_ref();
+        // GTK 4.12+：用 bounds + compute_point 代替已废弃的 allocation/translate_coordinates
+        let bounds = widget.compute_bounds(&self.tab_strip).unwrap_or_default();
+        let (x, y, height) = (
+            bounds.x() as i32,
+            bounds.y() as i32,
+            bounds.height() as i32,
+        );
+        gtk::gdk::Rectangle::new(x + width.max(1) / 2, y + height, 1, 1)
+    }
+
+    fn show_thumbnail(&self, engine_tab: u64, texture: &gtk::gdk::Texture) {
+        let Some(index) = self.index_of_engine_tab(engine_tab) else {
+            return;
+        };
+        let (chip, discarded) = {
+            let tabs = self.tabs.borrow();
+            (tabs[index].chip.clone(), tabs[index].discarded.get())
+        };
+        if discarded || !chip.is_visible() {
+            return;
+        }
+        self.hover_picture.set_paintable(Some(texture));
+        self.thumb_tab.set(Some(engine_tab));
+        self.cancel_hover_hide();
+
+        let rect = self.rect_below(&chip, chip.width());
+        self.hover_popover.set_pointing_to(Some(&rect));
+        if !self.hover_popover.is_visible() {
+            self.hover_popover.popup();
+        }
+    }
+
+    /// 把某个标签休眠：释放 WebView，占位页顶上（点标签会自动恢复）
+    fn discard_tab(&self, index: usize) {
+        if index >= self.tabs.borrow().len() || self.tabs.borrow()[index].discarded.get() {
+            return;
+        }
+        let (engine_tab, placeholder) = {
+            let tabs = self.tabs.borrow();
+            let tab = &tabs[index];
+            (tab.engine_tab, placeholder_page())
+        };
+        self.engine.borrow_mut().discard(engine_tab);
+
+        let old = self.tabs.borrow()[index].page.clone();
+        self.pages.remove(&old);
+        drop(old); // 真正释放 WebView
+        self.pages
+            .add_named(&placeholder, Some(&format!("tab{engine_tab}")));
+
+        {
+            let mut tabs = self.tabs.borrow_mut();
+            let tab = &mut tabs[index];
+            tab.page = placeholder;
+            tab.discarded.set(true);
+            tab.chip.add_css_class("discarded");
+            tab.chip.set_tooltip_text(Some("已休眠（点一下恢复）"));
+        }
+        self.state.schedule_save();
+    }
+
+    /// 恢复休眠的标签：重建 WebView 并放回 Stack
+    fn ensure_live(&self, index: usize) -> bool {
+        if index >= self.tabs.borrow().len() || !self.tabs.borrow()[index].discarded.get() {
+            return true;
+        }
+        let (engine_tab, uri) = {
+            let tabs = self.tabs.borrow();
+            let tab = &tabs[index];
+            (tab.engine_tab, tab.uri.clone())
+        };
+        if !self.engine.borrow_mut().restore(engine_tab, &uri) {
+            return false;
+        }
+        let Some(page) = self.engine.borrow().widget(engine_tab) else {
+            return false;
+        };
+        let placeholder = self.tabs.borrow()[index].page.clone();
+        self.pages.remove(&placeholder);
+        self.pages
+            .add_named(&page, Some(&format!("tab{engine_tab}")));
+        {
+            let mut tabs = self.tabs.borrow_mut();
+            let tab = &mut tabs[index];
+            tab.page = page;
+            tab.discarded.set(false);
+            tab.chip.remove_css_class("discarded");
+        }
+        true
+    }
+
+    /// 超过 `[memory] max_live_tabs` 就把最久没看、且不受保护的标签休眠
+    fn maybe_discard(self: &Rc<Self>) {
+        let limit = self.config.memory.max_live_tabs;
+        if limit == 0 {
+            return;
+        }
+        let keep = self.engine_tab();
+        let split = self.split.borrow().clone();
+        let playing = self.playing_audio.borrow().clone();
+        let live: Vec<mojia_web_core::memory::LiveTab> = {
+            let tabs = self.tabs.borrow();
+            tabs.iter()
+                .filter(|tab| !tab.discarded.get())
+                .map(|tab| mojia_web_core::memory::LiveTab {
+                    id: tab.engine_tab,
+                    recency: tab.recency.get(),
+                    pinned: false,
+                    playing_audio: playing.contains(&tab.engine_tab),
+                    in_split: split
+                        .as_ref()
+                        .map(|split| split.side_of(tab.engine_tab).is_some())
+                        .unwrap_or(false),
+                })
+                .collect()
+        };
+        let victims = mojia_web_core::memory::plan(&live, limit, keep);
+        if victims.is_empty() {
+            return;
+        }
+        for id in victims {
+            if let Some(index) = self.index_of_engine_tab(id) {
+                self.discard_tab(index);
+            }
+        }
     }
 
     // ---------------------------------------------------------------- 左右分屏
@@ -2428,6 +2693,8 @@ impl WebWindow {
     fn show_tab_search_with(&self, query: &str) {
         self.search_entry.set_text(query);
         self.refill_search();
+        let rect = self.rect_below(&self.tabbar, 40);
+        self.search_popover.set_pointing_to(Some(&rect));
         self.search_popover.popup();
         let entry = self.search_entry.clone();
         glib::idle_add_local_once(move || {
@@ -2922,6 +3189,21 @@ mod tests {
         );
         std::fs::remove_dir_all(&dir).ok();
     }
+}
+
+/// 休眠标签的占位页：不占内存，点标签就会换成真正的页面
+fn placeholder_page() -> gtk::Widget {
+    let page = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    page.add_css_class("placeholder-page");
+    page.set_valign(gtk::Align::Center);
+    page.set_halign(gtk::Align::Center);
+    let title = gtk::Label::new(Some("这个标签已休眠"));
+    title.add_css_class("placeholder-title");
+    let hint = gtk::Label::new(Some("内存已释放；点标签或按 Ctrl+Tab 回来会重新加载"));
+    hint.add_css_class("placeholder-hint");
+    page.append(&title);
+    page.append(&hint);
+    page.upcast()
 }
 
 fn split_pane() -> gtk::Box {

@@ -524,7 +524,7 @@ CREATE INDEX visits_at ON visits(at);
 | **W3 分屏** ✅ **已完成**（记录见 §19，范围收窄成左右两栏） | 左右两栏 + 拖分隔条 + 焦点栏 + 会话恢复 + 标签右键入口 | `Ctrl+Shift+S` 进出、点栏切焦点、关成员标签自动退出、重启恢复比例；`core::splitview` 10 个单测 |
 | **W4 数据层** ✅ **已落地**（记录见 §20） | 书签（含 **HTML 导入/导出**）+ 历史 SQLite（搜索/删除/清空）+ 下载（**响应阶段判定 + 取消/重试/打开/移除**）+ 笔记 + 补全接真数据 + 会话恢复 | 导入导出往返；`file.bin` 真下到 `~/Downloads`；`downloads.json`/`history.sqlite`/`bookmarks.json` 内容核对 |
 | **W5 安全与隐私** | 权限询问 UI + 下载确认 + 外链策略 + 隐私窗口 + 清除数据 + 证书错误页 + `idle-inhibit` + 默认浏览器注册 | §7 每行一条手测步骤；隐私窗口关掉后 `~/.cache/mojia/web` 无残留 |
-| **W6 打磨** 🟡 **已落地 7 项**（记录见 §21/§22） | **隐私窗口**、**页内查找**、DevTools（受发行版构建限制）、**默认浏览器安装脚本**、**下载另存为**、**打印**、**idle-inhibit（看视频不锁屏）** | 隐私窗口不进 `session.json`；查找条显示「共 2 处」；`scripts/install-web.sh` 可装成默认浏览器 |
+| **W6 打磨** 🟡 **已落地 9 项**（记录见 §21/§22/§23） | **隐私窗口**、**页内查找**、DevTools（受发行版构建限制）、**默认浏览器安装脚本**、**下载另存为**、**打印**、**idle-inhibit**、**悬停缩略图**、**标签休眠** | 隐私窗口不进 `session.json`；查找条显示「共 2 处」；`scripts/install-web.sh` 可装成默认浏览器 |
 
 依赖：W1 卡 W0；W2/W3 可并行；W4 只依赖 core；W5 依赖 W1+W4；W6 最后。
 
@@ -677,7 +677,7 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 ./target/debug/mojia-web https://example.com/
 
 | crate | 内容 | 测试 |
 |---|---|---|
-| `mojia-web-core` | `cli`（参数/`--engine`）、`omnibox`（地址栏判定 + 搜索引擎 + 百分号编码）、`command`（键位解析 + 39 条命令表 + 面板搜索）、`session`（窗口/标签条/标签组/分屏树 + 不变量校验）、`paths`（XDG + `MOJIA_WEB_HOME`） | **130** 个单测，零 GTK |
+| `mojia-web-core` | `cli`（参数/`--engine`）、`omnibox`（地址栏判定 + 搜索引擎 + 百分号编码）、`command`（键位解析 + 40 条命令表 + 面板搜索）、`session`（窗口/标签条/标签组/分屏树 + 不变量校验）、`paths`（XDG + `MOJIA_WEB_HOME`） | **138** 个单测，零 GTK |
 | `mojia-web-engine` | `Engine` trait + `EngineEvent`；`WebKitEngine`（`webkit6`，安全代码；`mojia://` 协议、下载、缩放）；`StubEngine`（假页面，事件时序是真的） | 8 个（stub 历史栈、Profile 路径、事件、下载文件名去重） |
 | `mojia-web` | 外壳（+ `src/sidebar.rs` 四面板、`src/palette.rs` 命令面板、`src/history_db.rs`、`src/downloads.rs`）：**第一排**标签页块（`GtkHeaderBar`：标签块组内互斥 + 关闭 + `+`，溢出横向滚动；`target=_blank` 自动开新标签）+ **第二排**工具栏（后退/前进/刷新·停止 + 地址栏）+ 3px 进度条 + 页面区（`Gtk::Stack`，每标签一页）+ 状态栏；键位从 `core::command` 接线（单一来源） | ——（UI 层，靠 `--engine stub` 手验/截图 + `MOJIA_WEB_TABS`） |
 
@@ -731,7 +731,7 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 ./target/debug/mojia-web https://example.com/
 | **会话恢复** | `core::session::SessionSnapshot` + `core::session_store`（原子写、2s 防抖、坏文件隔离）；关窗 `close_request` 立即落盘 | 开 3 标签 → 关 → 重启 → 3 标签 + 原来的当前标签 |
 | **单实例转发** | `GtkApplication` + `HANDLES_COMMAND_LINE` + `connect_command_line`：第二个 `mojia-web URL` 不开新进程，把命令行交给已运行实例 | `pgrep -c mojia-web` 始终 1，标签数 +1，且新标签是当前标签 |
 | **标签搜索 `Ctrl+Shift+E`** | `core::tabsearch::rank`（连续子串 120 分 / 子序列 60 分 / recency 微调）+ 浮层（Entry + ListBox，Enter 切换、Esc 关闭） | `docs/images/w1-web-tabsearch.png`；XTEST 实测"输入 com + Enter"切到 example.com 标签 |
-| **键位表** | `core::command`：39 条命令、`chord()` 从 GDK 键名归一化、`by_chord()` 查表；窗口 `EventControllerKey`（Capture）→ `run_command(id)` | 见 §17.2 的 XTEST 序列 |
+| **键位表** | `core::command`：40 条命令、`chord()` 从 GDK 键名归一化、`by_chord()` 查表；窗口 `EventControllerKey`（Capture）→ `run_command(id)` | 见 §17.2 的 XTEST 序列 |
 | **缩放 / 全屏 / 关闭窗口** | `Engine::zoom/set_zoom` + `win.fullscreen()`；`Ctrl+Q` 先存会话再退 | 状态栏 `缩放 121%` |
 
 ### 17.2 验收（用 XTEST 打真键盘事件，不是手点）
@@ -1006,3 +1006,34 @@ pkill mojia-web              → (false,)      # 退出自动释放
 
 标签休眠/悬停缩略图、鼠标手势、DevTools（换构建）、下载断点续传、
 隐私窗口独立配色、`idle-inhibit` 在 mojia 自己的会话里需要合成器侧支持。
+
+## 23. 悬停缩略图 + 标签休眠
+
+### 23.1 新增能力
+
+| 能力 | 实现 | 验证 |
+|---|---|---|
+| **悬停缩略图** | 标签悬停 400ms → `WebView::snapshot(Visible)` → 缩到 320 宽的内存纹理 → `GtkPicture` 放进 Popover；鼠标离开 250ms 后收起 | 截图 `w6-web-thumb.png`；悬停示例站点能看到起始页缩略图 |
+| **标签休眠** | `Engine::discard` 释放 `WebView`（保留 NetworkSession/cookie），Stack 里换成占位页「这个标签已休眠」；点回来 `restore` 重建并加载原 URL；标签块变暗 + tooltip「已休眠」 | 6 标签 + `max_live_tabs=3` → 最久没看的 3 个变暗；点其中一个恢复正常（标题/页面都回来） |
+| **休眠策略** | `core::memory::plan`：当前标签 / 固定 / 正在出声 / 分屏里的标签**永不休眠**，其余按 recency 从旧到新丢，只丢到上限为止（7 个单测） | `max_live_tabs = 3/0`、受保护标签、同 recency 稳定性都测了 |
+| **配置** | `config.toml` 的 `[memory] max_live_tabs`（默认 8，0 = 不限制） | 模板里有注释说明；`core::config` 单测覆盖 |
+| **手动休眠** | 命令面板里 `tab.discard`（休眠"最久没看的另一个标签"，当前标签不动） | 命令面板可搜到 |
+
+### 23.2 四个坑（这一轮最花时间的就是它们）
+
+1. **Popover 不能挂到会被重建的容器上**：`rebuild_strip()` 会清空 `tabbar` 的子控件，
+   popover 也是子控件 → 被顺手摘掉 → 之后 `popup()` 走"widget 不在 toplevel 里"的断言，
+   **GDK 断言直接把进程带崩**。改成挂在 headerbar 里那个稳定的 `tab_strip` 上。
+2. **Popover 挂在 `GtkWindow` 上也不行**：它会按窗口大小排版（实测拿到 1214×718），
+   必须挂到普通容器（`tab_strip`），再用 `set_pointing_to` 定位。
+3. **`GtkPicture` 的自然尺寸 = 纹理尺寸**：snapshot 出来是 1190×678，popover 会被撑到整页大；
+   `set_size_request` 只给"最小值"，挡不住。正解是**先把纹理缩到缩略图尺寸**
+   （最近邻缩到 320 宽）再塞进 Picture。
+4. **WebKit 的 snapshot 是 dmabuf 纹理**：无 GL 的机器上 `GtkPicture` 既量不出尺寸也画不出来
+   （popover 只剩箭头那么大）。必须先 `texture.download()` 成内存纹理再显示。
+
+### 23.3 留给之后
+
+- 缩略图缓存（现在每次悬停都抓一张，30 个标签悬停一圈会有点浪费）；
+- 休眠标签在会话恢复后是"全新加载"（不保留滚动位置/表单）——这本来也是休眠的语义；
+- 鼠标手势、下载断点续传、隐私窗口独立配色、DevTools（换构建）仍未做。

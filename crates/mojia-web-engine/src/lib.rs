@@ -217,6 +217,21 @@ pub trait Engine {
     /// 打印（WebKit 自己弹打印对话框）
     fn print(&mut self, _tab: TabId, _parent: Option<&gtk::Window>) {}
 
+    /// 休眠：把该标签的页面对象放掉（会话/cookie 保留），点回来用 `restore` 重建
+    fn discard(&mut self, _tab: TabId) {}
+
+    fn is_discarded(&self, _tab: TabId) -> bool {
+        false
+    }
+
+    /// 重建被休眠的标签并加载 `uri`；返回是否成功
+    fn restore(&mut self, _tab: TabId, _uri: &str) -> bool {
+        false
+    }
+
+    /// 抓一张缩略图（标签悬停预览用）。回调在 GTK 主线程里执行。
+    fn snapshot(&mut self, _tab: TabId, _callback: Box<dyn FnOnce(Option<gdk::Texture>)>) {}
+
     /// 页内查找：空字符串 = 结束查找；`forward` 决定"下一个/上一个"
     fn find(&mut self, _tab: TabId, _text: &str, _forward: bool) {}
 

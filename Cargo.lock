@@ -1877,6 +1877,7 @@ name = "mojia-web-engine"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "gdk4",
  "glib",
  "gtk4",
  "mojia-web-core",

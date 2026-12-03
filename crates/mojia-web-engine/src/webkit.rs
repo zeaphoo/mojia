@@ -28,6 +28,8 @@ pub struct WebKitEngine {
     sessions: HashMap<TabId, webkit6::NetworkSession>,
     /// 待用户回答的权限请求（`respond_permission` 时取出来 allow/deny）
     permissions: Rc<RefCell<HashMap<u64, webkit6::PermissionRequest>>>,
+    /// 已休眠的标签（页面对象已释放，只剩 id/会话）
+    discarded: std::collections::HashSet<TabId>,
     /// 已经给 FindController 接过信号的标签（懒接线：在第一次 find 时才连，
     /// 早于页面加载就连的话拿到的不是后面真正在用的那个控制器）
     find_wired: std::collections::HashSet<TabId>,
@@ -87,6 +89,7 @@ impl WebKitEngine {
             sessions: HashMap::new(),
             permissions: Rc::new(RefCell::new(HashMap::new())),
             permission_ids: Rc::new(Cell::new(1)),
+            discarded: std::collections::HashSet::new(),
             find_wired: std::collections::HashSet::new(),
             tls_certs: Rc::new(RefCell::new(HashMap::new())),
             downloads: Rc::new(RefCell::new(HashMap::new())),
@@ -124,128 +127,16 @@ impl WebKitEngine {
         });
         session
     }
-}
 
-/// 下载：文件名去重、进度、结束/失败都翻成事件（下载面板就吃这三条）
-fn watch_download(
-    tx: &async_channel::Sender<EngineEvent>,
-    downloads: &Rc<RefCell<HashMap<String, webkit6::Download>>>,
-    ask_destination: &Rc<Cell<bool>>,
-    download_dir: &Rc<RefCell<std::path::PathBuf>>,
-    cancelled: &Rc<RefCell<std::collections::HashSet<String>>>,
-    download: &webkit6::Download,
-) {
-    let dir = download_dir.borrow().clone();
-    let _ = std::fs::create_dir_all(&dir);
-
-        let url = download
-            .request()
-            .and_then(|request| request.uri())
-            .map(|uri| uri.to_string())
-            .unwrap_or_else(|| "about:blank".to_string());
-
-        tracing::debug!("开始下载：{url} → {}", dir.display());
-        // 记住对象，供"取消下载"用
-        downloads.borrow_mut().insert(url.clone(), download.clone());
-
-        let tx_for_dest = tx.clone();
-        let url_for_dest = url.clone();
-        let dir_for_dest = dir.clone();
-        let ask = ask_destination.clone();
-        download.connect_decide_destination(move |download, suggested| {
-            if ask.get() {
-                // 返回 true 但先不设路径：WebKit 会等我们（文档保证可以异步设）
-                let _ = tx_for_dest.try_send(EngineEvent::DownloadNeedsDestination {
-                    url: url_for_dest.clone(),
-                    suggested: suggested.to_string(),
-                    default_dir: dir_for_dest.to_string_lossy().to_string(),
-                });
-                return true;
-            }
-            let path = unique_path(&dir_for_dest, suggested);
-            download.set_destination(&path.to_string_lossy());
-            let _ = tx_for_dest.try_send(EngineEvent::DownloadStarted {
-                url: url_for_dest.clone(),
-                path: path.to_string_lossy().to_string(),
-            });
-            true
-        });
-
-        let tx_for_progress = tx.clone();
-        let url_for_progress = url.clone();
-        download.connect_estimated_progress_notify(move |download| {
-            let _ = tx_for_progress.try_send(EngineEvent::DownloadProgress {
-                url: url_for_progress.clone(),
-                fraction: download.estimated_progress(),
-            });
-        });
-
-        let tx_for_finish = tx.clone();
-        let downloads_for_finish = downloads.clone();
-        let url_for_finish = url.clone();
-        download.connect_finished(move |download| {
-            downloads_for_finish.borrow_mut().remove(&url_for_finish);
-            // 没有目的地 = 被取消/没真正落盘，不要记成"已完成"
-            if download.destination().is_none() {
-                let _ = tx_for_finish.try_send(EngineEvent::DownloadCancelled {
-                    url: url_for_finish.clone(),
-                });
-                return;
-            }
-            let _ = tx_for_finish.try_send(EngineEvent::DownloadFinished {
-                url: url_for_finish.clone(),
-                path: download
-                    .destination()
-                    .map(|path| path.to_string())
-                    .unwrap_or_default(),
-                ok: true,
-                message: String::new(),
-            });
-        });
-
-        let tx_for_failed = tx.clone();
-        let downloads_for_failed = downloads.clone();
-        let cancelled_for_failed = cancelled.clone();
-        let url_for_failed = url.clone();
-        download.connect_failed(move |download, error| {
-            downloads_for_failed.borrow_mut().remove(&url_for_failed);
-            if cancelled_for_failed.borrow_mut().remove(&url_for_failed) {
-                let _ = tx_for_failed.try_send(EngineEvent::DownloadCancelled {
-                    url: url_for_failed.clone(),
-                });
-                return;
-            }
-            let _ = tx_for_failed.try_send(EngineEvent::DownloadFinished {
-                url: url.clone(),
-                path: download
-                    .destination()
-                    .map(|path| path.to_string())
-                    .unwrap_or_default(),
-                ok: false,
-                message: error.message().to_string(),
-            });
-        });
-}
-
-impl Default for WebKitEngine {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Engine for WebKitEngine {
-    fn backend(&self) -> &'static str {
-        "webkit6"
-    }
-
-    fn new_tab(&mut self, profile: &Profile) -> TabId {
-        let id = self.next_id;
-        self.next_id += 1;
-
-        let session = self.make_session(profile);
+    /// 建一个 `WebView` 并把所有信号接上（`new_tab` 与"休眠后恢复"共用）
+    fn create_view(
+        &mut self,
+        id: TabId,
+        session: &webkit6::NetworkSession,
+    ) -> Option<webkit6::WebView> {
         let view = webkit6::WebView::builder()
             .settings(&self.settings)
-            .network_session(&session)
+            .network_session(session)
             .build();
         // 坑：WebView 默认不 expand。塞进 GtkBox 后会被分配 0 高度 —— DOM 正常、事件正常、
         // 但窗口里**一片空白**（本机踩了半小时）。引擎层自己保证"我占满父容器"。
@@ -411,13 +302,184 @@ impl Engine for WebKitEngine {
             true
         });
 
-        self.sessions.insert(id, session);
-        self.tabs.insert(id, view);
+        Some(view)
+    }
+}
+
+/// 下载：文件名去重、进度、结束/失败都翻成事件（下载面板就吃这三条）
+fn watch_download(
+    tx: &async_channel::Sender<EngineEvent>,
+    downloads: &Rc<RefCell<HashMap<String, webkit6::Download>>>,
+    ask_destination: &Rc<Cell<bool>>,
+    download_dir: &Rc<RefCell<std::path::PathBuf>>,
+    cancelled: &Rc<RefCell<std::collections::HashSet<String>>>,
+    download: &webkit6::Download,
+) {
+    let dir = download_dir.borrow().clone();
+    let _ = std::fs::create_dir_all(&dir);
+
+        let url = download
+            .request()
+            .and_then(|request| request.uri())
+            .map(|uri| uri.to_string())
+            .unwrap_or_else(|| "about:blank".to_string());
+
+        tracing::debug!("开始下载：{url} → {}", dir.display());
+        // 记住对象，供"取消下载"用
+        downloads.borrow_mut().insert(url.clone(), download.clone());
+
+        let tx_for_dest = tx.clone();
+        let url_for_dest = url.clone();
+        let dir_for_dest = dir.clone();
+        let ask = ask_destination.clone();
+        download.connect_decide_destination(move |download, suggested| {
+            if ask.get() {
+                // 返回 true 但先不设路径：WebKit 会等我们（文档保证可以异步设）
+                let _ = tx_for_dest.try_send(EngineEvent::DownloadNeedsDestination {
+                    url: url_for_dest.clone(),
+                    suggested: suggested.to_string(),
+                    default_dir: dir_for_dest.to_string_lossy().to_string(),
+                });
+                return true;
+            }
+            let path = unique_path(&dir_for_dest, suggested);
+            download.set_destination(&path.to_string_lossy());
+            let _ = tx_for_dest.try_send(EngineEvent::DownloadStarted {
+                url: url_for_dest.clone(),
+                path: path.to_string_lossy().to_string(),
+            });
+            true
+        });
+
+        let tx_for_progress = tx.clone();
+        let url_for_progress = url.clone();
+        download.connect_estimated_progress_notify(move |download| {
+            let _ = tx_for_progress.try_send(EngineEvent::DownloadProgress {
+                url: url_for_progress.clone(),
+                fraction: download.estimated_progress(),
+            });
+        });
+
+        let tx_for_finish = tx.clone();
+        let downloads_for_finish = downloads.clone();
+        let url_for_finish = url.clone();
+        download.connect_finished(move |download| {
+            downloads_for_finish.borrow_mut().remove(&url_for_finish);
+            // 没有目的地 = 被取消/没真正落盘，不要记成"已完成"
+            if download.destination().is_none() {
+                let _ = tx_for_finish.try_send(EngineEvent::DownloadCancelled {
+                    url: url_for_finish.clone(),
+                });
+                return;
+            }
+            let _ = tx_for_finish.try_send(EngineEvent::DownloadFinished {
+                url: url_for_finish.clone(),
+                path: download
+                    .destination()
+                    .map(|path| path.to_string())
+                    .unwrap_or_default(),
+                ok: true,
+                message: String::new(),
+            });
+        });
+
+        let tx_for_failed = tx.clone();
+        let downloads_for_failed = downloads.clone();
+        let cancelled_for_failed = cancelled.clone();
+        let url_for_failed = url.clone();
+        download.connect_failed(move |download, error| {
+            downloads_for_failed.borrow_mut().remove(&url_for_failed);
+            if cancelled_for_failed.borrow_mut().remove(&url_for_failed) {
+                let _ = tx_for_failed.try_send(EngineEvent::DownloadCancelled {
+                    url: url_for_failed.clone(),
+                });
+                return;
+            }
+            let _ = tx_for_failed.try_send(EngineEvent::DownloadFinished {
+                url: url.clone(),
+                path: download
+                    .destination()
+                    .map(|path| path.to_string())
+                    .unwrap_or_default(),
+                ok: false,
+                message: error.message().to_string(),
+            });
+        });
+}
+
+impl Default for WebKitEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Engine for WebKitEngine {
+    fn backend(&self) -> &'static str {
+        "webkit6"
+    }
+
+    fn new_tab(&mut self, profile: &Profile) -> TabId {
+        let id = self.next_id;
+        self.next_id += 1;
+
+        let session = self.make_session(profile);
+        self.sessions.insert(id, session.clone());
+        if let Some(view) = self.create_view(id, &session) {
+            self.tabs.insert(id, view);
+        }
         id
     }
 
     fn close_tab(&mut self, tab: TabId) {
         self.tabs.remove(&tab);
+        self.sessions.remove(&tab);
+        self.discarded.remove(&tab);
+        self.find_wired.remove(&tab);
+    }
+
+    fn discard(&mut self, tab: TabId) {
+        if self.tabs.remove(&tab).is_some() {
+            self.discarded.insert(tab);
+        }
+    }
+
+    fn is_discarded(&self, tab: TabId) -> bool {
+        self.discarded.contains(&tab)
+    }
+
+    fn restore(&mut self, tab: TabId, uri: &str) -> bool {
+        if !self.discarded.contains(&tab) {
+            return self.tabs.contains_key(&tab);
+        }
+        let Some(session) = self.sessions.get(&tab).cloned() else {
+            return false;
+        };
+        let Some(view) = self.create_view(tab, &session) else {
+            return false;
+        };
+        view.load_uri(uri);
+        self.tabs.insert(tab, view);
+        self.discarded.remove(&tab);
+        true
+    }
+
+    fn snapshot(&mut self, tab: TabId, callback: Box<dyn FnOnce(Option<gdk::Texture>)>) {
+        let Some(view) = self.tabs.get(&tab) else {
+            callback(None);
+            return;
+        };
+        view.snapshot(
+            webkit6::SnapshotRegion::Visible,
+            webkit6::SnapshotOptions::NONE,
+            None::<&gio::Cancellable>,
+            move |result| match result {
+                Ok(texture) => callback(Some(to_memory_texture(&texture))),
+                Err(err) => {
+                    tracing::debug!("snapshot 失败：{err}");
+                    callback(None)
+                }
+            },
+        );
     }
 
     fn navigate(&mut self, tab: TabId, uri: &str) {
@@ -638,6 +700,53 @@ fn permission_kind(request: &webkit6::PermissionRequest) -> mojia_web_core::perm
         return Kind::PointerLock;
     }
     Kind::Other
+}
+
+/// WebKit 给的是 GPU 纹理（dmabuf），在没有可用 GL 的机器上 `GtkPicture` 量不出尺寸、
+/// 也画不出来。这里下载成内存纹理，并**缩小到缩略图尺寸**：`GtkPicture` 的自然尺寸
+/// 就是纹理尺寸，不缩的话 popover 会被撑到整页那么大（踩过）。
+const THUMB_MAX_WIDTH: usize = 320;
+
+fn to_memory_texture(texture: &gdk::Texture) -> gdk::Texture {
+    let src_w = texture.width().max(1) as usize;
+    let src_h = texture.height().max(1) as usize;
+    let mut src = vec![0u8; src_w * src_h * 4];
+    texture.download(&mut src, src_w * 4);
+
+    if src_w <= THUMB_MAX_WIDTH {
+        let bytes = glib::Bytes::from(&src);
+        return gdk::MemoryTexture::new(
+            src_w as i32,
+            src_h as i32,
+            gdk::MemoryFormat::R8g8b8a8,
+            &bytes,
+            src_w * 4,
+        )
+        .upcast();
+    }
+
+    // 最近邻缩放（缩略图不追求画质，追求"别花时间"）
+    let dst_w = THUMB_MAX_WIDTH;
+    let dst_h = (src_h * dst_w / src_w).max(1);
+    let mut dst = vec![0u8; dst_w * dst_h * 4];
+    for y in 0..dst_h {
+        let sy = y * src_h / dst_h;
+        for x in 0..dst_w {
+            let sx = x * src_w / dst_w;
+            let src_i = (sy * src_w + sx) * 4;
+            let dst_i = (y * dst_w + x) * 4;
+            dst[dst_i..dst_i + 4].copy_from_slice(&src[src_i..src_i + 4]);
+        }
+    }
+    let bytes = glib::Bytes::from(&dst);
+    gdk::MemoryTexture::new(
+        dst_w as i32,
+        dst_h as i32,
+        gdk::MemoryFormat::R8g8b8a8,
+        &bytes,
+        dst_w * 4,
+    )
+    .upcast()
 }
 
 /// 这个 MIME 类型该不该当下载处理（而不是当网页渲染）
