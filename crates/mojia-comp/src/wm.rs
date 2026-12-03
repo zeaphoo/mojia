@@ -812,6 +812,13 @@ impl Mojia {
                 };
                 tracing::info!(seconds, "空闲自动锁定时间已设置");
             }
+            ipc::Request::SetNightLight { temperature } => {
+                self.night_light = temperature;
+                tracing::info!(temperature, "夜灯色温已设置");
+                // 色温是纯视觉状态：必须显式要求重绘，否则要等到下一次输入才变
+                self.mark_dirty();
+                self.publish_state();
+            }
             ipc::Request::SetWorkspaces { dynamic, count } => {
                 let fixed = (!dynamic).then_some(count);
                 self.workspaces.set_fixed(fixed);

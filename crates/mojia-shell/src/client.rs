@@ -66,6 +66,8 @@ pub enum Request {
     SetIdleTimeout { seconds: u32 },
     /// Dock 自动隐藏策略：never / intelligent / always
     SetDockAutohide { mode: String },
+    /// 夜灯色温（K；0 = 关）。Shell 读 `org.mojia.wm` 后下发。
+    SetNightLight { temperature: u32 },
     /// 工作区模式（`org.gnome.mutter` + `org.gnome.desktop.wm.preferences`）
     SetWorkspaces { dynamic: bool, count: usize },
     /// 快捷键表（原样转发 `org.mojia.wm.keybindings` 的值）

@@ -331,6 +331,27 @@ const PRINTER_SECTIONS: &[SectionDef] = &[
     ),
 ];
 
+const DISPLAY_SECTIONS: &[SectionDef] = &[
+    SectionDef::new(
+        "night-light",
+        "夜灯",
+        "Night Light",
+        "合成器在场景最上层叠一层半透明暖色。这是近似：真的夜灯要改输出的 gamma 曲线，\
+         那需要 DRM 后端；叠加的代价是整体会略微抬亮（黑不够黑）。",
+        "The compositor overlays a warm tint. This is an approximation: real night light needs \
+         per-channel gamma, which needs a DRM backend.",
+    ),
+    SectionDef::info(
+        "output",
+        "分辨率与缩放",
+        "Output",
+        "改分辨率/刷新率/旋转要合成器先实现 output-management 协议，现在只有 winit 后端（一个窗口），\
+         所以这一页不摆那些控件。",
+        "Resolution/refresh/rotation need output-management in the compositor; the current \
+         backend is a single winit window, so no controls for them here.",
+    ),
+];
+
 const A11Y_SECTIONS: &[SectionDef] = &[
     SectionDef::new(
         "seeing",
@@ -482,10 +503,11 @@ pub static PANES: &[PaneDef] = &[
         ["sharing", "screencast", "rdp", "共享", "投屏", "远程"]),
 
     // ---- 设备与显示 ----------------------------------------------------
-    planned!("S3", "display", PaneGroup::Devices, "video-display-symbolic",
-        "显示器", "Displays", "分辨率、刷新率、缩放、夜灯。需要合成器支持输出管理。",
-        "Resolution, refresh rate, scaling and night light.",
-        ["display", "monitor", "resolution", "scale", "night light", "显示器", "分辨率", "缩放", "夜灯"]),
+    ready!("display", PaneGroup::Devices, "video-display-symbolic",
+        "显示器", "Displays", "夜灯（暖色近似）；分辨率/缩放等 output-management 尚未实现。",
+        "Night light (approximate tint); resolution/scaling await output management.",
+        ["display", "monitor", "night light", "warm", "显示器", "夜灯", "色温", "护眼"],
+        DISPLAY_SECTIONS),
     ready!("sound", PaneGroup::Devices, "audio-volume-high-symbolic",
         "声音", "Sound", "输出/输入设备、音量与默认设备（PipeWire / pactl）。",
         "Output/input devices, volume and defaults (PipeWire via pactl).",
@@ -700,7 +722,7 @@ mod tests {
             ids,
             vec![
                 "a11y", "about", "appearance", "apps", "bluetooth", "datetime", "desktop",
-                "ime", "keyboard", "multitasking", "network", "notifications", "power",
+                "display", "ime", "keyboard", "multitasking", "network", "notifications", "power",
                 "printers", "privacy", "region", "search", "sound", "storage", "users"
             ]
         );

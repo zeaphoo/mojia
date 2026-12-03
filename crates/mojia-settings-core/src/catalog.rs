@@ -33,6 +33,9 @@ pub const SCHEMA_MUTTER: &str = "org.gnome.mutter";
 /// GNOME 的窗口管理器偏好（`num-workspaces`）。
 pub const SCHEMA_WM_PREFERENCES: &str = "org.gnome.desktop.wm.preferences";
 
+/// 自有的合成器设置（夜灯等）。
+pub const SCHEMA_WM: &str = "org.mojia.wm";
+
 /// 自有的会话级设置（语言/时区，`mojia-session` 启动时读）。
 pub const SCHEMA_MOJIA_SESSION: &str = "org.mojia.session";
 
@@ -224,6 +227,26 @@ static STATIC_KEYS: &[KeyDef] = &[
         "一次最多列几条设置结果；超出部分请直接在设置中心里搜。",
         "How many settings results the overview lists at most.",
         ["search", "limit", "results", "搜索", "上限", "条数"]
+    ),
+    // ---- 显示器 › 夜灯 ----------------------------------------------------
+    key_in!(
+        SCHEMA_WM,
+        "display.night-light-enabled", "display", "night-light", "night-light-enabled",
+        ValueType::Bool, DefaultValue::Bool(false), &[AppliedBy::Comp, AppliedBy::Shell],
+        "夜灯", "Night Light",
+        "把屏幕调暖（降低冷色）。合成器在场景最后叠一层暖色——没有 gamma 通道，这是近似。",
+        "Warm the screen. The compositor overlays a warm tint (approximation: no gamma channel).",
+        ["night light", "nightlight", "warm", "temperature", "夜灯", "护眼", "色温", "暖色"]
+    ),
+    key_in!(
+        SCHEMA_WM,
+        "display.night-light-temperature", "display", "night-light", "night-light-temperature",
+        ValueType::Int { min: 1000, max: 6500, step: 100 }, DefaultValue::Int(2700),
+        &[AppliedBy::Comp, AppliedBy::Shell],
+        "色温", "Temperature",
+        "越低越暖（K）。2700K 是烛光偏暖，4000K 微暖，6500K ≈ 不开。夜灯关掉时这一项不生效。",
+        "Lower is warmer. 2700K is candle-warm, 4000K slightly warm, 6500K ≈ off.",
+        ["temperature", "kelvin", "warm", "色温", "夜灯", "开尔文"]
     ),
     // ---- 多任务 › 工作区 --------------------------------------------------
     key_in!(
@@ -530,6 +553,7 @@ mod tests {
             SCHEMA_NOTIFICATIONS,
             SCHEMA_SESSION,
             SCHEMA_SHELL,
+            SCHEMA_WM,
             SCHEMA_WM_PREFERENCES,
         ];
         expected.sort_unstable();

@@ -431,7 +431,7 @@ mojia-settings
 | | `datetime` | 日期与时间 | **✅ S0** | `org.gnome.desktop.interface.clock-*` |
 | | `about` | 系统信息 | **✅ S0** | `/proc`、GTK、ctl 快照 |
 
-> **20 / 25 实装**（§26–§29：打印机、隐私、用户、无障碍）。剩下 4 个不是没排期，
+> **21 / 25 实装**（§26–§30：打印机、隐私、用户、无障碍、显示器）。剩下 4 个不是没排期，
 > 而是前置件还不存在（做了就是摆设）——每个都写清了卡在哪儿：§25。
 
 > 体量：约 4.9k 行（含测试）。S2 之后每加一个面板都是"一个文件 + 一个 section"，
@@ -1156,7 +1156,7 @@ GNOME 的区域面板调 `localectl set-locale` / `timedatectl set-timezone`，�
 
 | 面板 | 前置件 | 具体缺什么 |
 |---|---|---|
-| `display` 显示器 | comp：output-management + gamma | 分辨率/刷新率/旋转要先有 `zwlr_output_management_v1`（或被设置的私协议）；夜灯/色温要有 LUT（`wlr-gamma-control` 或渲染管线里做）。当前 comp 只有 winit 后端，没有 DRM 输出、没有 gamma 通道 |
+| `display` 的分辨率/刷新率/旋转 | comp：output-management | 要先有 `zwlr_output_management_v1`（或被设置的私协议）。当前 comp 只有 winit 后端（一个窗口），这些值由宿主决定。**夜灯已经落地**（§30，暖色叠加近似） |
 | `sharing` 共享 | gnome-remote-desktop（或自研 RDP）+ portal ScreenCast | `grdctl` 在但 `gnome-remote-desktop` 服务不在，没有 ScreenCast portal 后端。**文件共享**那条路也试过：`net usershare add` 直接报 "You do not have permission to create a usershare"（本机用户在 `sambashare` 组之外，且 `usershares` 目录 0700 root）——面板只会显示"没权限" |
 | `color` 色彩 | comp：ICC LUT + colord 会话 helper | `colormgr` 能列设备/配置文件（本机有 AOC 的 EDID 配置文件），但 Wayland 下没人把 ICC 应用到输出上——分配了也不会有任何变化 |
 | `mouse` 鼠标和触控板 | comp：接 libinput | 指针加速/点按点击/自然滚动是 `libinput` 设备级配置；comp 只有 winit 后端，拿不到 libinput device |
@@ -1280,3 +1280,62 @@ GNOME 的区域面板调 `localectl set-locale` / `timedatectl set-timezone`，�
 
 高对比度、屏幕阅读器（AT-SPI/Orca）、鼠标键/停留点击：都要 Shell 或合成器先消费
 对应的键。这一页里"还没做"那一段**只解释不摆开关**——点了没反应比没有更糟。
+
+---
+
+## 30. S3 显示器：夜灯（暖色叠加）
+
+![显示器](images/s3-settings-display.png)
+
+| 关（CLEAR_COLOR） | 开（2000K） |
+|---|---|
+| ![](images/s3-night-light-off.png) | ![](images/s3-night-light.png) |
+
+> 两张都是真机跑 `mojia-comp --shell` 截的 X11 root。
+> 上面那条不变暖的面板是**测试环境**的产物，见 §30.4。
+
+### 30.1 为什么是"叠加"而不是 gamma
+
+真正的夜灯改的是输出的 gamma 曲线（每通道一条 LUT，由 DRM CRTC 或渲染管线应用）。
+我们没有 DRM 后端（comp 只有 winit），拿不到 gamma，于是退一步：**在场景最上层叠一层
+半透明暖色**。能在 `mojia-wm` 里写成纯函数、能单测、能立刻看到效果。
+
+代价写在面板上：叠加会整体抬亮（黑不够黑），所以 alpha 上限压到 0.3——
+宁可暖得不够，也不要糊成一片。色温 6500K 以上直接不叠加。
+
+### 30.2 数据流
+
+```
+设置 › 显示器  ──写──▶  org.mojia.wm: night-light-enabled / night-light-temperature
+                              │
+                     Shell nightlight.rs（监听 changed）
+                              │  Request::SetNightLight { temperature }（0 = 关）
+                              ▼
+                     comp: state.night_light → mark_dirty()
+                              │
+                     scene.rs 末尾叠 SolidColorRenderElement（预乘 alpha）
+```
+
+键放在 `org.mojia.wm`（不是 GNOME 的 `org.gnome.settings-daemon.plugins.color`）：
+那个 schema 是 gsd 的，本机没装；而真正画出来的是我们的合成器。
+
+### 30.3 三个踩到的坑（都留了注释）
+
+1. **坐标**：用 `output_geo`（space 里的窗口几何）当叠加矩形，顶部留给面板的 40px
+   不在其中 → 表现为"桌面变暖、面板不变暖"。改用 `output.current_mode().size`（物理像素）。
+2. **预乘 alpha**：Smithay 的 GLES 渲染器按 `ONE, ONE_MINUS_SRC_ALPHA` 混合，
+   给未预乘的 `[1.0, 0.72, 0.45, 0.3]` 会得到一整块不透明橙色（第一版就是这样）。
+   现在函数返回预乘值，并有单测守着 `通道 ≤ alpha`。
+3. **必须 `mark_dirty()`**：色温是纯视觉状态，不请求重绘的话要等下一次输入才变。
+
+### 30.4 测试环境的坑（很重要）
+
+一开始把 comp 的 `XDG_RUNTIME_DIR` 指到临时目录，结果：dconf 的 **读**路径是
+shm 数据库（`$XDG_RUNTIME_DIR/dconf/user`），指到空目录后 gio 读到的永远是默认值——
+表现是"changed 信号来了，但读出来还是旧值"，很容易误判成通知机制坏了。
+现在测试脚本用真实 `XDG_RUNTIME_DIR`，只把 socket 名区分开。
+
+另外截图里**面板不变暖**不是 bug：测试里我们给整棵树设了 `GDK_BACKEND=x11`
+（comp 的 winit 需要），于是 **Shell 也变成了 X11 客户端**（`xwininfo` 能看到
+`mojia:…:panel` 是独立 X 窗口，压在 comp 窗口上方）。真实会话里 Shell 是 Wayland
+客户端，会被同一层暖色覆盖。

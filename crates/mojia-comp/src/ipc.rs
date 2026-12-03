@@ -82,6 +82,8 @@ pub enum Request {
     /// 设置空闲多久自动锁定（秒；0 = 关闭）。由 Shell 读 `org.gnome.desktop.session`
     /// 的 `idle-delay` 后下发 —— 配置的唯一真相在 gsettings（DR-4）。
     SetIdleTimeout { seconds: u32 },
+    /// 夜灯色温（K）。0 或 >= 6500 = 关。Shell 读 `org.mojia.wm` 后下发。
+    SetNightLight { temperature: u32 },
     /// 工作区模式：`dynamic = false` 时固定 `count` 个（GNOME 的"固定工作区"）。
     /// 两个值都来自 gsettings（`org.gnome.mutter` / `org.gnome.desktop.wm.preferences`），
     /// Shell 读、合成器照办。

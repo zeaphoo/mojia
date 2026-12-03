@@ -68,7 +68,8 @@
 - **设置中心**（`mojia-settings`，S0–S3）：侧栏按控制中心式分**五组 25 个面板**
   （未实装的置灰标里程碑），搜索 + 深链接；已实装外观 / 桌面与面板 / 键盘 / 输入法 /
   存储 / 电源 / 通知 / 多任务 / 隐私 / 声音 / 网络 / 蓝牙 / 打印机 / 应用 / 搜索 /
-  区域与语言 / 无障碍 / 用户 / 日期与时间 / 系统信息。顶栏时钟、Dock、快捷键、勿扰都读 dconf
+  区域与语言 / 无障碍 / 用户 / 日期与时间 / 系统信息；显示器只有夜灯（暖色叠加，
+  分辨率等要等 output-management）。顶栏时钟、Dock、快捷键、勿扰都读 dconf
   里的同一批键，改完**立即生效**（见 [docs/22](docs/22-settings-plan.md)）
 - **输入法框架**：`org.mojia.ime.enabled-engines` 决定会话拉起哪些原生引擎；
   设置里列本机已装的 IBus 引擎（只读，需要 ibus-daemon）。**引擎内部偏好仍在
@@ -84,7 +85,7 @@
 > **仓库现在有五个"日常软件"**：桌面（合成器 + Shell）、终端（`mojia-terminal`）、
 > 文件管理器（`mojia-files`）、浏览器（`mojia-web`，W0–W6 已收口）、
 > 设置中心（`mojia-settings`，S0 已完成）。
-> `cargo test --workspace` 现在是 **1037 个测试**；`mojia-web` 的端到端验收脚本是
+> `cargo test --workspace` 现在是 **1041 个测试**；`mojia-web` 的端到端验收脚本是
 > `python3 scripts/web-acceptance.py`（无头 Xvfb，19/19）；
 > 设置中心的截图回归是 `xvfb-run -a ./target/debug/mojia-settings --pane=about --screenshot=/tmp/a.png`。
 
@@ -95,7 +96,7 @@ cargo build
 
 # 起会话：合成器 + Shell + 输入法（同一个 target/，自动拉起 mojia-ime-wayland）
 MOJIA_MOD_KEY=ctrl ./target/debug/mojia-session
-cargo test --workspace        # 桌面 + 输入法 + 终端 + 文件管理器 + 浏览器 + 设置，1037 个测试
+cargo test --workspace        # 桌面 + 输入法 + 终端 + 文件管理器 + 浏览器 + 设置，1041 个测试
 ```
 
 ![M2](docs/images/m2-shell.png)

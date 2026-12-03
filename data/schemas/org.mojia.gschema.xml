@@ -244,6 +244,17 @@
     </key>
   </schema>
 
+  <schema id="org.mojia.wm" path="/org/mojia/wm/">
+    <key name="night-light-enabled" type="b">
+      <default>false</default>
+      <summary>夜灯（暖色）</summary>
+    </key>
+    <key name="night-light-temperature" type="u">
+      <range min="1000" max="6500"/>
+      <default>2700</default>
+      <summary>夜灯色温（K，越低越暖）</summary>
+    </key>
+  </schema>
   <schema id="org.mojia.session" path="/org/mojia/session/">
     <key name="language" type="s">
       <default>'auto'</default>

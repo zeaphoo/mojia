@@ -12,6 +12,7 @@ mod idle;
 mod keybindings;
 mod lock;
 mod drives;
+mod nightlight;
 mod notifications;
 mod osd;
 mod overview;
@@ -87,6 +88,7 @@ fn main() {
         idle::watch_idle_delay(shell_client.clone());
         keybindings::install(shell_client.clone());
         workspaces::watch(shell_client.clone());
+        nightlight::watch(shell_client.clone());
         let notification_rx = notifications::spawn_service();
         panel.present();
         dock.present();

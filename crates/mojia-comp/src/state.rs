@@ -141,6 +141,8 @@ pub struct Mojia {
     pub dock_hidden_by_pointer: bool,
     /// 空闲超时自动锁定的时长（None = 不自动锁）
     pub idle_timeout: Option<std::time::Duration>,
+    /// 夜灯色温（0 / >=6500 = 关）。叠加的近似实现见 `mojia_wm::night_light`
+    pub night_light: u32,
     /// 最后一次收到输入的时间（空闲检测用）
     pub last_activity: Instant,
     // ---- 日常协议（见 handlers/protocols.rs）----
@@ -382,6 +384,7 @@ impl Mojia {
             dock_autohide: crate::components::DockAutohide::Intelligent,
             dock_hidden_by_pointer: false,
             idle_timeout: None,
+            night_light: 0,
             last_activity: Instant::now(),
             idle_inhibit_manager: None,
             idle_notifier: None,

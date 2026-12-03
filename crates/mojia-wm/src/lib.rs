@@ -8,6 +8,7 @@
 //! `trait LayoutEngine` 与 Tiling 引擎，届时 `Managed` 会成为引擎的输入。
 
 pub mod focus;
+pub mod night_light;
 pub mod snap;
 pub mod workspace;
 

@@ -12,6 +12,7 @@ pub mod bluetooth;
 pub mod appearance;
 pub mod datetime;
 pub mod desktop;
+pub mod display;
 pub mod ime;
 pub mod keyboard;
 pub mod network;
@@ -36,6 +37,7 @@ pub fn build(id: &str, ctx: &Ctx) -> Option<gtk::ScrolledWindow> {
         "desktop" => Some(desktop::build(ctx)),
         "bluetooth" => Some(bluetooth::build(ctx)),
         "datetime" => Some(datetime::build(ctx)),
+        "display" => Some(display::build(ctx)),
         "ime" => Some(ime::build(ctx)),
         "keyboard" => Some(keyboard::build(ctx)),
         "network" => Some(network::build(ctx)),

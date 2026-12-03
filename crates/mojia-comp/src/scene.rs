@@ -42,6 +42,8 @@ smithay::backend::renderer::element::render_elements! {
     >,
     /// 光标、吸附预览等
     Custom=CustomRenderElements<R>,
+    /// 夜灯：整屏半透明暖色（近似，见 `mojia_wm::night_light`）
+    Tint=smithay::backend::renderer::element::solid::SolidColorRenderElement,
 }
 
 /// 一个窗口在场景里的变换：画到哪个矩形（逻辑坐标，输出内）。
@@ -92,6 +94,7 @@ where
             elements.extend(rendered.into_iter().map(SceneElement::Surface));
         }
         elements.extend(custom.into_iter().map(SceneElement::Custom));
+        push_night_light(state, output, output_geo, scale, &mut elements);
         return elements;
     }
 
@@ -271,7 +274,41 @@ where
     // ---- 5) 光标、吸附预览等 ----
     elements.extend(custom.into_iter().map(SceneElement::Custom));
 
+    // ---- 6) 夜灯：最后压一层暖色（连光标一起变暖）----
+    push_night_light(state, output, output_geo, scale, &mut elements);
+
     elements
+}
+
+/// 夜灯叠加。近似实现（没有 gamma 通道），所以只是一层半透明暖色。
+///
+/// 尺寸取**输出自身的模式**（物理像素），不是 `output_geo`：后者是窗口在 space 里的
+/// 几何，顶部留给面板的那 40px 不在其中——用它会得到"面板不变暖、下面的桌面变暖"。
+fn push_night_light(
+    state: &crate::state::Mojia,
+    output: &Output,
+    output_geo: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
+    scale: Scale<f64>,
+    elements: &mut Vec<SceneElement<GlesRenderer>>,
+) {
+    use smithay::{
+        backend::renderer::element::solid::SolidColorRenderElement,
+        utils::{Physical, Rectangle},
+    };
+
+    let Some(tint) = mojia_wm::night_light::night_light_tint(state.night_light) else { return };
+    let size = output
+        .current_mode()
+        .map(|mode| mode.size)
+        .unwrap_or_else(|| output_geo.size.to_physical_precise_round(scale));
+    let geometry = Rectangle::<i32, Physical>::from_size(size);
+    elements.push(SceneElement::Tint(SolidColorRenderElement::new(
+        smithay::backend::renderer::element::Id::new(),
+        geometry,
+        0,
+        tint,
+        smithay::backend::renderer::element::Kind::Unspecified,
+    )));
 }
 
 fn push_layers(
