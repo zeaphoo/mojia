@@ -1,0 +1,22 @@
+[package]
+name = "mojia-web"
+version.workspace = true
+edition.workspace = true
+description = "Mojia 的浏览器：GTK4 + WebKitGTK 6.0，外壳（引擎在 mojia-web-engine）"
+
+[[bin]]
+name = "mojia-web"
+path = "src/main.rs"
+
+[dependencies]
+mojia-web-core = { path = "../mojia-web-core" }
+mojia-web-engine = { path = "../mojia-web-engine" }
+
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+glib = "0.22"
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+rusqlite = { version = "0.39.0", features = ["bundled"] }
+chrono = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

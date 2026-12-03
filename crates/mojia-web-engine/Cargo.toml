@@ -1,0 +1,23 @@
+[package]
+name = "mojia-web-engine"
+version.workspace = true
+edition.workspace = true
+# 公共逻辑层：双许可（见 README「许可证」）
+license = "MIT OR Apache-2.0"
+description = "mojia-web 的引擎层：唯一允许 use webkit6 的地方；另有 stub 实现用于无 WebKit/无显示器的测试"
+
+[dependencies]
+mojia-web-core = { path = "../mojia-web-core" }
+
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+glib = "0.22"
+async-channel = "2"
+tracing = { workspace = true }
+webkit6 = { version = "0.6", features = ["v2_44"], optional = true }
+
+[features]
+# 默认带真引擎。没有 WebKitGTK 6.0 dev 包的机器：
+#   cargo build -p mojia-web --no-default-features --features stub-only
+default = ["webkit"]
+webkit = ["dep:webkit6"]
+stub-only = []

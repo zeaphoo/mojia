@@ -10,6 +10,10 @@ members = [
     "crates/mojia-terminal",
     "crates/mojia-files-core",
     "crates/mojia-files",
+    # 浏览器（见 docs/21-web-browser-plan.md）
+    "crates/mojia-web-core",
+    "crates/mojia-web-engine",
+    "crates/mojia-web",
     "crates/mojia-session",
     "crates/mojia-capture-test",
     # 输入法：核心 / 会话 / 两个前端 / 工具

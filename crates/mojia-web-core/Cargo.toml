@@ -1,0 +1,16 @@
+[package]
+name = "mojia-web-core"
+version.workspace = true
+edition.workspace = true
+# 公共逻辑层：双许可（见 README「许可证」）
+license = "MIT OR Apache-2.0"
+description = "mojia-web 的纯逻辑层：地址栏判定、键位/命令、标签组、会话、XDG 路径（零 GTK，可单测）"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = "0.8"
+# 唯一的外部「解析」依赖：URL 规范化/百分号编码别自己写（docs/21 §5.7）
+url = "2.5"
+# 历史面板的"今天/昨天/日期"分组
+chrono = { workspace = true }

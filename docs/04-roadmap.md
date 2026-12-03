@@ -184,7 +184,7 @@ Wayland 窗口侥幸靠"首次 commit 标题变化"补了一次 publish，X11 �
 | R6 | 分数缩放 / 多 DPI | 中 | M1 就确定 scale 模型，避免后期改纹理管理 |
 | R7 | XWayland + flatpak portal 组合 | 中 | M4 集中处理；用 portal 官方 `portal-test` 探针 |
 | R8 | 依赖无法联网获取（当前环境） | 中（阻塞） | `cargo vendor` + 离线镜像；CI 用固定 lockfile |
-| R9 | 范围蔓延（想做 IDE/文件管理器/浏览器） | 高（项目死亡） | 严格守住"非目标"清单（01 §4） |
+| R9 | 范围蔓延（想做 IDE/文件管理器/浏览器） | 高（项目死亡） | 严格守住"非目标"清单（01 §4）；已反转的三项都必须带边界：终端 [docs/19](19-terminal-plan.md)、文件管理器 [docs/20](20-file-manager-plan.md)、浏览器 [docs/21](21-web-browser-plan.md)（只做外壳 + 引擎宿主） |
 
 ## 度量指标（每个里程碑都测，写进 CI）
 

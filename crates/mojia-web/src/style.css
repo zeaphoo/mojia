@@ -1,0 +1,259 @@
+/* mojia-web 的 UI 样式：只用 GTK4 原语，不引 libadwaita（docs/21 §0 #4）。
+   颜色一律走 GTK 的命名色，深浅色主题自动跟随，不硬编码。 */
+
+.statusbar {
+    font-size: 0.85em;
+    padding: 2px 8px;
+    opacity: 0.75;
+    border-top: 1px solid alpha(currentColor, 0.12);
+}
+
+.progress-line {
+    min-height: 3px;
+    border-radius: 0;
+}
+
+/* stub 引擎的假页面：故意长得不像真页面，避免误判 */
+.stub-page {
+    padding: 48px;
+}
+
+.stub-title {
+    font-size: 1.4em;
+    opacity: 0.8;
+}
+
+.stub-hint {
+    font-size: 0.85em;
+    opacity: 0.5;
+}
+
+/* ── 标签页（第一排）──────────────────────────────────────────────
+   Chrome/Firefox 那种"上圆角小方块"：非当前标签低对比，当前标签和页面区一个底色。 */
+.tab-header {
+    padding: 0;
+    min-height: 42px;
+}
+
+.tabstrip {
+    margin: 0;
+}
+
+.tabbar {
+    margin: 0;
+}
+
+.tab-scroller {
+    min-height: 0;
+}
+
+/* 横向滚动条不要抢标签的高度 */
+.tab-scroller scrollbar {
+    min-height: 4px;
+}
+
+.tab-chip {
+    min-height: 30px;
+    min-width: 40px;
+    padding: 0 4px;
+    margin: 4px 0 0 0;
+    border-radius: 8px 8px 0 0;
+    background-color: alpha(currentColor, 0.06);
+    box-shadow: none;
+}
+
+.tab-chip:hover {
+    background-color: alpha(currentColor, 0.13);
+}
+
+.tab-chip:checked {
+    background-color: @theme_bg_color;
+    box-shadow: 0 1px 0 0 alpha(currentColor, 0.15);
+}
+
+.tab-label {
+    font-size: 0.92em;
+    padding: 0 2px;
+}
+
+.tab-close {
+    min-width: 18px;
+    min-height: 18px;
+    padding: 0;
+    border-radius: 999px;
+    opacity: 0.6;
+}
+
+.tab-close:hover {
+    background-color: alpha(currentColor, 0.15);
+    opacity: 1;
+}
+
+.tab-plus {
+    min-width: 30px;
+    min-height: 30px;
+    margin: 4px 4px 0 2px;
+    border-radius: 999px;
+}
+
+/* ── 工具栏（第二排）──────────────────────────────────────────── */
+.toolbar {
+    padding: 4px 6px;
+    border-bottom: 1px solid alpha(currentColor, 0.12);
+}
+
+/* 标签搜索浮层 */
+.tab-search {
+    padding: 8px;
+}
+
+.tab-search-list {
+    background: transparent;
+}
+
+.tab-search-url {
+    font-size: 0.82em;
+    opacity: 0.6;
+}
+
+/* ── 标签组（第一排里的色片 + ▾ 菜单）────────────────────────── */
+.group-chip {
+    margin: 4px 2px 0 2px;
+    border-radius: 8px 8px 0 0;
+    background-color: alpha(currentColor, 0.10);
+}
+
+.group-chip button {
+    min-height: 30px;
+}
+
+.group-menu-button {
+    min-width: 20px;
+    padding: 0 2px;
+}
+
+.group-count {
+    font-size: 0.78em;
+    opacity: 0.7;
+}
+
+.group-arrow {
+    opacity: 0.55;
+}
+
+.group-menu {
+    padding: 8px;
+    min-width: 240px;
+}
+
+.group-color {
+    min-width: 22px;
+    min-height: 22px;
+    padding: 0;
+}
+
+.group-menu-tab {
+    font-size: 0.9em;
+}
+
+/* ── 侧栏（书签 / 下载 / 历史 / 笔记）──────────────────────── */
+.sidebar {
+    border-right: 1px solid alpha(currentColor, 0.12);
+}
+
+.sidebar-header {
+    padding: 4px 6px;
+    border-bottom: 1px solid alpha(currentColor, 0.10);
+}
+
+.sidebar-tab {
+    font-size: 0.85em;
+    padding: 2px 8px;
+    min-height: 26px;
+}
+
+.sidebar-page {
+    padding: 6px;
+}
+
+.sidebar-list row {
+    padding: 0 4px;
+}
+
+.row-title {
+    font-size: 0.95em;
+}
+
+.row-subtitle {
+    font-size: 0.8em;
+    opacity: 0.6;
+}
+
+.row-action {
+    min-width: 22px;
+    min-height: 22px;
+    padding: 0;
+    opacity: 0.45;
+}
+
+.row-action:hover {
+    opacity: 1;
+}
+
+.sidebar-day {
+    font-size: 0.8em;
+    font-weight: 600;
+    opacity: 0.55;
+}
+
+/* ── 命令面板（F2）────────────────────────────────────────── */
+.palette {
+    padding: 8px;
+}
+
+.palette-key {
+    font-size: 0.8em;
+    opacity: 0.6;
+}
+
+.palette-id {
+    font-size: 0.72em;
+    opacity: 0.32;
+}
+
+/* ── 地址栏补全 ──────────────────────────────────────────── */
+.suggest-kind {
+    font-size: 0.75em;
+    opacity: 0.6;
+    min-width: 30px;
+}
+
+.suggest-url {
+    font-size: 0.8em;
+    opacity: 0.6;
+}
+
+/* ── 左右分屏（Firefox Split View 那种两栏）──────────────────── */
+/* 每栏固定 2px 内边距：焦点色只需要换背景，不会引起页面重排/闪烁，
+   也不会被 WebView 盖住（inset box-shadow 会被子控件遮掉，踩过）。 */
+.split-pane {
+    padding: 2px;
+    background: transparent;
+}
+
+.split-pane.split-focused {
+    /* 用主题的选中色做"焦点栏"：2px 的一圈蓝边，比 alpha(currentColor) 明显得多 */
+    background-color: @theme_selected_bg_color;
+}
+
+/* 分隔条：4px，能看见也能抓住 */
+paned > separator {
+    min-width: 4px;
+    min-height: 4px;
+    background: alpha(currentColor, 0.18);
+}
+
+.tab-menu {
+    padding: 6px;
+    min-width: 200px;
+}

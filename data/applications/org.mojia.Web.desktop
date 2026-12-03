@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=Web
+Name[zh_CN]=浏览器
+GenericName=Web Browser
+GenericName[zh_CN]=网页浏览器
+Comment=Browse the web
+Comment[zh_CN]=浏览网页
+Exec=mojia-web %U
+TryExec=mojia-web
+Icon=web-browser
+Terminal=false
+Categories=Network;WebBrowser;
+Keywords=web;browser;internet;browse;网页;浏览器;
+MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;x-scheme-handler/about;
+StartupNotify=true
+StartupWMClass=mojia-web
+DBusActivatable=true
+X-GNOME-UsesNotifications=true

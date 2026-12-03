@@ -38,6 +38,7 @@
 | [docs/17-compositor-protocols.md](docs/17-compositor-protocols.md) | **合成器补课**：idle-inhibit（修"看视频锁屏"）、最小化、一打日常协议 |
 | [docs/18-input-method.md](docs/18-input-method.md) | **输入法打通**：`text-input-v3` + `input-method-v2`、候选窗、X11 兜底转发 |
 | [docs/19-terminal-plan.md](docs/19-terminal-plan.md) | **终端（mojia-terminal）规划**：VTE 4 选型、可移植档位、gnome-terminal 样式对照、里程碑 T0–T5 |
+| [docs/21-web-browser-plan.md](docs/21-web-browser-plan.md) | **浏览器（mojia-web）规划**：WebKitGTK 6.0 + `webkit6 0.6` 绑定（本机已端到端跑通）、横排标签 + 标签组 + 平铺分屏、core/engine/ui 分层、W0–W6 里程碑、风险与性能预算 |
 | [docs/20-file-manager-plan.md](docs/20-file-manager-plan.md) | **文件管理器（mojia-files）**：规划 + F0–F5 落地记录（gio 只在 core、Nautilus 46 实测对照、操作安全规则与“怎么安全地测”、桌面集成） |
 | [docs/ime/README.md](docs/ime/README.md) | **输入法子系统的完整文档**（引擎、词典、配置、两个前端、安装） |
 
@@ -143,6 +144,83 @@ cargo test -p mojia-files-core                    # 128 个测试（含回收站
 
 ![F6](docs/images/f6-files.png)
 
+浏览器 `mojia-web` 的 **W6 部分完成**（W0–W5 已可用）（[docs/21](docs/21-web-browser-plan.md)）：GTK4 + **WebKitGTK 6.0**
+（`webkit6 0.6` 官方绑定，与仓库同一份 `gtk4 0.11` / `glib 0.22`）。布局同 Chrome/Firefox：
+**第一排是标签页块**（标签组、点击切换、`✕` 关闭、`+` 新建、放不下横向滚动、窗口按钮同排），
+**第二排是工具栏**（后退/前进/刷新·停止 + 地址栏补全 + ☆ 收藏 + 侧栏开关）。
+
+- 标签：`Ctrl+T/W`、`Ctrl+Tab` / `Ctrl+Shift+Tab`、`target=_blank` 自动开新标签；**标签搜索 `Ctrl+Shift+E`**
+- **会话恢复**：关窗（或 `Ctrl+Q`）落盘，下次启动还原窗口/标签/当前标签；坏文件改名 `session.json.bad`，不静默丢
+- **单实例**：再敲一次 `mojia-web URL` 不开新进程，直接在当前窗口开标签（GApplication 命令行转发）
+- 地址栏判定：URL / 搜索 / 本地路径 / `mailto:` 交给系统 / `javascript:` 绝不执行；`mojia://start` 起始页（快速拨号）
+- 键位表在 `mojia-web-core::command`（38 条命令，窗口用 `EventControllerKey` 派发）：
+  `Ctrl+L`、`Alt+←/→`、`Ctrl+R`、`Ctrl+=/-/0`、`F11`、`F12`、`Ctrl+Q`
+- **标签组**：`Ctrl+Shift+G` 把当前标签成组；组头色片可折叠（成员不占位置、`Ctrl+Tab` 跳过），
+  ▾ 菜单里改色/改名/关闭组/解散组；组随会话保存
+- **侧栏四面板**（`F9` 开关）：书签 JSON（`Ctrl+D` 收藏）、历史 SQLite（搜索/单条删除/清空）、
+  下载（进度 + 失败原因，落到 `~/Downloads` 并自动去重名）、笔记（`Ctrl+Shift+K`，存成 `notes/*.md`）
+- **命令面板 `F2`**：搜索全部 38 条命令、`↑↓` 选择、`Enter` 执行（与键盘走同一个 `run_command`）
+- **真正的 `mojia://` 内部页**：`mojia://start`（快速拨号）、`mojia://about`；进历史、进补全
+- **地址栏补全**：已开标签 / 书签 / 历史 / 搜索四类打分，`↑↓` + `Enter` 直接打开
+- **书签导入/导出**（Netscape HTML，Chrome/Firefox 通用）、**历史搜索/删除/清空**
+- **权限默认拒绝**：弹窗询问（允许/拒绝/**记住这个站点**），记住才写 `permissions.json`；
+  **外链**（`mailto:`/`magnet:`）与**证书错误**都走询问/交系统，不在页面里执行
+- **下载真能用**：响应阶段判 MIME → 落到 `~/Downloads`（重名自动去重），面板里能取消/重试/打开/移除
+- **隐私窗口**：`--private` 或 `Ctrl+Shift+N`；ephemeral 会话，不写历史/会话/权限，标题带 `[隐私]`
+- **页内查找 `Ctrl+F`**：输入即查，Enter/Shift+Enter 前后跳，显示「共 N 处」
+- **默认浏览器**：`sh scripts/install-web.sh`（`--set-default` 会调 `xdg-settings`）
+- **左右分屏（Firefox Split View 那种两栏）**：`Ctrl+Shift+S` 进出，标签右键也能进；
+  拖分隔条调比例、`Ctrl+Shift+←/→` 或点栏切焦点（焦点栏描蓝边）、点第三个标签就换掉焦点那一栏；
+  比例与焦点随会话恢复；关掉分屏里的标签会自动退出分屏
+- `--engine stub`：没有 WebKit 或没有显示器时也能跑外壳（标题带 `[stub]`），用于 UI 回归与截图
+
+```bash
+cargo build -p mojia-web
+./target/debug/mojia-web example.com          # 补 https://
+./target/debug/mojia-web 'rust 生命周期'       # 走默认搜索引擎
+./target/debug/mojia-web --engine stub --stub-title 冒烟   # 假页面（标题带 [stub]）
+MOJIA_WEB_TABS=8 ./target/debug/mojia-web example.com     # 一次开 8 个标签（验收钩子）
+MOJIA_WEB_HOME=/tmp/sandbox ./target/debug/mojia-web        # 配置/会话/缓存整体搬到临时目录
+
+# 本机（X11 + NVIDIA 无 GBM/EGL）运行时要加这个，否则引擎初始化直接 abort：
+WEBKIT_DISABLE_DMABUF_RENDERER=1 ./target/debug/mojia-web https://example.com/
+```
+
+![W1](docs/images/w1-web-tabs.png)
+
+标签搜索（`Ctrl+Shift+E`，输入即过滤，`Enter` 切换、`Esc` 关闭）：
+
+![W1 tab search](docs/images/w1-web-tabsearch.png)
+
+左右分屏（`Ctrl+Shift+S`，右栏是焦点栏）：
+
+![W3 split](docs/images/w3-web-split.png)
+
+页内查找（`Ctrl+F`，右下角显示命中数）：
+
+![W6 find](docs/images/w6-web-find.png)
+
+权限弹窗（默认拒绝，可记住这个站点）：
+
+![W5 permission](docs/images/w4-web-permission.png)
+
+下载面板（真的下到了 `~/Downloads`，带打开/移除）：
+
+![W4 downloads](docs/images/w4-web-downloads.png)
+
+标签组 + 侧栏（这里是历史面板，`Ctrl+H`）：
+
+![W2 panels](docs/images/w2-web-panels.png)
+
+地址栏补全（标签 / 书签 / 历史 / 搜索四类）：
+
+![W2 suggest](docs/images/w2-web-suggest.png)
+
+分层和文件管理器同款纪律：`grep -rn webkit6 crates/mojia-web/src` 必须为空（WebKit 只在 engine），
+`grep -rn 'gtk::' crates/mojia-web-core/src` 必须为空（纯逻辑可无显示单测，现在 48 个）。
+W6 剩余项（标签休眠/缩略图/手势、`idle-inhibit`、打印、下载"另存为"）见 docs/21 §21.4；
+DevTools 受发行版 WebKit 构建限制（Ubuntu 的包里没带 inspector 前端），命令已接通。
+
 ## 代码结构
 
 ```
@@ -159,6 +237,14 @@ crates/
   # 文件管理器（见 docs/20-file-manager-plan.md）
   mojia-files-core/  文件管理器平台层 + 纯逻辑：gio 枚举/属性/回收站 + 排序/面包屑/历史（零 GTK）
   mojia-files/       文件管理器 UI（GTK4，bin: mojia-files；Cargo.toml 里没有 gio）
+  # 浏览器（见 docs/21-web-browser-plan.md）
+  mojia-web-core/    浏览器纯逻辑：地址栏判定/补全、键位与命令表（38 条）、标签组、左右分屏模型、
+                     会话、书签（含 HTML 导入导出）、历史 SQL、权限、内部页 HTML、XDG 路径
+                     （零 GTK、123 个单测）
+  mojia-web-engine/  引擎层：Engine trait + WebKitEngine（唯一 use webkit6 的地方）+ StubEngine
+  mojia-web/         浏览器 UI（GTK4 + 手写 CSS，bin: mojia-web；Cargo.toml 里没有 webkit6）：
+                     多标签/标签组、左右分屏（GtkPaned）、侧栏四面板、命令面板、地址栏补全、
+                     页内查找、隐私窗口、权限/证书弹窗；`rusqlite` 只在这里
   # 输入法（见 docs/ime/README.md）
   mojia-ime-core/    引擎核心（librime 架构的 Rust 实现）
   mojia-ime-config/  配置 + XDG 路径（~/.config/mojia/ime）
