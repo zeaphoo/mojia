@@ -79,6 +79,10 @@ impl AppState {
         initial_target: Option<&str>,
         private: bool,
     ) -> Rc<WebWindow> {
+        tracing::debug!(
+            "开窗口：private={private} restore={} target={initial_target:?}",
+            restore.map(|r| r.tabs.len()).unwrap_or(0)
+        );
         let window = WebWindow::open(app, self.clone(), restore, initial_target, private);
         self.windows.borrow_mut().push(Rc::downgrade(&window));
         self.prune();

@@ -457,6 +457,7 @@ impl Engine for WebKitEngine {
         let Some(view) = self.create_view(tab, &session) else {
             return false;
         };
+        tracing::debug!("恢复休眠标签 tab={tab} uri={uri}");
         view.load_uri(uri);
         self.tabs.insert(tab, view);
         self.discarded.remove(&tab);
@@ -468,8 +469,10 @@ impl Engine for WebKitEngine {
             callback(None);
             return;
         };
+        // 用 FullDocument：后台标签的 `Visible` 快照会失败（它不在可视区域里）。
+        // 之后在 `to_memory_texture` 里裁顶部一块、缩成缩略图比例。
         view.snapshot(
-            webkit6::SnapshotRegion::Visible,
+            webkit6::SnapshotRegion::FullDocument,
             webkit6::SnapshotOptions::NONE,
             None::<&gio::Cancellable>,
             move |result| match result {
@@ -706,6 +709,8 @@ fn permission_kind(request: &webkit6::PermissionRequest) -> mojia_web_core::perm
 /// 也画不出来。这里下载成内存纹理，并**缩小到缩略图尺寸**：`GtkPicture` 的自然尺寸
 /// 就是纹理尺寸，不缩的话 popover 会被撑到整页那么大（踩过）。
 const THUMB_MAX_WIDTH: usize = 320;
+/// 缩略图按 16:9 裁顶部：后台标签只能用 FullDocument 抓（整页很高），裁一块才像"视口"
+const THUMB_ASPECT: f64 = 16.0 / 9.0;
 
 fn to_memory_texture(texture: &gdk::Texture) -> gdk::Texture {
     let src_w = texture.width().max(1) as usize;
@@ -713,24 +718,14 @@ fn to_memory_texture(texture: &gdk::Texture) -> gdk::Texture {
     let mut src = vec![0u8; src_w * src_h * 4];
     texture.download(&mut src, src_w * 4);
 
-    if src_w <= THUMB_MAX_WIDTH {
-        let bytes = glib::Bytes::from(&src);
-        return gdk::MemoryTexture::new(
-            src_w as i32,
-            src_h as i32,
-            gdk::MemoryFormat::R8g8b8a8,
-            &bytes,
-            src_w * 4,
-        )
-        .upcast();
-    }
-
-    // 最近邻缩放（缩略图不追求画质，追求"别花时间"）
-    let dst_w = THUMB_MAX_WIDTH;
-    let dst_h = (src_h * dst_w / src_w).max(1);
+    // 1) 裁顶部一块（16:9）
+    let crop_h = (((src_w as f64) / THUMB_ASPECT) as usize).clamp(1, src_h);
+    // 2) 最近邻缩到 320 宽
+    let dst_w = src_w.min(THUMB_MAX_WIDTH);
+    let dst_h = ((crop_h * dst_w) / src_w).max(1);
     let mut dst = vec![0u8; dst_w * dst_h * 4];
     for y in 0..dst_h {
-        let sy = y * src_h / dst_h;
+        let sy = y * crop_h / dst_h;
         for x in 0..dst_w {
             let sx = x * src_w / dst_w;
             let src_i = (sy * src_w + sx) * 4;

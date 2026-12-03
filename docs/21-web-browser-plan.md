@@ -1058,3 +1058,52 @@ pkill mojia-web              → (false,)      # 退出自动释放
 - 鼠标手势（用户明确说先跳过）；
 - 下载断点续传：WebKit 的 `Download` 没有续传 API，真要做只能自己接管网络栈（不做，文档里写明）；
 - DevTools：Ubuntu 的 `libwebkitgtk-6.0` 没打包 inspector 前端，命令已接通，换构建才有窗口。
+
+## 25. 整体回归验收（W0–W6 收口）
+
+### 25.1 怎么跑
+
+```bash
+cargo build -p mojia-web
+python3 scripts/web-acceptance.py            # 无头 Xvfb + XTEST，自动开本地站点
+python3 scripts/web-acceptance.py --only shell   # 只跑某个场景（shell/thumb/discard/permission）
+```
+
+脚本会：起 Xvfb（没有的话）→ 起本地 HTTP 站点（权限页 / 普通页 / 1MB 下载 / 音频页）→
+用 XTEST 打真键盘鼠标 → **读 `session.json` / `bookmarks.json` / `downloads.json` / 日志**做断言。
+不点按钮断言"看起来对不对"，只看能被机器验证的状态。
+
+### 25.2 结果（本机，2026-12）
+
+| 场景 | 断言 | 结果 |
+|---|---|---|
+| 外壳 | 启动 1 窗口 3 标签、窗口标题跟页面、`Ctrl+Shift+G` 建组、`Ctrl+Shift+S` 进出分屏、`Ctrl+F` 查找有命中、`Ctrl+D` 收藏、下载落盘 + 记录、`Ctrl+Shift+N` 隐私窗口、隐私窗口不进会话 | ✅ 10/10 |
+| 缩略图 | 悬停抓图（日志 `抓图 tab=`）、二次悬停命中缓存（`命中缓存`） | ✅ 2/2 |
+| 休眠 | 超上限触发（`休眠：live=`）、会话里标签数不变、点休眠标签恢复（`恢复休眠标签`）、无 panic | ✅ 4/4 |
+| 权限 | 弹窗出现、点「拒绝」后不写 `permissions.json`、日志里有权请求 | ✅ 3/3 |
+
+**19/19 通过**。另外三项只能在真实会话里验（写进 §25.3）：
+
+| 项 | 验证方式 | 结果 |
+|---|---|---|
+| 打印 | `Ctrl+P` → 系统打印对话框（识别到打印机/打印到文件/PDF、页范围、份数） | ✅ 截图 `w6-web-print.png` |
+| idle-inhibit | `gdbus … org.gnome.SessionManager.IsInhibited 8`：应用抑制后 `(true,)`，退出后 `(false,)` | ✅ |
+| 下载另存为 | `[downloads] ask = true` → xdg-desktop-portal 的「另存为」窗口，名称/目录正确 | ✅ 截图 `w6-web-saveas.png`（无 portal 的 Xvfb 里该窗口不出现，见 §22.3） |
+
+### 25.3 这套脚本自己的两个坑
+
+1. **`DISPLAY` 一定要显式传给被测进程**：脚本早期从环境变量取 `DISPLAY`，结果在真实会话（`:1`）里跑，
+   窗口被别的窗口盖住 → 点击/悬停全落到别人身上，一半断言失败。现在脚本强制 `:99`（或 `--display`）。
+2. **Xvfb 没有窗口管理器**：键盘事件必须在每次操作前显式 `XSetInputFocus` 给窗口；
+   弹层（权限对话框 / portal 对话框 / popover）会抢输入 —— 验收页要分成"不弹权限的 plain.html"
+   和"专门测权限的 index.html"，否则测外壳时会被权限弹窗吃掉所有按键。
+
+### 25.4 最终数字
+
+| 项 | 数值 |
+|---|---|
+| `cargo test -p mojia-web-core -p mojia-web-engine -p mojia-web` | **164**（core 143 / engine 10 / web 11） |
+| `cargo test --workspace` | **866**，0 失败 |
+| `cargo clippy -p mojia-web*` | 0 warning（workspace 里剩下的 151 条都在既有的 IME crate 里） |
+| 代码量（三个 crate） | 约 **1.1 万行** |
+| 文档 | docs/21 规划 + §0–§25 落地记录（含坑与实测） |

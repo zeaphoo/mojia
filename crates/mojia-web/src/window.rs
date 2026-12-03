@@ -796,6 +796,11 @@ impl WebWindow {
             {
                 return glib::Propagation::Proceed;
             }
+            // 查找条开着时 Esc 优先"关查找条"（窗口级 Capture 会先于查找框自己的控制器）
+            if keyval == gtk::gdk::Key::Escape && this.find_revealer.reveals_child() {
+                this.hide_find();
+                return glib::Propagation::Stop;
+            }
             let Some(name) = keyval.name() else {
                 return glib::Propagation::Proceed;
             };
@@ -1494,6 +1499,7 @@ impl WebWindow {
         if victims.is_empty() {
             return;
         }
+        tracing::debug!("休眠：live={} limit={limit} 丢 {victims:?}", live.len());
         for id in victims {
             if let Some(index) = self.index_of_engine_tab(id) {
                 self.discard_tab(index);
@@ -2378,6 +2384,7 @@ impl WebWindow {
             self.set_status(&format!("拒绝权限请求（拿不到站点地址）：{}", kind.label()));
             return;
         }
+        tracing::debug!("权限请求：{origin} {} ", kind.label());
         if self.permissions.borrow().is_allowed(origin, kind) {
             self.engine.borrow_mut().respond_permission(request_id, true);
             return;
@@ -3012,6 +3019,7 @@ impl WebWindow {
             EngineEvent::FindResult { tab, matches } => {
                 tracing::debug!("find result: tab={tab} matches={matches} active={}", self.active.get());
                 if self.index_of_engine_tab(*tab) == Some(self.active.get()) {
+                    tracing::debug!("find: 共 {matches} 处");
                     let text = match *matches {
                         u32::MAX => "超过 1000 处".to_string(),
                         0 => "无匹配".to_string(),

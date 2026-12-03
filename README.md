@@ -67,6 +67,11 @@
 - 两者通过 unix socket 控制面交换窗口列表与工作区状态
 - 空闲 CPU = 0，30 个单元测试，clippy 干净
 
+> **仓库现在有四个"日常软件"**：桌面（合成器 + Shell）、终端（`mojia-terminal`）、
+> 文件管理器（`mojia-files`）、浏览器（`mojia-web`，W0–W6 已收口）。
+> `cargo test --workspace` 现在是 **866 个测试**；`mojia-web` 的端到端验收脚本是
+> `python3 scripts/web-acceptance.py`（无头 Xvfb，19/19）。
+
 ```bash
 sh scripts/setup-deps.sh    # 一次性：编译系统缺失的 gtk4-layer-shell 到 ~/.local/mojia
 . scripts/env.sh
@@ -74,7 +79,7 @@ cargo build
 
 # 起会话：合成器 + Shell + 输入法（同一个 target/，自动拉起 mojia-ime-wayland）
 MOJIA_MOD_KEY=ctrl ./target/debug/mojia-session
-cargo test --workspace        # 桌面 + 输入法，487 个测试
+cargo test --workspace        # 桌面 + 输入法 + 终端 + 文件管理器 + 浏览器，866 个测试
 ```
 
 ![M2](docs/images/m2-shell.png)
