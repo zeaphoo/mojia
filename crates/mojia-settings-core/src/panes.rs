@@ -331,6 +331,42 @@ const PRINTER_SECTIONS: &[SectionDef] = &[
     ),
 ];
 
+const A11Y_SECTIONS: &[SectionDef] = &[
+    SectionDef::new(
+        "seeing",
+        "视觉",
+        "Seeing",
+        "光标相关。更大字号在「外观 → 字体缩放」（同一个 text-scaling-factor，不重复造）。",
+        "Cursor settings. Larger text lives in Appearance (same text-scaling-factor).",
+    ),
+    SectionDef::info(
+        "not-yet",
+        "还没做",
+        "Not Yet",
+        "高对比度、屏幕阅读器（AT-SPI/Orca）、鼠标键/停留点击都需要 Shell 或合成器先消费这些键，\
+         这一页不摆点了没反应的开关。",
+        "High contrast, screen reader, mouse keys and dwell click need shell/compositor support \
+         first, so no dead switches here.",
+    ),
+];
+
+const USERS_SECTIONS: &[SectionDef] = &[
+    SectionDef::info(
+        "account",
+        "账户",
+        "Account",
+        "来自 accountsservice 的只读信息（改姓名/头像要 polkit 授权，Mojia 还没有 polkit agent）。",
+        "Read-only accountsservice data; editing needs polkit, which Mojia does not have yet.",
+    ),
+    SectionDef::info(
+        "password",
+        "密码",
+        "Password",
+        "改密码拉起系统的 passwd（setuid + PAM 对话），我们一行凭据代码都不碰。",
+        "Changing the password spawns passwd so PAM handles the dialogue.",
+    ),
+];
+
 const PRIVACY_SECTIONS: &[SectionDef] = &[
     SectionDef::info(
         "trash",
@@ -530,10 +566,11 @@ pub static PANES: &[PaneDef] = &[
         PRINTER_SECTIONS),
 
     // ---- 系统 ----------------------------------------------------------
-    planned!("S4", "a11y", PaneGroup::System, "preferences-desktop-accessibility-symbolic",
-        "无障碍", "Accessibility", "屏幕阅读器、放大镜、虚拟键盘、粘滞键。",
-        "Screen reader, magnifier, on-screen keyboard and sticky keys.",
-        ["accessibility", "a11y", "zoom", "screen reader", "无障碍", "放大镜", "屏幕阅读器"]),
+    ready!("a11y", PaneGroup::System, "preferences-desktop-accessibility-symbolic",
+        "无障碍", "Accessibility", "光标大小与闪烁；大字在「外观」。",
+        "Cursor size and blinking; large text lives in Appearance.",
+        ["a11y", "accessibility", "cursor", "blink", "无障碍", "光标", "闪烁"],
+        A11Y_SECTIONS),
     ready!("privacy", PaneGroup::System, "preferences-system-privacy-symbolic",
         "隐私与安全", "Privacy & Security", "回收站与最近使用记录；锁屏指向「电源」。",
         "Trash and recent files; screen lock is in Power.",
@@ -544,10 +581,11 @@ pub static PANES: &[PaneDef] = &[
         "Session language and time zone (next login) plus current system values.",
         ["region", "locale", "language", "timezone", "区域", "语言", "时区", "格式"],
         REGION_SECTIONS),
-    planned!("S4", "users", PaneGroup::System, "system-users-symbolic",
-        "用户", "Users", "账户、头像、密码。需要 polkit/accountsservice。",
-        "Accounts, avatars and passwords. Requires polkit/accountsservice.",
-        ["user", "account", "password", "avatar", "用户", "账户", "密码", "头像"]),
+    ready!("users", PaneGroup::System, "system-users-symbolic",
+        "用户", "Users", "当前账户信息（只读）+ 用系统 passwd 改密码。",
+        "Current account info (read-only) plus password change via passwd.",
+        ["user", "account", "password", "avatar", "用户", "账户", "密码", "头像"],
+        USERS_SECTIONS),
     ready!("datetime", PaneGroup::System, "preferences-system-time-symbolic",
         "日期与时间", "Date & Time", "顶栏时钟显示什么（12/24 小时、秒、日期、星期）。",
         "What the top bar clock shows: 12/24-hour, seconds, date, weekday.",
@@ -661,9 +699,9 @@ mod tests {
         assert_eq!(
             ids,
             vec![
-                "about", "appearance", "apps", "bluetooth", "datetime", "desktop", "ime",
-                "keyboard", "multitasking", "network", "notifications", "power", "printers",
-                "privacy", "region", "search", "sound", "storage"
+                "a11y", "about", "appearance", "apps", "bluetooth", "datetime", "desktop",
+                "ime", "keyboard", "multitasking", "network", "notifications", "power",
+                "printers", "privacy", "region", "search", "sound", "storage", "users"
             ]
         );
     }

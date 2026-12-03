@@ -427,11 +427,11 @@ mojia-settings
 | 系统 | `a11y` | 无障碍 | S4 | `org.gnome.desktop.a11y.*` |
 | | `privacy` | 隐私与安全 | **✅ S2**（回收站 + 最近使用） | 本机 Trash 目录 + `recently-used.xbel` |
 | | `region` | 区域与语言 | **✅ S3** | `org.mojia.session` 的 `language` / `timezone`，会话启动器导出 LANG/TZ |
-| | `users` | 用户 | S4 | accountsservice + polkit |
+| | `users` | 用户 | **✅ S4**（只读信息 + `passwd`） | accountsservice（gdbus，只读） |
 | | `datetime` | 日期与时间 | **✅ S0** | `org.gnome.desktop.interface.clock-*` |
 | | `about` | 系统信息 | **✅ S0** | `/proc`、GTK、ctl 快照 |
 
-> **18 / 25 实装**（打印机与隐私已经补上，见 §26 / §27）。剩下 7 个不是没排期，
+> **20 / 25 实装**（§26–§29：打印机、隐私、用户、无障碍）。剩下 4 个不是没排期，
 > 而是前置件还不存在（做了就是摆设）——每个都写清了卡在哪儿：§25。
 
 > 体量：约 4.9k 行（含测试）。S2 之后每加一个面板都是"一个文件 + 一个 section"，
@@ -1150,19 +1150,18 @@ GNOME 的区域面板调 `localectl set-locale` / `timedatectl set-timezone`，�
 
 ---
 
-## 25. 剩下的面板：卡在什么上（还剩 7 个）
+## 25. 剩下的面板：卡在什么上（还剩 4 个）
 
 不是"不想做"，是**做了就是摆设**（违反 §2.3）。每个都写清楚前置件：
 
 | 面板 | 前置件 | 具体缺什么 |
 |---|---|---|
 | `display` 显示器 | comp：output-management + gamma | 分辨率/刷新率/旋转要先有 `zwlr_output_management_v1`（或被设置的私协议）；夜灯/色温要有 LUT（`wlr-gamma-control` 或渲染管线里做）。当前 comp 只有 winit 后端，没有 DRM 输出、没有 gamma 通道 |
-| `sharing` 共享 | gnome-remote-desktop（或自研 RDP）+ portal ScreenCast | 本机 `grdctl` 在但 `gnome-remote-desktop` 服务不在，也没有 ScreenCast portal 后端；面板只会显示"服务未安装" |
+| `sharing` 共享 | gnome-remote-desktop（或自研 RDP）+ portal ScreenCast | `grdctl` 在但 `gnome-remote-desktop` 服务不在，没有 ScreenCast portal 后端。**文件共享**那条路也试过：`net usershare add` 直接报 "You do not have permission to create a usershare"（本机用户在 `sambashare` 组之外，且 `usershares` 目录 0700 root）——面板只会显示"没权限" |
 | `color` 色彩 | comp：ICC LUT + colord 会话 helper | `colormgr` 能列设备/配置文件（本机有 AOC 的 EDID 配置文件），但 Wayland 下没人把 ICC 应用到输出上——分配了也不会有任何变化 |
 | `mouse` 鼠标和触控板 | comp：接 libinput | 指针加速/点按点击/自然滚动是 `libinput` 设备级配置；comp 只有 winit 后端，拿不到 libinput device |
-| `a11y` 无障碍 | 需要 Shell 自己消费 | `high-contrast` / `enable-animations` 由 GNOME Shell/Adwaita 消费，我们的面板是手写 CSS，开关不会真的改观感 |
-| `online-accounts` 在线账号 | Goa / Google API | 账号同步整体没做，列一个空列表没有意义 |
-| `users` 用户 | accountsservice + polkit | 改姓名/头像/密码都要授权，只读一页没有价值 |
+| `a11y` 的干涉类（高对比度/屏幕阅读器/鼠标键） | 需要 Shell 或合成器消费 | `high-contrast` 由 GNOME Shell/Adwaita 消费；Orca 要 AT-SPI；鼠标键/停留点击要在 comp 的输入分发里实现。光标大小/闪烁已经落地（§29） |
+| `online-accounts` 在线账号 | Goa / Google API | 按用户要求先不做 |
 
 > 顺序建议：**display 先做 comp 的 gamma**（夜灯 + 亮度 OSD 是用户每天感知最强的），
 > 再做 output-management；`color` 跟着 gamma 一起（同一张 LUT）；`mouse` 等 DRM 后端接
@@ -1232,3 +1231,52 @@ GNOME 的区域面板调 `localectl set-locale` / `timedatectl set-timezone`，�
 * `count_bookmarks` 用 `"<bookmark "`（带空格）计数——`<bookmark:application` 里也有
   `<bookmark`，带空格才不会多算；这条有测试守着。
 * `trash_stats_now()` 递归求大小但**不跟符号链接**（否则可能顺着链接绕到 `/`）。
+
+---
+
+## 28. S4 用户：账户信息 + 走系统的 passwd
+
+![用户](images/s4-settings-users.png)
+
+> 真机数据：`ubuntu`（管理员）、上次登录 2026-12-03 17:00、登录 415 次。
+
+### 28.1 只读 + 一个真动作
+
+| 段 | 内容 | 为什么这么做 |
+|---|---|---|
+| 账户 | 头像、全名、`@用户名`、账户类型、上次登录、登录次数 | accountsservice 的 `Properties.Get`（系统总线**读**不需要授权） |
+| 密码 | 「更改密码…」→ `mojia-terminal -e passwd` | 凭据一行都不经过我们：PAM 对话、强度检查、`pam_unix` 全由系统处理 |
+| 说明 | 为什么没有内嵌表单/编辑框 | 写 `RealName`/`IconFile`/`Password` 要 polkit（`change-own-user-data`），Mojia 还没有 polkit agent |
+
+### 28.2 两个实现细节
+
+1. **不用 `GetAll`**。它的输出是嵌套 GVariant
+   （`{'InputSources': <[{'xkb': 'us'}...]>}`），用字符串啃必错。改成每个属性一次
+   `Properties.Get`，输出永远是 `(<值>,)` 一种形状，解析函数在
+   `settings-core::accounts`（5 个单测，含"拒绝其它形状"）。
+2. **头像先看文件在不在**。`IconFile` 只是路径，本机的 `/home/ubuntu/.face` 已经被删了；
+   直接 `Picture::for_filename` 会得到一块空白。所以 `is_file()` 不成立就退回
+   `avatar-default-symbolic`。
+
+---
+
+## 29. S4 无障碍：光标
+
+![无障碍](images/s4-settings-a11y.png)
+
+### 29.1 只放真的会被消费的键
+
+| 键 | 谁消费 | 生效时机 |
+|---|---|---|
+| `cursor-size` | 会话启动器导出 `XCURSOR_SIZE` → comp 自绘光标；GTK 应用自己读 dconf | 下次登录 |
+| `cursor-blink` | GTK 的输入框（`GtkSettings` 监听 dconf） | 立即 |
+| `cursor-blink-time` | 同上（100–2500ms） | 立即 |
+
+这一批顺手把 `mojia-session` 的 `region_env` 改名成 `user_env`：它现在管的是
+"会话级环境"（`LANG` / `TZ` / `XCURSOR_SIZE`），不再只是区域。
+`parse_gvariant_string` 也跟着支持了裸数字（`i` 型键的输出是 `24` 不是 `'24'`）。
+
+### 29.2 明确不做的
+
+高对比度、屏幕阅读器（AT-SPI/Orca）、鼠标键/停留点击：都要 Shell 或合成器先消费
+对应的键。这一页里"还没做"那一段**只解释不摆开关**——点了没反应比没有更糟。

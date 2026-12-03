@@ -264,6 +264,34 @@ static STATIC_KEYS: &[KeyDef] = &[
         "Exported as TZ for this session only; system clock stays with timedatectl.",
         ["timezone", "tz", "time zone", "时区", "时间", "区域"]
     ),
+    // ---- 无障碍 › 视觉 ----------------------------------------------------
+    key_next!(
+        SCHEMA_INTERFACE,
+        "a11y.cursor-size", "a11y", "seeing", "cursor-size",
+        ValueType::Int { min: 16, max: 96, step: 8 }, DefaultValue::Int(24),
+        &[AppliedBy::Session, AppliedBy::GtkApps],
+        "光标大小", "Cursor Size",
+        "会话启动器导出 XCURSOR_SIZE，合成器自绘的光标和所有 GTK 应用都用它。",
+        "The session exports XCURSOR_SIZE for the compositor and GTK apps.",
+        ["cursor", "pointer", "size", "光标", "大小", "鼠标", "无障碍"]
+    ),
+    key!(
+        "a11y.cursor-blink", "a11y", "seeing", "cursor-blink",
+        ValueType::Bool, DefaultValue::Bool(true), &[AppliedBy::GtkApps],
+        "光标闪烁", "Blinking Cursor",
+        "输入框里的光标是否闪。所有 GTK 应用立即生效。",
+        "Whether the text cursor blinks in GTK apps.",
+        ["cursor", "blink", "光标", "闪烁", "输入框", "无障碍"]
+    ),
+    key!(
+        "a11y.cursor-blink-time", "a11y", "seeing", "cursor-blink-time",
+        ValueType::Int { min: 100, max: 2500, step: 100 }, DefaultValue::Int(1200),
+        &[AppliedBy::GtkApps],
+        "闪烁间隔", "Blink Interval",
+        "光标一次亮/灭的周期（毫秒）。光标闪烁关掉时这一项不生效。",
+        "Blink period in milliseconds; ignored while blinking is off.",
+        ["cursor", "blink", "interval", "光标", "闪烁", "间隔", "毫秒"]
+    ),
     // ---- 外观 › 主题 ------------------------------------------------------
     key!(
         "appearance.color-scheme", "appearance", "theme", "color-scheme",

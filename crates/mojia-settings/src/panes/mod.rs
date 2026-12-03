@@ -6,6 +6,7 @@
 //! * 没接上的选项不显示（不做摆设开关）
 
 pub mod about;
+pub mod a11y;
 pub mod apps;
 pub mod bluetooth;
 pub mod appearance;
@@ -22,6 +23,7 @@ pub mod privacy;
 pub mod region;
 pub mod search;
 pub mod sound;
+pub mod users;
 pub mod storage;
 
 use crate::widget::Ctx;
@@ -29,6 +31,7 @@ use crate::widget::Ctx;
 pub fn build(id: &str, ctx: &Ctx) -> Option<gtk::ScrolledWindow> {
     match id {
         "apps" => Some(apps::build(ctx)),
+        "a11y" => Some(a11y::build(ctx)),
         "appearance" => Some(appearance::build(ctx)),
         "desktop" => Some(desktop::build(ctx)),
         "bluetooth" => Some(bluetooth::build(ctx)),
@@ -43,6 +46,7 @@ pub fn build(id: &str, ctx: &Ctx) -> Option<gtk::ScrolledWindow> {
         "privacy" => Some(privacy::build(ctx)),
         "region" => Some(region::build(ctx)),
         "search" => Some(search::build(ctx)),
+        "users" => Some(users::build(ctx)),
         "sound" => Some(sound::build(ctx)),
         "storage" => Some(storage::build(ctx)),
         "about" => Some(about::build(ctx)),

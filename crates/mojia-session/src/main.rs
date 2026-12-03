@@ -21,7 +21,7 @@ use std::{
 };
 
 mod ime;
-mod region_env;
+mod user_env;
 
 use tracing::{info, warn};
 
@@ -44,14 +44,14 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     setup_environment(&socket);
 
-    // 区域设置：设置中心写 org.mojia.session，这里把它变成进程环境。
-    // 必须在起合成器之前，否则 Shell 里的时钟不会用新时区。
-    let regional = region_env::load();
-    for (key, value) in &regional {
+    // 会话级环境：语言/时区（org.mojia.session）+ 光标大小（org.gnome.desktop.interface）。
+    // 必须在起合成器之前，否则 Shell 里的时钟不会用新时区、光标不会是新的尺寸。
+    let user_env = user_env::load();
+    for (key, value) in &user_env {
         set(key, value);
     }
-    if regional.is_empty() {
-        info!("区域设置：跟随系统（未设置 LANG/TZ 覆盖）");
+    if user_env.is_empty() {
+        info!("会话环境：跟随系统（未设置 LANG/TZ/XCURSOR_SIZE 覆盖）");
     }
 
     if args.nested {
@@ -60,7 +60,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         // 我们这个临时 compositor（实测每秒一次重连），既不干净也没意义。
         info!("nested 模式：跳过 D-Bus/systemd 环境导入（避免影响宿主会话）");
     } else {
-        import_activation_environment(&socket, &regional);
+        import_activation_environment(&socket, &user_env);
     }
 
     let compositor = resolve_compositor(&args.compositor);
@@ -186,7 +186,7 @@ fn set(key: &str, value: &str) {
 }
 
 /// 把关键变量导入 D-Bus 激活环境与 systemd user manager
-fn import_activation_environment(socket: &str, regional: &[(&'static str, String)]) {
+fn import_activation_environment(socket: &str, user_env: &[(&'static str, String)]) {
     let mut vars = vec![
         "WAYLAND_DISPLAY",
         "XDG_CURRENT_DESKTOP",
@@ -196,7 +196,7 @@ fn import_activation_environment(socket: &str, regional: &[(&'static str, String
         "GDK_BACKEND",
     ];
     // 只导入真的设了的：没设的变量要留给宿主/系统默认
-    vars.extend(regional.iter().map(|(key, _)| *key));
+    vars.extend(user_env.iter().map(|(key, _)| *key));
 
     // D-Bus 激活环境：portal / 通知 / GApplication 全靠它
     let result = Command::new("dbus-update-activation-environment")

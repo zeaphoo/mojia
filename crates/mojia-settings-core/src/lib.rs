@@ -10,6 +10,7 @@
 //!
 //! 设计文档：[docs/22-settings-plan.md](../../docs/22-settings-plan.md)
 
+pub mod accounts;
 pub mod catalog;
 pub mod diagnostics;
 pub mod ime;
