@@ -58,7 +58,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     state.shell_token = Mojia::generate_shell_token();
     std::env::set_var("MOJIA_SHELL_TOKEN", &state.shell_token);
 
-    backend::winit::init(&mut event_loop, &mut state)?;
+    if args.drm {
+        backend::drm::init(&mut event_loop, &mut state)?;
+    } else {
+        backend::winit::init(&mut event_loop, &mut state)?;
+    }
 
     // ---- Shell 控制面（unix socket + 行分隔 JSON）----
     let (request_tx, request_rx) = smithay::reexports::calloop::channel::channel::<ipc::Request>();
@@ -182,6 +186,8 @@ pub struct Args {
     pub drm_check: bool,
     /// `--drm-takeover`：接管输出并做页翻转（必须跑在自己的 VT 上）
     pub drm_takeover: bool,
+    /// `--drm`：用 DRM/KMS 后端起合成器（必须跑在自己的 VT 上）
+    pub drm: bool,
 }
 
 impl Args {
@@ -198,6 +204,7 @@ impl Args {
             _nested: false,
             drm_check: false,
             drm_takeover: false,
+            drm: false,
         };
 
         let mut args = args.peekable();
@@ -215,6 +222,7 @@ impl Args {
                            --nested             使用嵌套后端（M1 唯一后端，显式声明用）\n  \
                            --drm-check          DRM 自检：会话/设备/输出（只读，不接管屏幕）\n  \
                            --drm-takeover       接管输出 + 页翻转（只在自己的 VT 上跑！）\n  \
+                           --drm                用 DRM/KMS 后端起合成器（自己的 VT，暂无输入）\n  \
                            -h, --help           显示帮助"
                     );
                     std::process::exit(0);
@@ -234,6 +242,7 @@ impl Args {
                 "--nested" => parsed._nested = true,
                 "--drm-check" => parsed.drm_check = true,
                 "--drm-takeover" => parsed.drm_takeover = true,
+                "--drm" => parsed.drm = true,
                 other => return Err(format!("未知参数: {other}").into()),
             }
         }

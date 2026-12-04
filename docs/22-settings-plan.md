@@ -2113,3 +2113,49 @@ CRTC+plane+connector，并带 damage），不依赖 Drop 兜底。冒烟测试�
 3. udev 热插拔 + 多输出；
 4. libinput 输入（现在只有 winit 后端有输入来源）；
 5. 有 master 之后：夜灯换成真 gamma LUT（`drmModeCrtcSetGamma`），`color` 面板可落地。
+
+---
+
+## 45. 第三阶段第一刀：`mojia-comp --drm`（合成器真的用 DRM 出图）
+
+能力验证完之后，把 DRM 接进合成器本体：
+
+```bash
+# tty3 上（普通用户）
+./target/debug/mojia-comp --drm --shell --command gtk4-demo
+```
+
+### 45.1 做了什么
+
+| 步骤 | 说明 |
+|---|---|
+| 会话 | `LibSeatSession` 的 notifier **直接插进合成器的事件循环**；Enable/Disable → resume/pause |
+| 设备 | 只能由会话交设备（`OpenMode::Session`），拿不到 master 就直接报错 |
+| 输出 | `Output::new` + `create_global` + `map_output`，mode 来自 DRM（含刷新率），`Transform::Normal` |
+| dmabuf | `init_dmabuf` 从 winit 后端提到 `backend/mod.rs`，两个后端共用 |
+| 帧 | DRM 的 notifier 插进事件循环：**vblank 到达且 `state.needs_redraw` 时才渲染**（空闲 0 帧/秒） |
+| 首帧 | 主动渲染一次并 commit（vblank 来源于页翻转，不先翻一次就永远等不到事件） |
+| resume | VT 切回来立刻重绘一帧（暂停期间没有翻转，也就没有 vblank） |
+| 光标 | 自带箭头（还没有输入，见下） |
+
+渲染路径就是把 winit 那段换成"渲染进 EGL window surface"：
+
+```
+scene_elements(...) → OutputDamageTracker::render_output → swap_buffers
+   → lock_front_buffer → framebuffer_from_dmabuf → PlaneState
+   → 首帧 commit / 之后 page_flip
+```
+
+### 45.2 现在**没有输入**
+
+libinput 还没接，所以键盘鼠标都不工作。这一版的意义是"**能看见**"：Shell 面板、
+Dock、`--command` 起的窗口都能画出来，验证的是渲染与合成链路，不是交互。
+
+### 45.3 还没做（按顺序）
+
+1. **libinput**（`backend_udev` 已经打开，需要把设备事件喂给现有 `Seat`）；
+2. 热插拔（udev monitor 已经在 `DrmManager` 里，但要接 `UdevEvent`）；
+3. 多输出；
+4. damage 跟踪（现在是 `age = 0` 整屏重绘）；
+5. 截图（`capture_region` 暂时返回 Err）；
+6. 有 master 之后：夜灯换真 gamma LUT（`drmModeCrtcSetGamma`）。

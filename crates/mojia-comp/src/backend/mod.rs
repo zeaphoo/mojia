@@ -39,6 +39,45 @@ pub trait BackendHandle {
     ) -> Result<(), String>;
 }
 
+/// 注册 linux-dmabuf 全局（winit 与 DRM 后端共用）。
+pub(crate) fn init_dmabuf(
+    renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
+    display_handle: &smithay::reexports::wayland_server::DisplayHandle,
+) -> (
+    smithay::wayland::dmabuf::DmabufState,
+    smithay::wayland::dmabuf::DmabufGlobal,
+    Option<smithay::wayland::dmabuf::DmabufFeedback>,
+) {
+    use smithay::{
+        backend::egl::EGLDevice,
+        backend::renderer::ImportDma,
+        wayland::dmabuf::{DmabufFeedbackBuilder, DmabufState},
+    };
+    use tracing::warn;
+
+    let feedback = EGLDevice::device_for_display(renderer.egl_context().display())
+        .and_then(|device| device.try_get_render_node())
+        .map_err(|err| warn!(?err, "无法获取 EGL 渲染节点，dmabuf 退回 v3"))
+        .ok()
+        .flatten()
+        .and_then(|node| {
+            let formats = renderer.dmabuf_formats();
+            DmabufFeedbackBuilder::new(node.dev_id(), formats)
+                .build()
+                .map_err(|err| warn!(?err, "构建 dmabuf feedback 失败，退回 v3"))
+                .ok()
+        });
+
+    let mut dmabuf_state = DmabufState::new();
+    let global = match feedback.clone() {
+        Some(feedback) => dmabuf_state
+            .create_global_with_default_feedback::<crate::state::Mojia>(display_handle, &feedback),
+        None => dmabuf_state
+            .create_global::<crate::state::Mojia>(display_handle, renderer.dmabuf_formats()),
+    };
+    (dmabuf_state, global, feedback)
+}
+
 /// 一帧截图的像素数据
 pub struct CaptureFrame {
     pub pixels: Vec<u8>,

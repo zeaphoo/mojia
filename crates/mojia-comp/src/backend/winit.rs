@@ -5,7 +5,6 @@ use std::{cell::RefCell, error::Error, rc::Rc, time::Duration};
 use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
-        egl::EGLDevice,
         renderer::{
             damage::OutputDamageTracker,
             element::{solid::SolidColorRenderElement, AsRenderElements, Kind},
@@ -17,7 +16,7 @@ use smithay::{
     output::{Mode, Output, PhysicalProperties, Scale as OutputScale, Subpixel},
     reexports::calloop::EventLoop,
     utils::{Rectangle, Scale, Transform},
-    wayland::dmabuf::{DmabufFeedback, DmabufFeedbackBuilder, DmabufGlobal, DmabufState, ImportNotifier},
+    wayland::dmabuf::ImportNotifier,
 };
 use tracing::{info, warn};
 
@@ -251,34 +250,6 @@ impl BackendHandle for WinitHandle {
 }
 
 /// 建立 dmabuf 全局：优先用带 feedback 的 v4（Mesa 需要），失败则退回 v3。
-fn init_dmabuf(
-    renderer: &mut GlesRenderer,
-    display_handle: &smithay::reexports::wayland_server::DisplayHandle,
-) -> (DmabufState, DmabufGlobal, Option<DmabufFeedback>) {
-    let feedback = EGLDevice::device_for_display(renderer.egl_context().display())
-        .and_then(|device| device.try_get_render_node())
-        .map_err(|err| warn!(?err, "无法获取 EGL 渲染节点，dmabuf 退回 v3"))
-        .ok()
-        .flatten()
-        .and_then(|node| {
-            let formats = renderer.dmabuf_formats();
-            DmabufFeedbackBuilder::new(node.dev_id(), formats)
-                .build()
-                .map_err(|err| warn!(?err, "构建 dmabuf feedback 失败，退回 v3"))
-                .ok()
-        });
-
-    let mut dmabuf_state = DmabufState::new();
-    let global = match feedback.clone() {
-        Some(feedback) => {
-            dmabuf_state.create_global_with_default_feedback::<crate::state::Mojia>(display_handle, &feedback)
-        }
-        None => dmabuf_state.create_global::<crate::state::Mojia>(display_handle, renderer.dmabuf_formats()),
-    };
-
-    (dmabuf_state, global, feedback)
-}
-
 pub fn init(
     event_loop: &mut EventLoop<'static, Mojia>,
     state: &mut Mojia,
@@ -317,7 +288,8 @@ pub fn init(
     {
         let mut backend_ref = backend.borrow_mut();
         let renderer = backend_ref.renderer();
-        let (dmabuf_state, dmabuf_global, dmabuf_feedback) = init_dmabuf(renderer, &state.display_handle);
+        let (dmabuf_state, dmabuf_global, dmabuf_feedback) =
+            crate::backend::init_dmabuf(renderer, &state.display_handle);
         // 注意：wl_drm（ImportEgl::bind_wl_display）需要 smithay 的 use_system_lib 特性，
         // 且只对老 Mesa 客户端有用；现代客户端走 linux-dmabuf 即可。
         state.dmabuf_state = dmabuf_state;

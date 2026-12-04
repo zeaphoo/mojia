@@ -19,6 +19,8 @@
 //!   所以自检里 `crtc=-` 是正常的，不是 bug。
 
 use std::collections::HashMap;
+
+use tracing::info;
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Arc;
 
@@ -718,6 +720,18 @@ pub fn takeover(seat: &str) -> Result<(), String> {
 struct FrameSource {
     surface: Arc<gbm::Surface<()>>,
     egl_surface: EGLSurface,
+    /// 会话被挂起（VT 切走）时停止出帧
+    paused: Option<std::rc::Rc<std::cell::Cell<bool>>>,
+}
+
+impl FrameSource {
+    fn set_paused(&mut self, flag: std::rc::Rc<std::cell::Cell<bool>>) {
+        self.paused = Some(flag);
+    }
+
+    fn is_paused(&self) -> bool {
+        self.paused.as_ref().map(|flag| flag.get()).unwrap_or(false)
+    }
 }
 
 impl FrameSource {
@@ -767,7 +781,7 @@ impl FrameSource {
         }
         .map_err(|err| format!("EGLSurface 失败：{err}"))?;
 
-        Ok(Self { surface, egl_surface })
+        Ok(Self { surface, egl_surface, paused: None })
     }
 
     /// 渲染一帧纯色并把它翻到前缓冲；返回的 `GbmBuffer` 要活到翻转之后。
@@ -891,5 +905,445 @@ pub fn check(seat: &str) -> Result<(), String> {
     }
     println!("Note: crtc=- is expected without DRM master.");
     println!("Next step: mojia-comp --drm-takeover (on your own VT) to modeset + page flip.");
+    Ok(())
+}
+
+// ===========================================================================
+// 第三阶段：把 DRM 接进合成器本体（`mojia-comp --drm`）
+// ===========================================================================
+
+const CLEAR_COLOR: [f32; 4] = [0.055, 0.059, 0.078, 1.0];
+
+/// 一个正在被合成的输出。
+struct DrmRuntime {
+    renderer: GlesRenderer,
+    gbm: GbmDevice<Arc<OwnedFd>>,
+    drm: smithay::backend::drm::DrmDevice,
+    surface: smithay::backend::drm::DrmSurface,
+    source: FrameSource,
+    output: smithay::output::Output,
+    size: (u16, u16),
+    damage: smithay::backend::renderer::damage::OutputDamageTracker,
+    /// 是否已经做过 modeset（之后一律 page_flip）
+    flipped: bool,
+}
+
+impl DrmRuntime {
+    /// 渲染一帧并把它翻上屏。
+    fn render(&mut self, state: &mut crate::state::Mojia) -> Result<(), String> {
+        use smithay::{
+            backend::{
+                allocator::dmabuf::AsDmabuf,
+                renderer::{element::AsRenderElements, Bind},
+            },
+            utils::{Physical, Rectangle, Scale, Size, Transform},
+        };
+
+        // 会话被挂起（VT 切走）时什么都不画
+        if self.source.is_paused() {
+            return Ok(());
+        }
+
+        let output = self.output.clone();
+        let output_geo = state
+            .space
+            .output_geometry(&output)
+            .ok_or_else(|| "输出没有几何".to_string())?;
+        let scale = Scale::from(1.0);
+        let now = std::time::Instant::now();
+
+        let cursor_pos = state
+            .seat
+            .get_pointer()
+            .map(|pointer| pointer.current_location())
+            .unwrap_or_default();
+        let cursor_location = (cursor_pos.to_physical(scale)
+            - state.pointer_element.hotspot().to_f64())
+        .to_i32_round();
+
+        let mut custom: Vec<crate::draws::CustomRenderElements<GlesRenderer>> = Vec::new();
+        custom.extend(state.pointer_element.render_elements(
+            &mut self.renderer,
+            cursor_location,
+            scale,
+            1.0,
+        ));
+
+        let elements = crate::scene::scene_elements(
+            &mut self.renderer,
+            &output,
+            output_geo,
+            scale,
+            state,
+            |window| state.window_transform(window, now),
+            custom,
+        );
+
+        // SAFETY: 主线程独占这个 context
+        unsafe {
+            self.renderer
+                .egl_context()
+                .make_current_with_surface(&self.source.egl_surface)
+                .map_err(|err| format!("make_current 失败：{err}"))?;
+        }
+        {
+            let mut target = self
+                .renderer
+                .bind(&mut self.source.egl_surface)
+                .map_err(|err| format!("绑定 EGL 表面失败：{err}"))?;
+            // age = 0：每帧整屏重绘（damage 跟踪留给后面优化）
+            let result = self
+                .damage
+                .render_output(&mut self.renderer, &mut target, 0, &elements, CLEAR_COLOR)
+                .map_err(|err| format!("渲染失败：{err}"))?;
+            result.sync.wait().map_err(|err| format!("等待渲染完成失败：{err}"))?;
+        }
+
+        // swap 之前再确认一次 current（finish 里的 cleanup 可能切走，§42/§43）
+        // SAFETY: 同上
+        unsafe {
+            self.renderer
+                .egl_context()
+                .make_current_with_surface(&self.source.egl_surface)
+                .map_err(|err| format!("swap 前 make_current 失败：{err}"))?;
+        }
+        self.source
+            .egl_surface
+            .swap_buffers(None)
+            .map_err(|err| format!("swap_buffers 失败：{err}"))?;
+
+        // SAFETY: 刚 swap 过，同一时刻只有一块前缓冲被 lock
+        let bo = unsafe { self.source.surface.lock_front_buffer() }
+            .map_err(|err| format!("lock_front_buffer 失败：{err}"))?;
+        let buffer = GbmBuffer::from_bo(bo, true);
+        let dmabuf = buffer.export().map_err(|err| format!("导出 dmabuf 失败：{err}"))?;
+        let framebuffer = smithay::backend::drm::gbm::framebuffer_from_dmabuf(
+            self.drm.device_fd(),
+            &self.gbm,
+            &dmabuf,
+            true,
+            true,
+        )
+        .map_err(|err| format!("framebuffer_from_dmabuf 失败：{err}"))?;
+
+        let (width, height) = self.size;
+        let plane = smithay::backend::drm::PlaneState {
+            handle: self.surface.plane(),
+            config: Some(smithay::backend::drm::PlaneConfig {
+                src: Rectangle::from_size(Size::<f64, smithay::utils::Buffer>::from((
+                    f64::from(width),
+                    f64::from(height),
+                ))),
+                dst: Rectangle::from_size(
+                    Size::<i32, Physical>::from((i32::from(width), i32::from(height))),
+                ),
+                transform: Transform::Normal,
+                alpha: 1.0,
+                damage_clips: None,
+                fb: *framebuffer.as_ref(),
+                fence: None,
+            }),
+        };
+
+        let result = if self.flipped {
+            self.surface.page_flip([plane], true)
+        } else {
+            self.surface.commit([plane], true)
+        };
+        result.map_err(|err| format!("提交帧失败：{err}"))?;
+        self.flipped = true;
+        state.needs_redraw = false;
+        Ok(())
+    }
+}
+
+/// 给 `state.backend` 用的句柄。
+struct DrmHandle {
+    runtime: std::rc::Rc<std::cell::RefCell<DrmRuntime>>,
+}
+
+impl crate::backend::BackendHandle for DrmHandle {
+    fn request_repaint(&self) {
+        // 帧由 vblank 驱动：这里不需要做事（`mark_dirty` 已经置了 needs_redraw）
+    }
+
+    fn import_dmabuf(
+        &self,
+        dmabuf: &smithay::backend::allocator::dmabuf::Dmabuf,
+        notifier: smithay::wayland::dmabuf::ImportNotifier,
+    ) {
+        use smithay::backend::renderer::ImportDma;
+        let Ok(mut runtime) = self.runtime.try_borrow_mut() else {
+            notifier.failed();
+            return;
+        };
+        match runtime.renderer.import_dmabuf(dmabuf, None) {
+            Ok(_) => {
+                let _ = notifier.successful::<crate::state::Mojia>();
+            }
+            Err(err) => {
+                tracing::warn!(%err, "导入客户端 dmabuf 失败");
+                notifier.failed();
+            }
+        }
+    }
+
+    fn capture_region(
+        &self,
+        _state: &mut crate::state::Mojia,
+        _region: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
+    ) -> Result<crate::backend::CaptureFrame, String> {
+        Err("DRM 后端暂不支持截图（先把桌面跑起来）".into())
+    }
+
+    fn capture_region_to_dmabuf(
+        &self,
+        _state: &mut crate::state::Mojia,
+        _region: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
+        _dmabuf: &smithay::backend::allocator::dmabuf::Dmabuf,
+    ) -> Result<(), String> {
+        Err("DRM 后端暂不支持截图（先把桌面跑起来）".into())
+    }
+}
+
+/// `mojia-comp --drm`：用 DRM/KMS 起一个真正的会话。
+///
+/// 必须在自己的 VT 上跑（`Ctrl+Alt+F3` 登录后执行）。**没有输入支持**（libinput 还没接），
+/// 所以这一版的用法是 `--shell --command <程序>`：能看见桌面，但暂时没法用鼠标键盘操作。
+pub fn init(
+    event_loop: &mut smithay::reexports::calloop::EventLoop<'static, crate::state::Mojia>,
+    state: &mut crate::state::Mojia,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use smithay::{
+        backend::session::{Event as SessionEvent, Session},
+        output::{Mode as OutputMode, Output, PhysicalProperties, Scale as OutputScale, Subpixel},
+        utils::Transform,
+    };
+
+    let seat = std::env::var("MOJIA_SEAT").unwrap_or_else(|_| "seat0".into());
+
+    // ---- 1) 会话：notifier 直接插进合成器的事件循环（pause/resume 也在这里）----
+    let (mut session, notifier) =
+        LibSeatSession::new().map_err(|err| format!("libseat 会话创建失败：{err}"))?;
+    let paused = std::rc::Rc::new(std::cell::Cell::new(false));
+    let paused_for_page_flip = paused.clone();
+    let paused_for_events = paused.clone();
+    // runtime 在设备打开之后才建好；会话事件里通过这个槽位触发一次重绘
+    let runtime_slot: std::rc::Rc<
+        std::cell::RefCell<Option<std::rc::Rc<std::cell::RefCell<DrmRuntime>>>>,
+    > = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let slot_for_events = runtime_slot.clone();
+    event_loop
+        .handle()
+        .insert_source(notifier, move |event, _, state| match event {
+            SessionEvent::ActivateSession => {
+                info!("会话激活（resume）");
+                paused_for_events.set(false);
+                state.mark_dirty();
+                // VT 切回来之后必须立刻重画一帧（暂停期间没有页翻转，也就没有 vblank）
+                let runtime = slot_for_events.borrow().clone();
+                if let Some(runtime) = runtime {
+                    if let Ok(mut runtime) = runtime.try_borrow_mut() {
+                        if let Err(err) = runtime.render(state) {
+                            tracing::warn!(%err, "resume 后重绘失败");
+                        }
+                    }
+                }
+            }
+            SessionEvent::PauseSession => {
+                info!("会话被挂起（VT 切走）");
+                paused_for_events.set(true);
+            }
+        })
+        .map_err(|err| format!("插入会话事件源失败：{err}"))?;
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(800);
+    while !session.is_active() && std::time::Instant::now() < deadline {
+        event_loop.dispatch(Some(std::time::Duration::from_millis(50)), state)?;
+    }
+    if !session.is_active() {
+        return Err("会话没有激活：请在自己的 VT（Ctrl+Alt+F3 登录）上以普通用户运行".into());
+    }
+    info!("libseat 会话就绪");
+
+    // ---- 2) 打开 GPU 与输出 ----
+    let udev = UdevBackend::new(&seat).map_err(|err| format!("udev 后端创建失败：{err}"))?;
+    let path = udev
+        .device_list()
+        .map(|(_, path)| path.to_path_buf())
+        .next()
+        .ok_or("udev 里没有 GPU")?;
+
+    let fd = session
+        .open(&path, OFlags::RDWR | OFlags::CLOEXEC)
+        .map_err(|err| format!("会话打不开 {}：{err}", path.display()))?;
+    let master = acquire_master(&fd).is_ok() || is_master(&fd);
+    if !master {
+        return Err("拿不到 DRM master（VT 状态不对？Ctrl+Alt+F2 再切回来重试）".into());
+    }
+    let outputs = fd.try_clone().map(|clone| read_outputs(&Card(clone))).unwrap_or_default();
+    let target = outputs
+        .iter()
+        .find(|output| output.connected && output.crtc_handle.is_some() && output.mode.is_some())
+        .cloned()
+        .ok_or("没有已连接的输出")?;
+    let crtc = target.crtc_handle.ok_or("没有 CRTC")?;
+    let mode = target.mode.ok_or("没有模式")?;
+    let (width, height) = mode.size();
+    info!(
+        connector = %target.connector,
+        width,
+        height,
+        refresh = mode.vrefresh(),
+        "接管输出"
+    );
+
+    // ---- 3) DRM 设备 / GBM / 渲染器 ----
+    let drm_fd = DrmDeviceFd::new(DeviceFd::from(
+        fd.try_clone().map_err(|err| format!("dup fd 失败：{err}"))?,
+    ));
+    let (mut drm_device, drm_notifier) =
+        DrmDevice::new(drm_fd, false).map_err(|err| format!("DrmDevice 失败：{err}"))?;
+
+    let fd = Arc::new(fd);
+    let gbm = GbmDevice::new(fd.clone()).map_err(|err| format!("GbmDevice 失败：{err}"))?;
+    // SAFETY: 主线程独占；gbm 活得比 display 久
+    let display = unsafe { EGLDisplay::new(gbm.clone()) }
+        .map_err(|err| format!("EGLDisplay(GBM) 失败：{err}"))?;
+    let gl_attributes = smithay::backend::egl::context::GlAttributes {
+        version: (3, 0),
+        profile: None,
+        debug: false,
+        vsync: false,
+    };
+    let context = EGLContext::new_with_config(
+        &display,
+        gl_attributes,
+        smithay::backend::egl::context::PixelFormatRequirements::_10_bit(),
+    )
+    .or_else(|_| {
+        EGLContext::new_with_config(
+            &display,
+            gl_attributes,
+            smithay::backend::egl::context::PixelFormatRequirements::_8_bit(),
+        )
+    })
+    .map_err(|err| format!("EGLContext 失败：{err}"))?;
+    let mut renderer =
+        unsafe { GlesRenderer::new(context) }.map_err(|err| format!("GlesRenderer 失败：{err}"))?;
+
+    // ---- 4) 输出（Wayland 客户端看到的那一个）----
+    let output_mode = OutputMode {
+        size: smithay::utils::Size::from((i32::from(width), i32::from(height))),
+        refresh: i32::try_from(mode.vrefresh() * 1000).unwrap_or(60_000),
+    };
+    let output = Output::new(
+        format!("mojia-drm-{}", target.connector),
+        PhysicalProperties {
+            // 物理尺寸（毫米）暂时留 0：EDID 里的厘米值不太可信，比例缩放用不到
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Mojia".into(),
+            model: target.connector.clone(),
+        },
+    );
+    let _global = output.create_global::<crate::state::Mojia>(&state.display_handle);
+    output.change_current_state(
+        Some(output_mode),
+        Some(Transform::Normal),
+        Some(OutputScale::Fractional(1.0)),
+        Some((0, 0).into()),
+    );
+    output.set_preferred(output_mode);
+    state.space.map_output(&output, (0, 0));
+
+    // ---- 5) dmabuf 全局（客户端要零拷贝）----
+    {
+        let (dmabuf_state, dmabuf_global, dmabuf_feedback) =
+            crate::backend::init_dmabuf(&mut renderer, &state.display_handle);
+        state.dmabuf_state = dmabuf_state;
+        state.dmabuf_global = Some(dmabuf_global);
+        state.dmabuf_feedback = dmabuf_feedback;
+    }
+
+    // ---- 6) 光标（还没有输入，先有个箭头）----
+    let cursor = crate::cursor::load_cursor(1);
+    state.pointer_element.set_buffer(cursor.buffer, cursor.hotspot);
+
+    // ---- 7) DRM surface + 一块复用的 gbm_surface ----
+    let surface = drm_device
+        .create_surface(crtc, mode, &[target.connector_handle])
+        .map_err(|err| format!("create_surface 失败：{err}"))?;
+    let mut gpu_shim = Gpu {
+        node: DrmNode::from_path(&path).map_err(|err| format!("不是 DRM 节点：{err}"))?,
+        path: Some(path.clone()),
+        gbm: gbm.clone(),
+        renderer,
+        drm: None,
+        drm_notifier: None,
+        outputs,
+        via_session: true,
+        master,
+        notes: Vec::new(),
+    };
+    let mut source = FrameSource::new(&mut gpu_shim, (width, height))?;
+    source.set_paused(paused_for_page_flip);
+    let damage = smithay::backend::renderer::damage::OutputDamageTracker::from_output(&output);
+
+    let runtime = std::rc::Rc::new(std::cell::RefCell::new(DrmRuntime {
+        renderer: gpu_shim.renderer,
+        gbm,
+        drm: drm_device,
+        surface,
+        source,
+        output: output.clone(),
+        size: (width, height),
+        damage,
+        flipped: false,
+    }));
+
+    state.backend = Some(std::rc::Rc::new(DrmHandle { runtime: runtime.clone() }));
+
+    // ---- 8) 让子进程默认连到我们 ----
+    std::env::set_var("WAYLAND_DISPLAY", &state.socket_name);
+
+    // ---- 9) vblank 驱动的帧循环 ----
+    let for_frames = runtime.clone();
+    event_loop
+        .handle()
+        .insert_source(drm_notifier, move |event, _, state| {
+            use smithay::backend::drm::DrmEvent;
+            match event {
+                DrmEvent::VBlank(_) => {
+                    // 只有真的脏了才重绘（空闲时保持 0 帧/秒）
+                    if !state.needs_redraw {
+                        return;
+                    }
+                    let mut runtime = match for_frames.try_borrow_mut() {
+                        Ok(runtime) => runtime,
+                        Err(_) => return,
+                    };
+                    if let Err(err) = runtime.render(state) {
+                        tracing::warn!(%err, "渲染帧失败");
+                    }
+                }
+                DrmEvent::Error(err) => tracing::warn!(%err, "DRM 事件错误"),
+            }
+        })
+        .map_err(|err| format!("插入 DRM 事件源失败：{err}"))?;
+
+    // 填槽位（resume 时要用）
+    *runtime_slot.borrow_mut() = Some(runtime.clone());
+
+    // 第一帧必须主动提交：vblank 事件来源于页翻转，不先翻一次就永远等不到事件
+    state.mark_dirty();
+    {
+        let mut runtime = runtime.borrow_mut();
+        if let Err(err) = runtime.render(state) {
+            return Err(format!("第一帧渲染失败：{err}").into());
+        }
+    }
+
+    info!("DRM 后端就绪（暂无输入支持）");
     Ok(())
 }
