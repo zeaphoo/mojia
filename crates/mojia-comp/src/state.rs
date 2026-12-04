@@ -124,6 +124,10 @@ pub struct Mojia {
     pub pointer_debug_ticks: u32,
     /// 指针统计（每秒清一次，用来诊断"光标乱飘 / 卡住不动"）
     pub pointer_stats: PointerStats,
+    /// 调试用：`MOJIA_CLICK_AT` 已经走了几拍
+    pub click_debug_ticks: u32,
+    /// 每秒按设备累计的指针位移（name → (次数, Σdx, Σdy)）
+    pub pointer_by_device: std::collections::HashMap<String, (u32, f64, f64)>,
     pub socket_name: OsString,
     pub display_handle: DisplayHandle,
 
@@ -382,6 +386,8 @@ impl Mojia {
             start_time,
             pointer_debug_ticks: 0,
             pointer_stats: PointerStats::default(),
+            click_debug_ticks: 0,
+            pointer_by_device: std::collections::HashMap::new(),
             display_handle: dh,
             space,
             loop_signal,

@@ -59,9 +59,12 @@ fn main() {
         Some(file) => {
             let file = std::sync::Mutex::new(file);
             tracing_subscriber::fmt()
-                .with_env_filter(filter)
+                .with_env_filter(filter.clone())
                 .with_writer(file)
                 .init();
+            // 用 warn 打一行：这样"Shell 日志到底有没有写进那个文件"一眼可查。
+            // （曾经出现过 Shell 侧一条日志都没有、只能靠猜的情况。）
+            tracing::warn!(filter = %filter, "Shell 日志已就绪");
         }
         None => tracing_subscriber::fmt().with_env_filter(filter).init(),
     }

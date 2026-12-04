@@ -136,6 +136,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 );
                 state.check_idle();
                 state.debug_pointer_tick();
+                state.debug_click_tick();
                 state.pointer_stats_tick();
             }
         })?;

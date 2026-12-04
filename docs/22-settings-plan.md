@@ -2889,3 +2889,45 @@ winit 后端没这个问题（它是先 `bind()` 再建元素），所以嵌套�
 - `window_never_drawn` 报警：`space` 里有窗口、画出来了，但 `rendered` 计数是 0。
   那个插入计数被我某次改动弄丢了（只剩 `contains` 没有 `insert`），已补回。
   它只影响自检的可信度，不影响画面。
+
+---
+
+## 64. "点工作区要等 3-5 秒" 和 "光标像撞墙"
+
+### 64.1 工作区按钮每次快照都被销毁重建
+
+`rebuild_workspaces()` 原来每次 `Panel::update()` 都把 4 个按钮全删了重造。
+而 `update()` 每次快照都会调（实测 0.67 次/秒）。GTK 的 `clicked` 需要 press 和
+release 落在**同一个按钮实例**上 —— 用户按下之后只要来一次快照，按钮就被销毁，
+这次点击直接丢掉。表现就是"点工作区图标没反应，得点好几次/等好几秒"。
+
+改成**增量更新**：`workspace_count` 不变就只 `add_css_class/remove_css_class`，
+按钮实例永远不销毁。
+
+验证手段也补上了：`MOJIA_CLICK_AT=x,y` 会在启动后第 2、4 秒注入两次真实的
+press/release 序列（这台机器没有 xdotool）。本地实测：
+
+```
+注入点击：按下 location=(40, 20)
+DEBUG mojia_shell::panel: 点击工作区指示 index=1
+DEBUG mojia_comp::wm: 切换工作区 from=0 to=1     ← 间隔 3ms
+```
+
+### 64.2 "一堵墙"：先分清是边界还是别的设备在推
+
+`指针统计（每秒）` 现在带上 `edge=(x_max, y_max, w, h)`，能看出到底撞在哪条边；
+另外按设备分开统计位移：
+
+```
+指针分设备统计（每秒） devices=["YICHIP Wireless Device Mouse: n=120 dx=+340 dy=-12",
+                                 "Kensington Eagle Trackball Mouse: n=8 dx=-95 dy=0"]
+```
+
+这台机器上有 **6 个带 pointer 能力的设备**（两个无线鼠标 + 一个轨迹球 + 键盘的
+鼠标接口 + 两个 Consumer Control）。如果 `dx` 出现反方向的一整段，那就是它在把
+光标往回拽。
+
+### 64.3 顺手：日志噪声降级
+
+`Dock 唤出判定` 每个指针事件都打一条 debug，实测 **283 条/秒**（60 秒的日志 5MB）。
+降到 `trace`。这类热路径日志本来就该是 trace。

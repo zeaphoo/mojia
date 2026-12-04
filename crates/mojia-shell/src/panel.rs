@@ -21,6 +21,8 @@ pub const PANEL_HEIGHT: i32 = 34;
 pub struct Panel {
     window: gtk::Window,
     workspaces: gtk::Box,
+    /// 工作区按钮（增量更新用：数量不变就只改 class，绝不重建）
+    ws_buttons: RefCell<Vec<gtk::Button>>,
     clock: gtk::Label,
     windows_button: gtk::MenuButton,
     windows_popover: gtk::Popover,
@@ -167,6 +169,7 @@ impl Panel {
         let panel = Rc::new(Panel {
             window,
             workspaces,
+            ws_buttons: RefCell::new(Vec::new()),
             clock,
             windows_button,
             windows_popover,
@@ -351,33 +354,51 @@ impl Panel {
             .set_tooltip_text(Some(&format!("窗口（{}）", snapshot.windows.len())));
     }
 
+    /// 更新工作区指示。
+    ///
+    /// **数量不变时只改 class，绝不重建按钮**：以前每次快照（实测 0.67 次/秒）
+    /// 都把按钮全销毁重建，用户按下鼠标到松开之间只要来一次快照，这次点击就丢了
+    /// ——表现就是"点工作区图标没反应，要点很多次/等好几秒"。
     fn rebuild_workspaces(&self, snapshot: &Snapshot) {
-        tracing::debug!(active = snapshot.workspace, count = snapshot.workspace_count, "重建工作区指示");
-        while let Some(child) = self.workspaces.first_child() {
-            self.workspaces.remove(&child);
+        let count = snapshot.workspace_count.max(1);
+        tracing::debug!(active = snapshot.workspace, count, "更新工作区指示");
+
+        let mut buttons = self.ws_buttons.borrow_mut();
+        if buttons.len() != count {
+            // 数量变了才重建（正常只有启动和设置里改工作区数时发生）
+            while let Some(child) = self.workspaces.first_child() {
+                self.workspaces.remove(&child);
+            }
+            buttons.clear();
+            for index in 0..count {
+                let dot = gtk::Button::with_label(&format!("{}", index + 1));
+                dot.add_css_class("ws-dot");
+                dot.set_tooltip_text(Some(&format!("工作区 {}", index + 1)));
+                let client = self.client.clone();
+                dot.connect_clicked(move |_| {
+                    tracing::debug!(index, "点击工作区指示");
+                    client.request(&Request::SwitchWorkspace { index });
+                });
+                self.workspaces.append(&dot);
+                buttons.push(dot);
+            }
         }
 
-        for index in 0..snapshot.workspace_count.max(1) {
-            let dot = gtk::Button::with_label(&format!("{}", index + 1));
-            dot.add_css_class("ws-dot");
+        for (index, dot) in buttons.iter().enumerate() {
             if index == snapshot.workspace {
                 dot.add_css_class("active");
+            } else {
+                dot.remove_css_class("active");
             }
-            // 该工作区上有窗口时给出视觉提示
-            if snapshot
+            let occupied = snapshot
                 .windows
                 .iter()
-                .any(|window| window.workspace == index)
-            {
+                .any(|window| window.workspace == index);
+            if occupied {
                 dot.add_css_class("occupied");
+            } else {
+                dot.remove_css_class("occupied");
             }
-            dot.set_tooltip_text(Some(&format!("工作区 {}", index + 1)));
-            let client = self.client.clone();
-            dot.connect_clicked(move |_| {
-                tracing::info!(index, "点击工作区指示");
-                client.request(&Request::SwitchWorkspace { index });
-            });
-            self.workspaces.append(&dot);
         }
     }
 

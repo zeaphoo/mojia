@@ -44,6 +44,20 @@ impl Mojia {
             // 所以这条分支以前不存在。接 DRM 后端时才需要它。
             InputEvent::PointerMotion { event, .. } => {
                 let delta = PointerMotionEvent::delta(&event);
+                // 按设备累计：这台机器上有 6 个带 pointer 能力的设备（两个无线鼠标 +
+                // 一个轨迹球 + 键盘的鼠标接口…），"光标像撞墙/被拽回去"很可能是
+                // 某个设备在往反方向推。日志里按设备名分开就能一眼看出来。
+                {
+                    use smithay::backend::input::{Device, Event};
+                    let name = event.device().name();
+                    let entry = self
+                        .pointer_by_device
+                        .entry(name)
+                        .or_insert((0u32, 0.0, 0.0));
+                    entry.0 += 1;
+                    entry.1 += delta.x;
+                    entry.2 += delta.y;
+                }
                 self.on_pointer_motion_relative(delta, event.time_msec());
             }
             InputEvent::PointerButton { event, .. } => {
@@ -331,14 +345,103 @@ impl Mojia {
             .get_pointer()
             .map(|pointer| pointer.current_location())
             .unwrap_or_default();
+        // 边界值一起打出来：用户说"像一堵墙"，那就得知道墙在哪条边、坐标是多少
+        let edge = self
+            .space
+            .outputs()
+            .next()
+            .and_then(|output| self.space.output_geometry(output))
+            .map(|geo| {
+                (
+                    geo.loc.x + geo.size.w - 1,
+                    geo.loc.y + geo.size.h - 1,
+                    geo.size.w,
+                    geo.size.h,
+                )
+            });
+        if !self.pointer_by_device.is_empty() {
+            let per_device: Vec<String> = self
+                .pointer_by_device
+                .iter()
+                .map(|(name, (count, dx, dy))| {
+                    format!("{name}: n={count} dx={dx:.0} dy={dy:.0}")
+                })
+                .collect();
+            tracing::debug!(devices = ?per_device, "指针分设备统计（每秒）");
+            self.pointer_by_device.clear();
+        }
         tracing::debug!(
             relative = stats.relative,
             absolute = stats.absolute,
             clamped = stats.clamped,
             max_delta = stats.max_delta,
             at = ?(pointer.x.round(), pointer.y.round()),
+            edge = ?edge,
             "指针统计（每秒）"
         );
+    }
+
+    /// 调试：`MOJIA_CLICK_AT=x,y` 在启动后注入几次真实点击序列。
+    ///
+    /// 为什么需要：这台机器没有 xdotool，而"点击 Shell 的某个按钮有没有反应"必须
+    /// 用**真的 press/release 序列**才能验证（直接调 handler 会绕过 surface 命中测试）。
+    /// 配合 `MOJIA_POINTER_AT` 先把指针挪过去。
+    pub fn debug_click_tick(&mut self) {
+        let Ok(spec) = std::env::var("MOJIA_CLICK_AT") else {
+            return;
+        };
+        self.click_debug_ticks = self.click_debug_ticks.saturating_add(1);
+        // 第 2 秒、第 4 秒各点一次（给 Shell 时间把界面画好）
+        if self.click_debug_ticks != 2 && self.click_debug_ticks != 4 {
+            return;
+        }
+        let coords: Vec<f64> = spec
+            .split(',')
+            .filter_map(|part| part.trim().parse::<f64>().ok())
+            .collect();
+        if coords.len() != 2 {
+            return;
+        }
+        let location = smithay::utils::Point::<f64, smithay::utils::Logical>::from((
+            coords[0], coords[1],
+        ));
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let under = self.surface_under(location);
+        let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+        pointer.motion(
+            self,
+            under.clone(),
+            &smithay::input::pointer::MotionEvent {
+                location,
+                serial,
+                time: 0,
+            },
+        );
+        pointer.frame(self);
+        tracing::warn!(?location, "注入点击：按下");
+        pointer.button(
+            self,
+            &smithay::input::pointer::ButtonEvent {
+                button: 0x110,
+                state: smithay::backend::input::ButtonState::Pressed,
+                serial,
+                time: 0,
+            },
+        );
+        pointer.frame(self);
+        pointer.button(
+            self,
+            &smithay::input::pointer::ButtonEvent {
+                button: 0x110,
+                state: smithay::backend::input::ButtonState::Released,
+                serial: smithay::utils::SERIAL_COUNTER.next_serial(),
+                time: 0,
+            },
+        );
+        pointer.frame(self);
+        self.mark_dirty();
     }
 
     fn on_pointer_motion_relative(&mut self, delta: smithay::utils::Point<f64, Logical>, time: u32) {
