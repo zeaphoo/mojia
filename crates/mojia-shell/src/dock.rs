@@ -521,7 +521,7 @@ impl Dock {
         let delay = std::time::Duration::from_millis(350);
 
         // 延迟 350ms 再看结果：鼠标快速划过一排图标时不做无用截图
-        glib::timeout_add_local_once(delay, move || {
+        crate::timers::once(delay, move || {
             let Some(dock) = me.upgrade() else {
                 return;
             };

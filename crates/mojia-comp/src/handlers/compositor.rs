@@ -78,7 +78,7 @@ impl CompositorHandler for Mojia {
             self.mark_dirty();
         }
 
-        xdg_shell::handle_commit(&mut self.popups, &self.space, surface);
+        xdg_shell::handle_commit(&self.windows, surface);
         self.handle_popup_commit(surface);
         resize_grab::handle_commit(&mut self.space, surface);
 

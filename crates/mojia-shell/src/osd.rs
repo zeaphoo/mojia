@@ -111,7 +111,7 @@ impl Osd {
 
         let window = self.window.clone();
         let counter = self.generation.clone();
-        glib::timeout_add_local_once(Duration::from_millis(1400), move || {
+        crate::timers::once(Duration::from_millis(1400), move || {
             // 期间又按了一下：让新的定时器负责隐藏
             if counter.get() == generation {
                 window.set_visible(false);

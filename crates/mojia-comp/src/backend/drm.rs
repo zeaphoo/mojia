@@ -914,6 +914,16 @@ pub fn check(seat: &str) -> Result<(), String> {
 
 const CLEAR_COLOR: [f32; 4] = [0.055, 0.059, 0.078, 1.0];
 
+/// 窗口自检时临时收集的字段（`WindowEntry` 不是 Clone，避免整段借用冲突）
+struct WindowAudit {
+    id: u64,
+    window: smithay::desktop::Window,
+    app_id: String,
+    workspace: usize,
+    minimized: bool,
+    rect: mojia_geom::Rect,
+}
+
 /// 一个正在被合成的输出。
 struct DrmRuntime {
     renderer: GlesRenderer,
@@ -938,6 +948,10 @@ struct DrmRuntime {
     last_error_at: std::time::Instant,
     /// 上一帧画了多少个光标元素（0 = 光标没画出来）
     last_cursor_elements: usize,
+    /// 已经渲染过内容的窗口 id（用来发现"窗口在，但屏幕上从未出现过"）
+    rendered_windows: std::collections::HashSet<u64>,
+    /// 上一次做"窗口自检"的帧号
+    last_window_audit: u64,
     /// 上一次翻转用到的资源（framebuffer / 缓冲 / dmabuf）。
     ///
     /// **必须活到下一次翻转提交**：KMS 的页翻转是异步的，提交之后立刻销毁
@@ -951,6 +965,69 @@ struct DrmRuntime {
 }
 
 impl DrmRuntime {
+    /// 窗口自检：每 10 秒报一次"哪些窗口还没在屏幕上出现过"，并附上判定所需的字段。
+    ///
+    /// 为什么需要：DRM 上出现过"客户端连着、wm 里也有窗口，但屏幕上只有一个点"。
+    /// 从外面看不出来是没 buffer、没 configure，还是被工作区逻辑 unmap 掉了——
+    /// 这三种情况在这一条日志里可以直接区分。
+    fn audit_windows(&mut self, state: &mut crate::state::Mojia) {
+        if self.last_window_audit != 0 && self.frames - self.last_window_audit < 600 {
+            return;
+        }
+        self.last_window_audit = self.frames;
+
+        // 只取需要的字段，避免借用冲突（WindowEntry 不是 Clone）
+        let windows: Vec<_> = state
+            .windows
+            .iter()
+            .map(|entry| {
+                (
+                    entry.id,
+                    entry.window.clone(),
+                    entry.app_id.clone(),
+                    entry.managed.workspace,
+                    entry.managed.minimized,
+                    entry.managed.rect,
+                )
+            })
+            .collect();
+
+        for (id, window, app_id, workspace, minimized, rect) in windows {
+            let entry = WindowAudit {
+                id,
+                window,
+                app_id,
+                workspace,
+                minimized,
+                rect,
+            };
+            let geometry = entry.window.geometry();
+            let mapped = state.space.element_location(&entry.window).is_some();
+            let component = state.is_component(&entry.window);
+            if self.rendered_windows.contains(&id) || component {
+                continue;
+            }
+            // 客户端是否已经拿到"有尺寸的 configure"（否则它会一直等，永远是 1x1）
+            let configured = entry
+                .window
+                .toplevel()
+                .and_then(|toplevel| toplevel.current_state().size)
+                .map(|size| size.w > 1 && size.h > 1)
+                .unwrap_or(false);
+            tracing::warn!(
+                id = entry.id,
+                app_id = %entry.app_id,
+                workspace = entry.workspace,
+                minimized = entry.minimized,
+                mapped,
+                client = ?(geometry.size.w, geometry.size.h),
+                rect = %entry.rect,
+                configured,
+                "窗口还没出现在屏幕上"
+            );
+        }
+    }
+
     /// 快照（实现在 `backend::snapshot_frame`，nested 后端共用同一份）。
     fn snapshot(
         &mut self,
@@ -1171,6 +1248,7 @@ impl DrmRuntime {
                     pointer = ?(pointer.x, pointer.y),
                     "帧循环在跑"
                 );
+                self.audit_windows(state);
             }
         } else {
             tracing::info!(width, height, "第一帧已上屏（modeset）");
@@ -1473,6 +1551,8 @@ pub fn init(
         pending_flip: false,
         last_error_at: std::time::Instant::now(),
         last_cursor_elements: 0,
+        rendered_windows: std::collections::HashSet::new(),
+        last_window_audit: 0,
         held: None,
     }));
 

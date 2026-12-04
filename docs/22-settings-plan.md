@@ -2686,3 +2686,73 @@ scripts/render-order-check.sh
 脚本跑一次嵌套会话（`xvfb-run`，不需要真显卡），把光标钉在 Dock 上，
 抓 N 帧、`cmp` 两版快照。顺序一旦再被改错，它会直接失败
 （已验证：把 `reverse()` 去掉 → "没有抓到任何可比的快照" / 不一致）。
+
+---
+
+## 60. "只有一个点"和"点了很慢"：三处各自独立的毛病
+
+### 60.1 calculator 不显示，屏幕上一个点
+
+日志里：
+
+```
+DEBUG wm: 注册窗口 id=1 workspace=0 rect=1x1+1470+760
+DEBUG wm: publish_state windows=1 detail=[(1, "org.gnome.Calculator", "Calculator")]
+DEBUG scene: 渲染窗口 location=(1470,760) w=1 h=1 elements=0     ← 就这一条，之后再没有
+```
+
+xdg-shell 的规矩：浮动窗口的尺寸由客户端定，但它要**先收到我们的初始 configure**
+才画。以前初始 configure 是在 `handle_commit` 里"补发"，而那个函数靠
+`space.elements()` 找窗口 —— 窗口若正好被工作区可见性逻辑 unmap 掉，就找不到，
+configure 永远发不出去，客户端一直等，屏幕上就只有 1x1 的"点"。
+
+修法两处：
+
+1. `register_window` 里**立刻**发初始 configure（`send_configure()` 无尺寸），
+   不等客户端 commit；
+2. `handle_commit` 兜底时改成从 `windows` 列表按 surface 找，不再依赖 space；
+3. 顺带：初始 rect 不再用 `window.geometry()`（那时是 1x1），退回估算尺寸
+   900×640，首次 commit 后由 `set_client_size` 改成客户端真实尺寸。
+
+### 60.2 GLib 定时器全都没在跑（`SourceId` 被 drop）
+
+```rust
+glib::timeout_add_local(Duration::from_secs(2), move || { ...; ControlFlow::Continue });
+```
+
+这行**什么都不会发生**：`timeout_add_local` 返回 `SourceId`，而 `SourceId` 的 Drop
+会移除这个 source。返回值被丢掉 = 定时器立刻被取消。
+
+Shell 里只有时钟（`panel.rs`）保存了 `SourceId`，其余全都中招：
+`vitals`（CPU/内存/温度）、夜灯、锁屏计时、空闲抑制、通知超时。
+表现就是"右上角的数字永远不动"。
+
+修法：新增 `crates/mojia-shell/src/timers.rs`，把 `SourceId` 存进 static
+（`forever` / `once`），所有调用点改用它。
+
+### 60.3 僵尸 Shell 占着 application id
+
+`org.mojia.Shell` 是 GTK 单实例。合成器退出后，以前 Shell 只打一行
+`与合成器的连接结束` 就继续活着（窗口已经无效）。下次启动 comp 时，
+新 Shell 会 **activate 到旧进程**然后自己退出 —— 桌面上没有可用的面板/Dock，
+点图标自然"没反应/很慢"。
+
+修法：控制面一断就 `app.quit()`。另外 Shell 连接控制面加了 5 秒重试（以前一次
+`ECONNREFUSED` 就退出，取决于它和 `ControlServer::bind` 谁先跑到）。
+
+### 60.4 新增的两个"慢"证据源
+
+- Shell 主线程看门狗：`timeout(100ms)` 打心跳，另一个线程盯着，
+  超过 600ms 没动就 `WARN Shell 主线程卡住了 stalled_ms=…`（GTK 主线程被同步调用
+  按住时定时器不触发，所以判据有效；前 3 秒搭界面阶段不计）。
+- 合成器窗口自检：每 10 秒报一次"还没出现在屏幕上"的窗口，附带
+  `mapped / minimized / client=尺寸 / rect / configured`，
+  一眼区分"没 configure / 没 buffer / 被 unmap"。
+- 托盘里所有同步 D-Bus 调用统一走 `call_timed`：超时压到 500ms（以前 1000~2000ms），
+  超过 120ms 就 `WARN 托盘 D-Bus 调用很慢`。
+
+### 60.5 教训
+
+`pkill -f "target/debug/mojia-shell"` 会匹配到**自己那条 bash 命令行**，
+把自己杀掉（退出码 143、日志文件都没生成）。以后一律 `pkill -x mojia-shell`。
+这个坑让我误判了两轮"心跳不触发"。

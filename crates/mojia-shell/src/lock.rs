@@ -121,7 +121,7 @@ impl LockScreen {
 
         // 时钟每秒走一次（锁屏起来时才需要，但一直挂着也无所谓：不可见时不重绘）
         let tick = Rc::clone(&screen);
-        glib::timeout_add_seconds_local(1, move || {
+        crate::timers::forever(std::time::Duration::from_secs(1), move || {
             if tick.window.is_visible() {
                 tick.update_clock();
             }

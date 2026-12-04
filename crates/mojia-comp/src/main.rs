@@ -151,6 +151,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let control_path = ipc::control_path(&state.socket_name.to_string_lossy());
     state.control = Some(ipc::ControlServer::bind(&control_path, request_tx)?);
     state.publish_state();
+    // 控制面已 listen，Shell 现在连一定成功（见下面 spawn_shell 处的注释）
 
     let socket = state.socket_name.to_string_lossy().to_string();
     info!(
@@ -178,6 +179,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     eprintln!("    {mod_key}+Escape     退出合成器");
     eprintln!();
 
+    // 顺序很重要：**先 bind 控制面，再拉起 Shell**。
+    // Shell 一启动就会连这个 socket；以前先把 Shell spawn 出去、bind 在后面，
+    // 于是 Shell 撞上"连接被拒绝"直接退出——桌面上没有面板/Dock，日志里只有一行
+    // "连不上合成器控制面"（本地偶尔能连上是纯运气，取决于谁先跑到）。
     if args.shell {
         spawn_shell();
     }

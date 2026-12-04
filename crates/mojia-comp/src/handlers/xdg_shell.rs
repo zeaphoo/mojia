@@ -2,7 +2,7 @@ use smithay::{
     delegate_xdg_shell,
     desktop::{
         find_popup_root_surface, get_popup_toplevel_coords, PopupKeyboardGrab, PopupKind,
-        PopupManager, PopupPointerGrab, PopupUngrabStrategy, Space, Window, WindowSurfaceType,
+        PopupPointerGrab, PopupUngrabStrategy, Window, WindowSurfaceType,
     },
     input::{
         pointer::{Focus, GrabStartData as PointerGrabStartData},
@@ -274,29 +274,32 @@ fn check_grab(seat: &Seat<Mojia>, surface: &WlSurface, serial: Serial) -> Option
     Some(start_data)
 }
 
-/// 在 `WlSurface::commit` 时调用：补发 toplevel 的首个 configure。
-pub fn handle_commit(popups: &mut PopupManager, space: &Space<Window>, surface: &WlSurface) {
-    if let Some(window) = space
-        .elements()
-        .find(|w| w.toplevel().is_some_and(|t| t.wl_surface() == surface))
-        .cloned()
-    {
-        let initial_configure_sent = with_states(surface, |states| {
-            states
-                .data_map
-                .get::<XdgToplevelSurfaceData>()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .initial_configure_sent
-        });
+/// 在 `WlSurface::commit` 时调用：兜底补发 toplevel 的首个 configure。
+///
+/// **不靠 `space` 找窗口**：窗口可能正好被工作区可见性逻辑临时 unmap，
+/// 那样 `space.elements()` 里找不到它，configure 就永远发不出去，客户端一直等，
+/// 表现是屏幕上只有一个"点"（DRM 上撞到过）。这里直接从 surface 的数据里拿
+/// toplevel。
+pub fn handle_commit(windows: &[crate::wm::WindowEntry], surface: &WlSurface) {
+    let toplevel = windows
+        .iter()
+        .find_map(|entry| entry.window.toplevel().cloned().filter(|t| t.wl_surface() == surface));
+    let Some(toplevel) = toplevel else {
+        return; // 不是 toplevel：popup 的 commit 处理在 Mojia::handle_popup_commit
+    };
 
-        if !initial_configure_sent {
-            window.toplevel().unwrap().send_configure();
-        }
+    let initial_configure_sent = with_states(surface, |states| {
+        states
+            .data_map
+            .get::<XdgToplevelSurfaceData>()
+            .map(|data| data.lock().unwrap().initial_configure_sent)
+            .unwrap_or(false)
+    });
+
+    if !initial_configure_sent {
+        toplevel.send_configure();
+        tracing::debug!("补发初始 configure");
     }
-
-    let _ = popups; // popup 的 commit 处理在 Mojia::handle_popup_commit
 }
 
 impl Mojia {

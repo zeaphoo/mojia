@@ -60,6 +60,44 @@ pub struct Tray {
     _subscriptions: RefCell<Vec<gio::SignalSubscription>>,
 }
 
+
+/// 托盘里所有同步 D-Bus 调用都走这里。
+///
+/// 为什么：这些都是**在 GTK 主线程上**跑的同步调用，服务没响应就会把整个界面按住
+/// （用户反馈"点右上角图标反应很慢"）。GLib 默认超时是 25 秒，以前这里写 1000~2000ms；
+/// 现在统一压到 500ms，并且超过 120ms 就 warn —— 到底是哪个服务在拖，一眼能看到。
+fn call_timed(
+    connection: &gio::DBusConnection,
+    bus_name: &str,
+    object_path: &str,
+    interface: &str,
+    method: &str,
+    parameters: Option<&glib::Variant>,
+) -> Result<glib::Variant, glib::Error> {
+    let started = std::time::Instant::now();
+    let result = connection.call_sync(
+        Some(bus_name),
+        object_path,
+        interface,
+        method,
+        parameters,
+        None,
+        gio::DBusCallFlags::NONE,
+        500,
+        None::<&gio::Cancellable>,
+    );
+    let elapsed = started.elapsed();
+    if elapsed.as_millis() > 120 {
+        warn!(
+            bus_name,
+            method,
+            elapsed_ms = elapsed.as_millis(),
+            "托盘 D-Bus 调用很慢（阻塞了 UI 线程）"
+        );
+    }
+    result
+}
+
 impl Tray {
     pub fn new() -> Rc<Self> {
         let container = gtk::Box::new(gtk::Orientation::Horizontal, 4);
@@ -94,16 +132,13 @@ impl Tray {
         let Some(unique) = connection.unique_name() else {
             return;
         };
-        let result = connection.call_sync(
-            Some(WATCHER_NAME),
+        let result = call_timed(
+            connection,
+            WATCHER_NAME,
             WATCHER_PATH,
             WATCHER_IFACE,
             "RegisterStatusNotifierHost",
             Some(&(unique.as_str(),).to_variant()),
-            None,
-            gio::DBusCallFlags::NONE,
-            2_000,
-            None::<&gio::Cancellable>,
         );
         match result {
             Ok(_) => debug!(%unique, "已注册为托盘宿主"),
@@ -163,16 +198,13 @@ impl Tray {
     }
 
     fn list_items(&self, connection: &gio::DBusConnection) -> Vec<ItemAddress> {
-        let reply = connection.call_sync(
-            Some(WATCHER_NAME),
+        let reply = call_timed(
+            connection,
+            WATCHER_NAME,
             WATCHER_PATH,
             "org.freedesktop.DBus.Properties",
             "Get",
             Some(&("org.kde.StatusNotifierWatcher", "RegisteredStatusNotifierItems").to_variant()),
-            None,
-            gio::DBusCallFlags::NONE,
-            2_000,
-            None::<&gio::Cancellable>,
         );
 
         let Ok(reply) = reply else {
@@ -195,16 +227,13 @@ impl Tray {
         connection: &gio::DBusConnection,
         address: &ItemAddress,
     ) -> HashMap<String, glib::Variant> {
-        let reply = connection.call_sync(
-            Some(address.bus_name.as_str()),
+        let reply = call_timed(
+            connection,
+            address.bus_name.as_str(),
             address.object_path.as_str(),
             "org.freedesktop.DBus.Properties",
             "GetAll",
             Some(&(ITEM_IFACE,).to_variant()),
-            None,
-            gio::DBusCallFlags::NONE,
-            2_000,
-            None::<&gio::Cancellable>,
         );
 
         match reply {
@@ -269,16 +298,13 @@ impl Tray {
             let connection = connection.clone();
             let address = address.clone();
             move |_button: &gtk::Button| {
-                let _ = connection.call_sync(
-                    Some(address.bus_name.as_str()),
+                let _ = call_timed(
+                    &connection,
+                    address.bus_name.as_str(),
                     address.object_path.as_str(),
                     ITEM_IFACE,
                     "Activate",
                     Some(&(0i32, 0i32).to_variant()),
-                    None,
-                    gio::DBusCallFlags::NONE,
-                    1_000,
-                    None::<&gio::Cancellable>,
                 );
             }
         };
@@ -293,16 +319,13 @@ impl Tray {
             let title = title.clone();
             gesture.connect_pressed(move |_, _, _, _| {
                 for method in ["ContextMenu", "SecondaryActivate"] {
-                    let result = connection.call_sync(
-                        Some(address.bus_name.as_str()),
+                    let result = call_timed(
+                        &connection,
+                        address.bus_name.as_str(),
                         address.object_path.as_str(),
                         ITEM_IFACE,
                         method,
                         Some(&(0i32, 0i32).to_variant()),
-                        None,
-                        gio::DBusCallFlags::NONE,
-                        1_000,
-                        None::<&gio::Cancellable>,
                     );
                     if result.is_ok() {
                         debug!(method, %title, "托盘右键已转发");

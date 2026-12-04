@@ -50,7 +50,7 @@ pub fn watch_idle_delay(client: Client) {
 
     // Settings 对象要活到进程结束：挂到主循环上（否则连接会失效）
     let keep = settings.clone();
-    glib::timeout_add_local(Duration::from_secs(3600), move || {
+    crate::timers::forever(Duration::from_secs(3600), move || {
         let _ = &keep;
         glib::ControlFlow::Continue
     });

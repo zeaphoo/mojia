@@ -402,7 +402,7 @@ impl NotificationCenter {
         };
         let card_weak = card.downgrade();
         let list_weak = self.list.downgrade();
-        glib::timeout_add_local(Duration::from_millis(timeout.max(1000) as u64), move || {
+        crate::timers::forever(Duration::from_millis(timeout.max(1000) as u64), move || {
             if let (Some(card), Some(list)) = (card_weak.upgrade(), list_weak.upgrade()) {
                 list.remove(&card);
             }

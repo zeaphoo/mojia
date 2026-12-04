@@ -23,6 +23,7 @@ mod search;
 mod surface;
 mod switcher;
 mod thumbnail;
+mod timers;
 mod tray;
 mod vitals;
 mod workspaces;
@@ -41,7 +42,9 @@ fn main() {
     // 以前只有合成器写文件，于是"点 Dock 没窗口"这类 Shell 侧失败完全静默。
     let mut filter = std::env::var("MOJIA_DEBUG").unwrap_or_else(|_| "mojia_shell=info,warn".into());
     if !filter.contains("mojia_shell") {
-        filter.push_str(",mojia_shell=info");
+        // 跟着合成器那边的级别走：调"点击很慢"这类问题时需要 Shell 的 debug
+        let level = if filter.contains("debug") { "debug" } else { "info" };
+        filter.push_str(&format!(",mojia_shell={level}"));
     }
     let file = std::env::var_os("MOJIA_LOG_FILE")
         .map(std::path::PathBuf::from)
@@ -66,6 +69,37 @@ fn main() {
     let socket = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "mojia-0".into());
     let control = client::control_path(&socket);
 
+    // ---- 主线程看门狗 ----
+    //
+    // 用户反馈"点右上角图标反应很慢"，而合成器的日志节奏完全正常——说明卡在
+    // Shell 这边（GTK 主线程里某个同步调用）。这里用一个只在主线程触发的定时器
+    // 更新时间戳，另一个线程盯着：超过 600ms 没动就报出来（含卡了多久）。
+    // 主线程被阻塞时定时器不会触发，所以这个判据是有效的。
+    let beat = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let beat_for_loop = beat.clone();
+    let beat_for_watch = beat.clone();
+    let started = std::time::Instant::now();
+
+    std::thread::Builder::new()
+        .name("mojia-shell-watchdog".into())
+        .spawn(move || {
+            let mut reported = 0u64;
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                let beat = beat_for_watch.load(std::sync::atomic::Ordering::Relaxed);
+                let stalled = started.elapsed().as_millis() as u64 - beat;
+                // 前 3 秒是在搭界面（读图标主题、连控制面），不算卡住
+                if started.elapsed().as_secs() < 3 {
+                    continue;
+                }
+                if stalled > 600 && stalled / 600 > reported {
+                    reported = stalled / 600;
+                    tracing::warn!(stalled_ms = stalled, "Shell 主线程卡住了（慢的就是这一段）");
+                }
+            }
+        })
+        .ok();
+
     let app = gtk::Application::builder()
         .application_id("org.mojia.Shell")
         .build();
@@ -75,6 +109,19 @@ fn main() {
         if app.active_window().is_some() {
             return;
         }
+
+        let quit_app = app.clone();
+        // 主线程心跳：必须在这里注册 —— 在 `Application::run()` 之前注册的
+        // `timeout_add_local` 拿的是尚未被 GTK 接管的 main context，实测不触发
+        // （看门狗于是从第一秒就开始"卡住"，纯误报）。
+        let beat_for_loop = beat_for_loop.clone();
+        timers::forever(std::time::Duration::from_millis(100), move || {
+            beat_for_loop.store(
+                started.elapsed().as_millis() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            glib::ControlFlow::Continue
+        });
 
         // Shell 是纯深色设计：让 GTK 内置主题也走暗色（popover/menu 才不会白底白字）
         if let Some(settings) = gtk::Settings::default() {
@@ -156,7 +203,14 @@ fn main() {
                     }
                 }
             }
-            tracing::warn!("与合成器的连接结束");
+            // 合成器没了（退出/崩溃）：Shell 必须跟着退。
+            //
+            // 不退出会留下一个"僵尸 Shell"：它的 layer surface 已经失效，但进程
+            // 还在，`org.mojia.Shell` 这个 application id 被占着——下次启动 comp 时
+            // 新 Shell 会**activate 到旧进程**然后自己退出，于是桌面上没有可用的
+            // 面板/Dock。用户那边看到的就是"图标点了没反应 / 反应很慢"。
+            tracing::warn!("与合成器的连接结束，Shell 退出");
+            quit_app.quit();
         });
     });
 

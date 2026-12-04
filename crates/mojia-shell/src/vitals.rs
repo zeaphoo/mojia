@@ -195,7 +195,7 @@ impl Vitals {
     fn install_timer(this: &Rc<Self>) {
         let weak = Rc::downgrade(this);
         // 2 秒一次：CPU 采样太密没有意义，太疏又会感觉"卡住"
-        glib::timeout_add_local(std::time::Duration::from_secs(2), move || match weak.upgrade() {
+        crate::timers::forever(std::time::Duration::from_secs(2), move || match weak.upgrade() {
             Some(vitals) => {
                 vitals.tick();
                 glib::ControlFlow::Continue

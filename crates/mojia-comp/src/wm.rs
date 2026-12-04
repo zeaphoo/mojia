@@ -102,10 +102,31 @@ impl Mojia {
         let workspace = self.workspaces.active();
         let loc = self.next_cascade_location();
         let geometry = window.geometry();
+        // 客户端还没提交 buffer 时 geometry 是 1x1（xdg-shell 的规矩：它对浮点窗口
+        // 会自己选尺寸，但那要等我们先发初始 configure）。用 1x1 当矩形，
+        // 窗口会被摆成屏幕上一个"点"（实测过）。这里退回到估算尺寸。
         let size = mojia_geom::Size::new(geometry.size.w.max(1), geometry.size.h.max(1));
+        let size = if size.w <= 1 || size.h <= 1 {
+            mojia_geom::Size::new(900, 640)
+        } else {
+            size
+        };
         let rect = MjRect::new(loc.x, loc.y, size.w, size.h);
 
         debug!(id, workspace, %rect, "注册窗口");
+
+        // **立刻发初始 configure**，别等客户端 commit 再补。
+        //
+        // xdg-shell 要求合成器尽快发第一个 configure；以前是在 `handle_commit` 里
+        // "客户端第一次 commit 时补发"，而那个函数靠 `space.elements()` 找窗口——
+        // 窗口恰好被 `apply_workspace_visibility` 临时 unmap 时找不到，configure 就
+        // 永远不发，客户端一直等、永远是 1x1 的"点"（DRM 上就是这么撞上的）。
+        if let Some(toplevel) = window.toplevel() {
+            if !toplevel.is_initial_configure_sent() {
+                toplevel.send_configure();
+                tracing::debug!(id, "已发初始 configure");
+            }
+        }
 
         let (title, app_id) = window_title_and_app_id(&window);
         self.windows.push(WindowEntry {

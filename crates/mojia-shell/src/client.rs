@@ -138,7 +138,18 @@ pub struct Client {
 impl Client {
     /// 连接合成器。返回客户端与快照接收端。
     pub fn connect(socket: &Path) -> std::io::Result<(Self, async_channel::Receiver<ShellMessage>)> {
-        let stream = UnixStream::connect(socket)?;
+        // 重试：合成器可能刚 bind 完还没 listen（或者我们从旧会话残留的 socket 上
+        // 撞到 ECONNREFUSED）。以前一次失败就退出，桌面上于是没有面板/Dock。
+        let stream = {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                match UnixStream::connect(socket) {
+                    Ok(stream) => break stream,
+                    Err(err) if std::time::Instant::now() >= deadline => return Err(err),
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
+                }
+            }
+        };
         let mut reader = BufReader::new(stream.try_clone()?);
         let (sender, receiver) = async_channel::unbounded();
 

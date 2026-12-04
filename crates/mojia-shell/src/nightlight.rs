@@ -49,7 +49,7 @@ pub fn watch(client: Client) {
         settings.connect_changed(Some(KEY_TEMPERATURE), move |_, _| push());
     }
 
-    glib::timeout_add_local(Duration::from_secs(3600), move || {
+    crate::timers::forever(Duration::from_secs(3600), move || {
         let _ = &settings;
         glib::ControlFlow::Continue
     });
