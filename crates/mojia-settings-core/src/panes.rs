@@ -343,12 +343,12 @@ const DISPLAY_SECTIONS: &[SectionDef] = &[
     ),
     SectionDef::info(
         "output",
-        "分辨率与缩放",
-        "Output",
-        "改分辨率/刷新率/旋转要合成器先实现 output-management 协议，现在只有 winit 后端（一个窗口），\
-         所以这一页不摆那些控件。",
-        "Resolution/refresh/rotation need output-management in the compositor; the current \
-         backend is a single winit window, so no controls for them here.",
+        "输出",
+        "Outputs",
+        "从 sysfs（/sys/class/drm）只读枚举连接器：型号、连接状态、可选分辨率。\
+         读 sysfs 不需要 DRM master，所以不打扰正在跑的会话；改分辨率要等合成器的 DRM 后端。",
+        "Read-only connector list from sysfs: model, status, modes. Reading sysfs needs no DRM \
+         master; changing modes waits for the compositor's DRM backend.",
     ),
 ];
 

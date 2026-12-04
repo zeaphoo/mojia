@@ -1684,6 +1684,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mojia-display"
+version = "0.1.0"
+dependencies = [
+ "tracing",
+]
+
+[[package]]
 name = "mojia-files"
 version = "0.1.0"
 dependencies = [
@@ -1845,6 +1852,7 @@ dependencies = [
  "gtk4",
  "mojia-audio",
  "mojia-bluetooth",
+ "mojia-display",
  "mojia-files-core",
  "mojia-network",
  "mojia-printers",

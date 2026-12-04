@@ -74,6 +74,8 @@
 - **输入法框架**：`org.mojia.ime.enabled-engines` 决定会话拉起哪些原生引擎；
   设置里列本机已装的 IBus 引擎（只读，需要 ibus-daemon）。**引擎内部偏好仍在
   `mojia-ime-settings`**——系统管框架，引擎管自己
+- **显示器**：`mojia-display` 只读 `/sys/class/drm` + 解析 EDID（厂商/型号/生产周/
+  分辨率与刷新率），**不需要 DRM master**，所以不打扰正在跑的会话；夜灯由合成器叠一层暖色
 - **存储**：`mojia-udisks` 把 UDisks2 封装抽出来，顶栏磁盘菜单与设置中心共用；
   系统卷只读（不给卸载），不提供格式化/分区
 - **音量键 + OSD**：合成器拦截 `XF86Audio*` 键 → Shell 调 `mojia-audio`（pactl）→
@@ -85,7 +87,7 @@
 > **仓库现在有五个"日常软件"**：桌面（合成器 + Shell）、终端（`mojia-terminal`）、
 > 文件管理器（`mojia-files`）、浏览器（`mojia-web`，W0–W6 已收口）、
 > 设置中心（`mojia-settings`，S0 已完成）。
-> `cargo test --workspace` 现在是 **1041 个测试**；`mojia-web` 的端到端验收脚本是
+> `cargo test --workspace` 现在是 **1050 个测试**；`mojia-web` 的端到端验收脚本是
 > `python3 scripts/web-acceptance.py`（无头 Xvfb，19/19）；
 > 设置中心的截图回归是 `xvfb-run -a ./target/debug/mojia-settings --pane=about --screenshot=/tmp/a.png`。
 
@@ -96,7 +98,7 @@ cargo build
 
 # 起会话：合成器 + Shell + 输入法（同一个 target/，自动拉起 mojia-ime-wayland）
 MOJIA_MOD_KEY=ctrl ./target/debug/mojia-session
-cargo test --workspace        # 桌面 + 输入法 + 终端 + 文件管理器 + 浏览器 + 设置，1041 个测试
+cargo test --workspace        # 桌面 + 输入法 + 终端 + 文件管理器 + 浏览器 + 设置，1050 个测试
 ```
 
 ![M2](docs/images/m2-shell.png)
