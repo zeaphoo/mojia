@@ -2010,3 +2010,39 @@ ERROR Failed to restore previous state. Error: Permission denied (os error 13)
 
 `DrmDevice` 的 Drop 在恢复初始状态。冒烟测试里我们换了模式和缓冲，它记录的初始状态
 已经对不上；真后端自己管状态机、并在 Drop 前把 CRTC 交还（或走 session pause 流程）。
+
+---
+
+## 43. 第三帧还是挂：换成"一块 surface 反复用" + 加构建标记
+
+第二次上机（`5152d18` 之后）第三帧仍然 `EGL_BAD_SURFACE`，说明"swap 前再切一次
+current"没解决问题。与其继续猜 EGL 的状态机，不如换成**真后端的做法**：
+
+```text
+一块 gbm_surface + 一个 EGLSurface（整个生命周期只有这一对）
+  每帧：make_current → render → clear → finish → swap → lock_front_buffer → 翻页
+        → 等这一帧上屏 → 释放（GbmBuffer 的 Drop 调 gbm_surface_release_buffer）
+```
+
+为什么之前那版会挂（现在可以确定这不是主要矛盾，但确实是设计问题）：
+
+* 每帧新建一块 `gbm_surface`+`EGLSurface`，然后**在它还是 current 的时候把它销毁**
+  （`render_to_dmabuf` 返回时 `EGLSurface` 就被 drop 了）；
+* EGL 的 "current surface" 是**每个 context 一个**，反复销毁/重建很容易踩到
+  "已经销毁的 surface 还是 current" 这类状态，第三帧才暴露；
+* 而 `GlesFrame::finish()` 里的 `cleanup()` 又会 `make_current()`（surfaceless），
+  进一步搅乱状态。
+
+复用一块 surface 之后，`current` 只需要在开头切一次（每帧仍确认一次，成本可忽略），
+缓冲回收交给 `GbmBuffer` 的 Drop（gbm crate 内部就是 `gbm_surface_release_buffer`）。
+
+### 43.1 顺手加的：构建标记
+
+之前两次上机我没法确认"跑的是不是改完的二进制"，这轮加了：
+
+```
+== DRM takeover test v0.1.0 (modeset + page flip, needs its own VT) ==
+   build tag: takeover-4 (reuse one gbm_surface)
+```
+
+每次改这段输出就说明二进制变了——省得来回确认。

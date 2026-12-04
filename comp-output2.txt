@@ -1,0 +1,20 @@
+== DRM takeover test: modeset + page flip (needs its own VT) ==
+
+(full log is also written to /home/ubuntu/mojia-drm.log)
+
+[2m2026-12-04T08:57:25.788635Z[0m [32m INFO[0m [2mmojia_comp::backend::drm[0m[2m:[0m libseat 会话状态 [3mactive[0m[2m=[0mtrue
+[2m2026-12-04T08:57:25.902009Z[0m [33m WARN[0m [2msmithay::backend::drm::device::fd[0m[2m:[0m Unable to become drm master, assuming unprivileged mode
+OK   libseat session ready (seat = seat0)
+     session active = true
+OK   device: libseat fd, master=true
+OK   output: HDMIA crtc=crtc::Handle(63) mode=3840x2160@60
+OK   DrmSurface created (plane plane::Handle(52))
+OK   modeset+commit RED (3840x2160)
+OK   page_flip GREEN (3840x2160)
+[2m2026-12-04T08:57:27.710083Z[0m [31mERROR[0m [2msmithay::backend::egl::ffi[0m[2m:[0m [EGL] 0x300d (BAD_SURFACE) eglSwapBuffers: EGL_BAD_SURFACE error: In eglSwapBuffers: EGLSurface (0xb2287d41) is not current draw surface
+
+[2m2026-12-04T08:57:27.710134Z[0m [31mERROR[0m [2msmithay::backend::egl::surface[0m[2m:[0m [3merror[0m[2m=[0mAn EGLSurface argument does not name a valid surface (window, pixel buffer or pixmap) configured for GL rendering.
+FAIL render to dmabuf: swap_buffers 失败：An EGLSurface argument does not name a valid surface (window, pixel buffer or pixmap) configured for GL rendering.
+
+Done. Press Ctrl+Alt+F2 to go back to the desktop.
+[2m2026-12-04T08:57:27.813139Z[0m [31mERROR[0m [2msmithay::backend::drm::device::atomic[0m[2m:[0m Failed to restore previous state. Error: Permission denied (os error 13)

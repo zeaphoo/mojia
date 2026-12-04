@@ -24,9 +24,9 @@ use std::sync::Arc;
 
 use smithay::{
     backend::{
-        allocator::gbm::GbmDevice,
+        allocator::gbm::{GbmBuffer, GbmDevice},
         drm::{DrmDevice, DrmDeviceFd, DrmNode},
-        egl::{EGLContext, EGLDisplay},
+        egl::{EGLContext, EGLDisplay, EGLSurface},
         renderer::{gles::GlesRenderer, ImportDma},
         session::{libseat::LibSeatSession, Session},
         udev::UdevBackend,
@@ -39,10 +39,14 @@ use smithay::{
             },
             Device as DrmDeviceTrait,
         },
+        gbm::{self, AsRaw},
         rustix::fs::OFlags,
     },
     utils::DeviceFd,
 };
+
+/// 构建标记：改这个字符串就等于给二进制换了版本，避免"到底跑的是不是新二进制"的扯皮。
+const BUILD_TAG: &str = "takeover-4 (reuse one gbm_surface)";
 
 /// 控制台 + 文件双写。
 ///
@@ -424,7 +428,11 @@ fn current_crtc(
 /// 拿到的 dmabuf 通过 `framebuffer_from_dmabuf` 变成 KMS framebuffer 再交给 CRTC。
 pub fn takeover(seat: &str) -> Result<(), String> {
     let mut log = Log::new("mojia-drm.log");
-    log.line("== DRM takeover test: modeset + page flip (needs its own VT) ==");
+    log.line(format!(
+        "== DRM takeover test v{} (modeset + page flip, needs its own VT) ==",
+        env!("CARGO_PKG_VERSION")
+    ));
+    log.line(format!("   build tag: {}", BUILD_TAG));
     log.line("");
     if let Some(path) = log.path() {
         let path = path.display().to_string();
@@ -516,10 +524,30 @@ pub fn takeover(seat: &str) -> Result<(), String> {
         ("BLUE", [0.15, 0.25, 0.85, 1.0]),
     ];
 
+    // 整个测试共用一块 surface（见 FrameSource 的注释）
+    let mut source = match FrameSource::new(gpu, (width, height)) {
+        Ok(source) => source,
+        Err(err) => {
+            log.line(format!("FAIL create frame source: {err}"));
+            gpu.drm = Some(drm_device);
+            return Ok(());
+        }
+    };
+    // 提前切成 current，错误信息更直接
+    // SAFETY: 主线程独占
+    unsafe {
+        if let Err(err) = gpu.renderer.egl_context().make_current_with_surface(&source.egl_surface) {
+            log.line(format!("FAIL make current: {err}"));
+            gpu.drm = Some(drm_device);
+            return Ok(());
+        }
+    }
+    log.line("OK   frame source ready (one gbm_surface reused)");
+
     let mut flipped_once = false;
     for (name, color) in colors {
-        let dmabuf = match render_to_dmabuf(gpu, (width, height), color) {
-            Ok(dmabuf) => dmabuf,
+        let (dmabuf, buffer) = match source.render(gpu, (width, height), color) {
+            Ok(result) => result,
             Err(err) => {
                 log.line(format!("FAIL render to dmabuf: {err}"));
                 break;
@@ -574,7 +602,11 @@ pub fn takeover(seat: &str) -> Result<(), String> {
                 break;
             }
         }
+        // 等这一帧真的上屏（真后端这里等 vblank 事件），然后缓冲才能在下一帧复用
         std::thread::sleep(std::time::Duration::from_millis(900));
+        drop(framebuffer);
+        drop(dmabuf);
+        drop(buffer);
     }
 
     // 放回去：DrmDevice 的 Drop 会把 CRTC 恢复到我们接管之前的状态
@@ -585,119 +617,134 @@ pub fn takeover(seat: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 用 gbm_surface + EGL window surface 渲染一帧纯色，返回可上屏的 dmabuf。
-fn render_to_dmabuf(
-    gpu: &mut Gpu,
-    (width, height): (u16, u16),
-    color: [f32; 4],
-) -> Result<smithay::backend::allocator::dmabuf::Dmabuf, String> {
-    use smithay::{
-        backend::{
-            allocator::{dmabuf::AsDmabuf, gbm::GbmBuffer, gbm::GbmBufferFlags},
-            egl::{native::EGLNativeSurface, EGLSurface},
-            renderer::{Bind, Frame, Renderer},
-        },
-        reexports::gbm::{self, AsRaw},
-        utils::{Physical, Rectangle, Size, Transform},
-    };
+/// 一块可反复出帧的 surface（**整个测试共用一块**）。
+///
+/// 之前是"每帧新建一块 gbm_surface + EGLSurface"，第三帧就撞上
+/// `EGL_BAD_SURFACE ... is not current draw surface`。改成复用的原因不只是省事：
+/// * EGL 的 current surface 在同一个 context 上只应该有一个，反复销毁/重建很容易踩到
+///   "已经销毁的 surface 还是 current" 这类状态问题；
+/// * 真后端本来也是一输出一块 surface + lock/release 配对。
+///
+/// 缓冲的回收靠 `GbmBuffer` 的 Drop（gbm crate 在 Drop 里会
+/// `gbm_surface_release_buffer`），所以只要把每帧的 `GbmBuffer` 活到翻转之后即可。
+struct FrameSource {
+    surface: Arc<gbm::Surface<()>>,
+    egl_surface: EGLSurface,
+}
 
-    struct Wrap(Arc<gbm::Surface<()>>);
-    unsafe impl EGLNativeSurface for Wrap {
-        unsafe fn create(
-            &self,
-            display: &std::sync::Arc<smithay::backend::egl::display::EGLDisplayHandle>,
-            config: smithay::backend::egl::ffi::egl::types::EGLConfig,
-        ) -> Result<*const std::ffi::c_void, smithay::backend::egl::EGLError> {
-            let surface = unsafe {
-                smithay::backend::egl::ffi::egl::CreatePlatformWindowSurfaceEXT(
-                    display.handle,
-                    config,
-                    self.0.as_raw() as *mut std::ffi::c_void,
-                    std::ptr::null(),
-                )
-            };
-            if surface.is_null() {
-                return Err(smithay::backend::egl::EGLError::BadSurface);
+impl FrameSource {
+    fn new(gpu: &mut Gpu, (width, height): (u16, u16)) -> Result<Self, String> {
+        use smithay::backend::egl::{
+            ffi, native::EGLNativeSurface, EGLError,
+        };
+
+        struct Wrap(Arc<gbm::Surface<()>>);
+        unsafe impl EGLNativeSurface for Wrap {
+            unsafe fn create(
+                &self,
+                display: &std::sync::Arc<smithay::backend::egl::display::EGLDisplayHandle>,
+                config: ffi::egl::types::EGLConfig,
+            ) -> Result<*const std::ffi::c_void, EGLError> {
+                let surface = unsafe {
+                    ffi::egl::CreatePlatformWindowSurfaceEXT(
+                        display.handle,
+                        config,
+                        self.0.as_raw() as *mut std::ffi::c_void,
+                        std::ptr::null(),
+                    )
+                };
+                if surface.is_null() {
+                    return Err(EGLError::BadSurface);
+                }
+                Ok(surface)
             }
-            Ok(surface)
         }
+
+        let surface = Arc::new(
+            gpu.gbm
+                .create_surface::<()>(
+                    u32::from(width),
+                    u32::from(height),
+                    gbm::Format::Argb8888,
+                    gbm::BufferObjectFlags::RENDERING | gbm::BufferObjectFlags::SCANOUT,
+                )
+                .map_err(|err| format!("创建 gbm_surface 失败：{err}"))?,
+        );
+
+        let egl_context = gpu.renderer.egl_context();
+        let pixel_format = egl_context.pixel_format().ok_or("EGL context 没有 pixel format")?;
+        let config = egl_context.config_id();
+        let egl_surface = unsafe {
+            EGLSurface::new(egl_context.display(), pixel_format, config, Wrap(surface.clone()))
+        }
+        .map_err(|err| format!("EGLSurface 失败：{err}"))?;
+
+        Ok(Self { surface, egl_surface })
     }
 
-    let gbm_surface = Arc::new(
-        gpu.gbm
-            .create_surface::<()>(
-                u32::from(width),
-                u32::from(height),
-                gbm::Format::Argb8888,
-                GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
-            )
-            .map_err(|err| format!("创建 gbm_surface 失败：{err}"))?,
-    );
+    /// 渲染一帧纯色并把它翻到前缓冲；返回的 `GbmBuffer` 要活到翻转之后。
+    fn render(
+        &mut self,
+        gpu: &mut Gpu,
+        (width, height): (u16, u16),
+        color: [f32; 4],
+    ) -> Result<(smithay::backend::allocator::dmabuf::Dmabuf, GbmBuffer), String> {
+        use smithay::{
+            backend::{
+                allocator::dmabuf::AsDmabuf,
+                renderer::{Bind, Color32F, Frame, Renderer},
+            },
+            utils::{Physical, Rectangle, Size, Transform},
+        };
 
-    // EGLDisplay 在 Gpu 里已经建好；这里只需要 surface，绑定用的是同一个 context 的 config
-    let egl_context = gpu.renderer.egl_context();
-    let pixel_format = egl_context.pixel_format().ok_or("EGL context 没有 pixel format")?;
-    let config = egl_context.config_id();
+        let size: Size<i32, Physical> = (i32::from(width), i32::from(height)).into();
+        {
+            // 复用同一块 surface，但 current 仍可能被 `finish()`/cleanup 切走，所以每帧都确认一次
+            // SAFETY: 主线程独占这个 context
+            unsafe {
+                gpu.renderer
+                    .egl_context()
+                    .make_current_with_surface(&self.egl_surface)
+                    .map_err(|err| format!("make_current 失败：{err}"))?;
+            }
 
-    let mut egl_surface = unsafe {
-        EGLSurface::new(
-            gpu.renderer.egl_context().display(),
-            pixel_format,
-            config,
-            Wrap(gbm_surface.clone()),
-        )
-    }
-    .map_err(|err| format!("EGLSurface 失败：{err}"))?;
+            let mut target = gpu
+                .renderer
+                .bind(&mut self.egl_surface)
+                .map_err(|err| format!("bind 失败：{err}"))?;
+            let mut frame = gpu
+                .renderer
+                .render(&mut target, size, Transform::Normal)
+                .map_err(|err| format!("render 失败：{err}"))?;
+            frame
+                .clear(Color32F::new(color[0], color[1], color[2], color[3]), &[Rectangle::from_size(size)])
+                .map_err(|err| format!("clear 失败：{err}"))?;
+            frame
+                .finish()
+                .map_err(|err| format!("finish 失败：{err}"))?
+                .wait()
+                .map_err(|err| format!("wait 失败：{err}"))?;
+        }
 
-    let size: Size<i32, Physical> = (i32::from(width), i32::from(height)).into();
-    {
-        // **关键**：每帧都是新的 EGLSurface，必须先把它设成 context 的当前 draw surface，
-        // 否则 `swap_buffers` 会报 `EGL_BAD_SURFACE ... is not current draw surface`
-        // （我们用"每帧新建一块 gbm_surface"来避开释放时序，代价就是要自己切 current）。
-        // SAFETY: 主线程独占这个 context
+        // swap 之前再确认一次（finish() 里的 cleanup 可能把 current 切成 surfaceless）
+        // SAFETY: 同上
         unsafe {
             gpu.renderer
                 .egl_context()
-                .make_current_with_surface(&egl_surface)
-                .map_err(|err| format!("make_current 失败：{err}"))?;
+                .make_current_with_surface(&self.egl_surface)
+                .map_err(|err| format!("swap 前 make_current 失败：{err}"))?;
         }
+        self.egl_surface
+            .swap_buffers(None)
+            .map_err(|err| format!("swap_buffers 失败：{err}"))?;
 
-        let mut target =
-            gpu.renderer.bind(&mut egl_surface).map_err(|err| format!("bind 失败：{err}"))?;
-        let mut frame = gpu
-            .renderer
-            .render(&mut target, size, Transform::Normal)
-            .map_err(|err| format!("render 失败：{err}"))?;
-        frame
-            .clear(
-                smithay::backend::renderer::Color32F::new(color[0], color[1], color[2], color[3]),
-                &[Rectangle::from_size(size)],
-            )
-            .map_err(|err| format!("clear 失败：{err}"))?;
-        frame
-            .finish()
-            .map_err(|err| format!("finish 失败：{err}"))?
-            .wait()
-            .map_err(|err| format!("wait 失败：{err}"))?;
+        // SAFETY: 刚 swap 过；同一时刻只有一块被 lock
+        let bo = unsafe { self.surface.lock_front_buffer() }
+            .map_err(|err| format!("lock_front_buffer 失败：{err}"))?;
+        let buffer = GbmBuffer::from_bo(bo, true);
+        let dmabuf = buffer.export().map_err(|err| format!("导出 dmabuf 失败：{err}"))?;
+        Ok((dmabuf, buffer))
     }
-    // `finish()` 里会 `renderer.cleanup()`，它可能把 context 切回"无表面"（surfaceless），
-    // 于是 swap 前当前 draw surface 已经不是我们这块了 —— 表现就是第三帧才出现的
-    // `EGL_BAD_SURFACE ... is not current draw surface`（前两帧恰好没有待清理资源）。
-    // 所以 swap 之前再确认一次。
-    // SAFETY: 主线程独占这个 context
-    unsafe {
-        gpu.renderer
-            .egl_context()
-            .make_current_with_surface(&egl_surface)
-            .map_err(|err| format!("swap 前 make_current 失败：{err}"))?;
-    }
-    egl_surface.swap_buffers(None).map_err(|err| format!("swap_buffers 失败：{err}"))?;
-
-    // SAFETY: 刚 swap 过；这块 surface 由本函数独占
-    let bo = unsafe { gbm_surface.lock_front_buffer() }
-        .map_err(|err| format!("lock_front_buffer 失败：{err}"))?;
-    let buffer = GbmBuffer::from_bo(bo, true);
-    buffer.export().map_err(|err| format!("导出 dmabuf 失败：{err}"))
 }
 
 /// `--drm-check`：只报告，不改状态。输出 **ASCII only**（会跑在控制台上）。
@@ -706,6 +753,7 @@ pub fn check(seat: &str) -> Result<(), String> {
 
     let manager = DrmManager::new(seat, OpenMode::SessionThenDirect)?;
     println!("OK   libseat session ready (seat = {seat})");
+    println!("     session active = {}", manager.session.is_active());
 
     let mut gpus = 0;
     let mut connector_count = 0;
@@ -753,7 +801,7 @@ pub fn check(seat: &str) -> Result<(), String> {
     if connected == 0 {
         println!("WARN no connected output - is a monitor plugged in?");
     }
-    println!("Note: crtc=- is expected without DRM master (the kernel only reports it to the master).");
-    println!("Next step (phase 2): use_mode + page flip, which needs its own VT.");
+    println!("Note: crtc=- is expected without DRM master.");
+    println!("Next step: mojia-comp --drm-takeover (on your own VT) to modeset + page flip.");
     Ok(())
 }
