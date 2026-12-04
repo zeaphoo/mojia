@@ -233,6 +233,9 @@ fn spawn_shell(log_file: Option<&std::path::Path>) {
         // （踩过：Shell 的日志其实写了，但行首被合成器的日志盖掉）。
         let shell_log = path.with_file_name("mojia-shell.log");
         command.env("MOJIA_LOG_FILE", &shell_log);
+        // 每轮会话重新开始（合成器自己的日志也是 create 截断的），
+        // 否则多次会话的 Shell 日志会堆在同一个文件里，report 分不清是哪一轮
+        let _ = std::fs::File::create(&shell_log);
         // Shell 的 stdout/stderr 也进同一个文件（panic、GTK 警告都在里面）
         if let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(&shell_log) {
             if let Ok(clone) = file.try_clone() {

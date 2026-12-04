@@ -41,7 +41,7 @@ echo
 
 # 3) 交给 drm-session.sh（它负责: 会话总线 / 看门狗 / XDG_RUNTIME_DIR / --drm --shell）
 MOJIA_SNAPSHOT="$SHOTS" \
-MOJIA_SNAPSHOT_EVERY="${MOJIA_SNAPSHOT_EVERY:-250}" \
+MOJIA_SNAPSHOT_EVERY="${MOJIA_SNAPSHOT_EVERY:-60}" \
 # 默认 info：debug 级别的指针/唤出日志实测 300+ 行/秒（一分钟 5MB），
 # 格式化 + 写盘本身就会拖慢主循环。要诊断时显式 MOJIA_DEBUG=mojia_comp=debug,warn。
 MOJIA_DEBUG="${MOJIA_DEBUG:-mojia_comp=info,mojia_shell=info,warn}" \

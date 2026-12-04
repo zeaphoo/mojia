@@ -13,7 +13,7 @@
 #   MOJIA_DRM_WATCHDOG  看门狗秒数（默认 60，0 关闭）
 #   MOJIA_DEBUG         日志过滤（默认 info；调问题时用 mojia_comp=debug,warn）
 #   MOJIA_SNAPSHOT      设成目录就落快照（PPM）：每 N 帧环形覆盖 snap-0..3.ppm
-#   MOJIA_SNAPSHOT_EVERY 环形快照的间隔帧数（如 250 ≈ 4 秒一张）
+#   MOJIA_SNAPSHOT_EVERY 环形快照间隔帧数（默认 60 ≈ 1 秒一张）
 #   MOJIA_SNAPSHOT_FRAMES 也可以指定固定帧号，如 90,150,300
 set -e
 cd "$(dirname "$0")/.."

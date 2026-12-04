@@ -3052,3 +3052,58 @@ no click recorded (Shell may not have received it)
 这样下一次 report 会直接给三样东西：`click -> switch` 的毫秒数，以及两侧谁慢。
 本地实测仍是 `0 ms (click -> switch)`，所以"慢"要么发生在 Shell 点击之前
 （主线程卡住，看 `Shell 主线程卡住了`），要么在切换之后的画面刷新上。
+
+---
+
+## 69. DRM 桌面这一轮收尾：从"能不能用"到"用着正常"
+
+用户的最终反馈是"感觉 OK"。这一轮的最终数字：
+
+```
+click -> switch latency: 0 ms
+interval_ms 26~43（vblank 26~43），render_us 0.3~1.6ms，swap/flip 各 0.3ms
+点击工作区指示 index=1 / index=2 都记录到了，切换 0ms
+problems: 空（没有窗口未绘制、没有 Shell 卡住、没有慢帧）
+```
+
+### 69.1 这一轮一共修掉的东西（按发现顺序）
+
+| # | 症状 | 真因 |
+|---|---|---|
+| 1 | 整屏上下颠倒 | 输出变换要 `Flipped180`（GL 原点在左下，KMS 自顶向下） |
+| 2 | 光标像在别的层下面 | `scene_elements` 返回"后到前"，而 `OutputDamageTracker` 要"前到后" |
+| 3 | 点 Dock 没反应 | 底部 2px 的唤出判定 `return` 掉了指针更新 |
+| 4 | 点 Dock 出不了窗口 | VT 上没有会话总线（GTK 起来就自杀） |
+| 5 | 屏幕上一个点 | 初始 configure 靠 `space` 找窗口，窗口被 unmap 时永远发不出去 |
+| 6 | 右上角数字不动 | GLib 定时器的 `SourceId` 被 drop → 定时器立刻被移除 |
+| 7 | 面板行为异常 | 残留 Shell 占着 `org.mojia.Shell`，新实例 activate 到它就退出 |
+| 8 | 光标完全不显示 | 纹理上传发生在 `make_current_with_surface` 之前 |
+| 9 | 光标形状怪 | `/usr/share/icons/default` 没有 cursors 目录，一直用 64×64 的内置回退 |
+| 10 | 30fps | vblank 后还等 8ms 定时器才开工，每帧错过后一个刷新周期 |
+| 11 | idle 也在满载 | `needs_redraw` 从来没人置回 false；DRM 还漏了 `tick_animations` |
+| 12 | 光标推不到边/被裁成一条线 | 夹取用的是 `宽-1`，24px 宽的箭头几乎整只在屏幕外 |
+| 13 | 某些区域光标卡住 | 副作用写在位置更新之前，中间还有 `return` |
+| 14 | 点工作区要等好几秒 | 按钮每次快照都被销毁重建，press/release 落不到同一个实例上 |
+| 15 | 日志里看不到 Shell | 两个进程往同一个文件各持 fd 追加，行被交织打断 |
+
+### 69.2 留下的"可验证手段"（比修 bug 本身更重要）
+
+- `MOJIA_SNAPSHOT` + `MOJIA_SNAPSHOT_EVERY`：环形快照，自己看帧，不让用户描述屏幕；
+- `MOJIA_POINTER_AT` / `MOJIA_CLICK_AT`：没有 xdotool 也能把光标钉住、注入真实点击序列；
+- `scripts/render-order-check.sh`：两条绘制路径逐字节比对（顺序反了立刻失败）；
+- `scripts/drm-report.sh`：会话参数 / 帧率 / 帧耗时（含 vblank 间隔）/ 指针统计
+  （clamped、stalled、按设备）/ click→switch 延迟 / 两份日志的关键行；
+- `Shell 主线程卡住了` / `主循环卡住了` / `这一帧很慢` / `指针位置被改写`：
+  四个看门狗覆盖了"卡、慢、被改写"三类问题。
+
+经验写在 §56.1 和 §62：**先让帧稳定刷新，再调视觉参数**；**先量数字，再改代码**。
+这一轮前 6 个 bug 里有 4 个是因为"看的是过期帧/没有数字"而误判的。
+
+### 69.3 还没做的（按价值排）
+
+1. **damage 跟踪**（现在每帧全屏重绘，4K idle 时也 1~2ms）：需要自己管理 swapchain
+   才能拿到正确的 buffer age；
+2. **截图**（`wlr-screencopy` 在 DRM 后端还是 `failed`）：Shell 的缩略图、概览预览都依赖它；
+3. **多输出 / 热插拔**；
+4. **夜灯换真 gamma LUT**（`drmModeCrtcSetGamma`，现在有 master 了）→ 解锁 `color` 面板；
+5. **libinput 设备级配置**（加速度、滚轮速度）→ 解锁 `mouse` 面板。
