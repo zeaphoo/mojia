@@ -2974,3 +2974,54 @@ snap-0  right cluster bbox x 3839 3839 y 1141 1157 n 17    ← 只有一列像�
 
 `space` 里有 2 个元素（面板、Dock）在 `wm.windows` 里找不到，因为它们是 Shell 组件。
 自检排除它们，不再天天报 `space 里有窗口在 wm 里找不到 id unknown=2`。
+
+---
+
+## 66. 把指针移动"只由鼠标决定"（照 anvil 的结构重排）
+
+用户的原话最准：**"光标移动应该只受鼠标影响，不应该受别的东西影响。"**
+
+以前的 `on_pointer_motion_*` 是这样写的：
+
+```
+1. update_header_hover(pos)        // 副作用
+2. reveal_dock_if_needed(pos)      // 副作用
+3. if overview_drag { ...; return }   ← 这里就 return 了
+4. pointer.motion(...)             // 位置更新排最后
+```
+
+于是"位置更不更新"取决于**指针当时在哪个区域、命中了哪个分支** —— 这就是
+"光标在左上角/某些地方卡住不动"这种看起来毫无规律的 bug。
+
+现在按 anvil（smithay 参考合成器）的结构重排，顺序固定：
+
+```
+1. 算位置（夹取）→ pointer.relative_motion → pointer.motion → pointer.frame
+   **这一段绝不允许 return**
+2. mark_dirty
+3. 副作用：标题栏悬停 / Dock 唤出 / 概览拖动（只影响界面）
+```
+
+绝对位移那条路径同样重排（它原来也是副作用在前）。
+
+另外：
+- 夹取现在按光标自身尺寸留余量（推到边也整只可见）。
+- `指针位置被改写` 的阈值从 1px 放宽到 2px（1px 是取整误差，误报过一次）。
+- `指针统计` 增加 `stalled`：**收到位移但位置没变**的次数。这就是"卡住"的直接指标，
+  下次再出现，看这个数字和 `clamped` 的关系就能定性。
+
+## 67. 日志本身也是卡顿源，以及 Shell 日志终于不打架了
+
+- `MOJIA_DEBUG` 默认改成 **info**（原来是 debug）。实测 debug 级别的指针日志
+  **283 条/秒**、一分钟 5MB —— 格式化 + 写盘本身就是主循环上的负担。
+  要调问题时再显式 `MOJIA_DEBUG=mojia_comp=debug,warn`。
+- Shell 的日志**单独一个文件**（`mojia-shell.log`）：之前两个进程往同一个文件
+  各持一个 fd 追加，tracing 的写入会**交织**，行被打断，grep 什么都抓不到
+  （所以我一度以为"Shell 一条日志都没有"）。`drm-report.sh` 现在两个文件都读，
+  并新增 `click -> switch latency` 一段：点击工作区到真正切换用了多少毫秒。
+
+  本地实测：`0 ms (click -> switch)`。
+- 合成器启动 Shell 前先 `pkill -x mojia-shell`：`org.mojia.Shell` 是 GTK 单实例，
+  残留的旧 Shell 会让新实例 activate 到它然后自己退出 —— 屏幕上留下的是**连着
+  已死控制面的旧面板**，点哪都没反应，而新 Shell 侧一条日志都没有。
+- DRM 后端不支持截图 → Shell 的缩略图抓失败一次就停用，不再每次悬停都尝试。

@@ -11,7 +11,7 @@
 #
 # 环境变量：
 #   MOJIA_DRM_WATCHDOG  看门狗秒数（默认 60，0 关闭）
-#   MOJIA_DEBUG         日志过滤（默认 mojia_comp=debug,warn）
+#   MOJIA_DEBUG         日志过滤（默认 info；调问题时用 mojia_comp=debug,warn）
 #   MOJIA_SNAPSHOT      设成目录就落快照（PPM）：每 N 帧环形覆盖 snap-0..3.ppm
 #   MOJIA_SNAPSHOT_EVERY 环形快照的间隔帧数（如 250 ≈ 4 秒一张）
 #   MOJIA_SNAPSHOT_FRAMES 也可以指定固定帧号，如 90,150,300
@@ -38,7 +38,7 @@ BIN=./target/debug/mojia-comp
 [ -x "$BIN" ] || { echo "先 cargo build -p mojia-comp" >&2; exit 1; }
 
 : "${MOJIA_DRM_WATCHDOG:=60}"
-: "${MOJIA_DEBUG:=mojia_comp=debug,warn}"
+: "${MOJIA_DEBUG:=mojia_comp=info,mojia_shell=info,warn}"
 MOJIA_LOG_FILE="${MOJIA_LOG_FILE:-$HOME/mojia-drm.log}"
 export MOJIA_DRM_WATCHDOG MOJIA_DEBUG MOJIA_LOG_FILE
 

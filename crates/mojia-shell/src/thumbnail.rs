@@ -69,16 +69,24 @@ pub fn spawn_worker(display: String) -> mpsc::Sender<CaptureRequest> {
                     return;
                 }
             };
+            // 后端不支持截图（DRM 后端就是这样）时，抓一次就会失败。
+            // 以前每次悬停 Dock 图标都重新尝试：分配 shm、发请求、等 failed、
+            // 打两条 warn —— 在 DRM 上纯属浪费，还会拖慢 Shell 主线程。
+            // 现在失败一次就停用，后面所有请求立即返回（只记一行日志）。
+            let mut available = true;
             while let Ok(request) = receiver.recv() {
-                let result = worker.capture(&request);
-                match result {
+                if !available {
+                    continue;
+                }
+                match worker.capture(&request) {
                     Ok(image) => {
                         if request.reply.send_blocking(image).is_err() {
                             break;
                         }
                     }
                     Err(err) => {
-                        debug!(%err, "抓缩略图失败");
+                        warn!(%err, "抓缩略图失败，本次会话停用缩略图（后端可能不支持截图）");
+                        available = false;
                     }
                 }
             }

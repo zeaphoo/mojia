@@ -212,12 +212,29 @@ fn spawn_shell(log_file: Option<&std::path::Path>) {
         warn!(path = %shell.display(), "找不到 mojia-shell，请先 cargo build");
         return;
     }
+    // 先干掉残留的旧 Shell。
+    //
+    // `org.mojia.Shell` 是 GTK 单实例：如果上次会话留下一个，新 Shell 会
+    // **activate 到旧进程然后自己退出**，屏幕上留下的其实是旧面板 —— 它连的控制面
+    // 早就断了，于是"点图标没反应/要等好几秒"，而新 Shell 侧一条日志都没有。
+    match Command::new("pkill").arg("-x").arg("mojia-shell").status() {
+        Ok(status) if status.success() => {
+            warn!("清理了残留的 mojia-shell（否则新实例会被单实例机制顶掉）");
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        _ => {}
+    }
+
     info!(path = %shell.display(), "启动 mojia-shell");
     let mut command = Command::new(&shell);
     if let Some(path) = log_file {
-        command.env("MOJIA_LOG_FILE", path);
+        // **Shell 写自己的日志文件**，不要和合成器共用一个：
+        // 两个进程各自持有 fd，tracing 的写入会交织，日志行被打断，grep 什么都抓不到
+        // （踩过：Shell 的日志其实写了，但行首被合成器的日志盖掉）。
+        let shell_log = path.with_file_name("mojia-shell.log");
+        command.env("MOJIA_LOG_FILE", &shell_log);
         // Shell 的 stdout/stderr 也进同一个文件（panic、GTK 警告都在里面）
-        if let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        if let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(&shell_log) {
             if let Ok(clone) = file.try_clone() {
                 command.stdout(std::process::Stdio::from(file));
                 command.stderr(std::process::Stdio::from(clone));

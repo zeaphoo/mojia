@@ -55,6 +55,13 @@ fn main() {
                 .open(path)
                 .ok()
         });
+    // 一行 eprintln（走 stderr，被合成器接到同一个日志文件）确认日志链路：
+    // 之前出现过"Shell 一条日志都没有"，只能靠猜是 env 没传还是分支走错。
+    eprintln!(
+        "mojia-shell: log_file={:?} filter={}",
+        std::env::var_os("MOJIA_LOG_FILE"),
+        filter
+    );
     match file {
         Some(file) => {
             let file = std::sync::Mutex::new(file);

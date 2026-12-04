@@ -116,6 +116,8 @@ pub struct PointerStats {
     pub clamped: u32,
     /// 这一秒里最大的一跳（逻辑像素）
     pub max_delta: f64,
+    /// 收到位移但位置没变（被夹住/被改写）的次数
+    pub stalled: u32,
 }
 
 pub struct Mojia {

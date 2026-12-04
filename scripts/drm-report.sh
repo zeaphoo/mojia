@@ -19,9 +19,17 @@ if [ ! -f "$LOG" ]; then
     exit 1
 fi
 
+SHELL_LOG=${MOJIA_SHELL_LOG:-$(dirname "$LOG")/mojia-shell.log}
+
 CLEAN=$(mktemp)
-trap 'rm -f "$CLEAN"' EXIT
+SHELL_CLEAN=$(mktemp)
+trap 'rm -f "$CLEAN" "$SHELL_CLEAN"' EXIT
 sed 's/\x1b\[[0-9;]*m//g' "$LOG" > "$CLEAN"
+if [ -f "$SHELL_LOG" ]; then
+    sed 's/\x1b\[[0-9;]*m//g' "$SHELL_LOG" > "$SHELL_CLEAN"
+else
+    : > "$SHELL_CLEAN"
+fi
 
 # 只保留可打印 ASCII（去掉时间戳前缀也在这里做）
 ascii() {
@@ -108,6 +116,43 @@ grep -aE " (WARN|ERROR) " "$CLEAN" \
 echo
 echo "=== windows never drawn (last 3) ==="
 grep -a "窗口还没出现在屏幕上" "$CLEAN" | tail -3 | ascii
+
+echo
+echo "=== shell (last events) ==="
+grep -aE "Shell 日志已就绪|点击工作区|主线程卡住|缩略图|控制面" "$SHELL_CLEAN" | tail -8 | ascii
+
+echo
+echo "=== click -> switch latency ==="
+python3 - "$SHELL_CLEAN" "$CLEAN" <<'PY' 2>/dev/null || echo "(python3 unavailable)"
+import sys, datetime
+
+def ts(line):
+    try:
+        return datetime.datetime.strptime(line[:26], "%Y-%m-%dT%H:%M:%S.%f")
+    except Exception:
+        return None
+
+click = None
+for line in open(sys.argv[1], errors="replace"):
+    if "点击工作区指示" in line:
+        t = ts(line)
+        if t:
+            click = t
+            break
+
+switch = None
+for line in open(sys.argv[2], errors="replace"):
+    if "切换工作区" in line:
+        t = ts(line)
+        if t and (click is None or t >= click):
+            switch = t
+            break
+
+if click and switch:
+    print(f"{(switch-click).total_seconds()*1000:.0f} ms (click -> switch)")
+else:
+    print("no click recorded (Shell may not have received it)")
+PY
 
 echo
 echo "=== processes ==="

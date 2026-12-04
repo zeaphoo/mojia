@@ -230,61 +230,38 @@ impl Mojia {
         let location = event.position_transformed(output_geo.size) + output_geo.loc.to_f64();
         self.pointer_stats.absolute += 1;
 
-        // X11 标题栏悬停高亮（关闭/最大化按钮变色）
-        if !self.locked
-            && self.update_header_hover(convert::point_to_mj(location.to_i32_round()))
+        // **顺序很重要（照 anvil/smithay 示例的结构）：先把指针位置更新掉，
+        // 再做那些"副作用"（标题栏悬停、Dock 唤出、概览拖动）。**
+        //
+        // 以前是反过来的，中间任何一个分支 `return` 都会让位置不再更新——
+        // 表现就是"光标在某些地方卡住不动"，而且很看当场状态（哪个分支命中）。
+        // 光标移动只该由鼠标决定，所以这条路径上**一行 return 都不许有**。
+        let serial = SERIAL_COUNTER.next_serial();
+        self.last_pointer_location = location;
+        if let Some(pointer) = self.seat.get_pointer() {
+            let under = self.surface_under(location);
+            pointer.motion(
+                self,
+                under,
+                &MotionEvent {
+                    location,
+                    serial,
+                    time: event.time_msec(),
+                },
+            );
+            pointer.frame(self);
+        }
+        self.mark_dirty();
+
+        // ---- 以下都是副作用：只影响界面，绝不影响光标位置 ----
+        if !self.locked && self.update_header_hover(convert::point_to_mj(location.to_i32_round()))
         {
             self.mark_dirty();
         }
-
-        // Dock 自动隐藏：贴到下边缘就唤出，离开就按策略收起。
-        //
-        // **注意别在这里 return**：以前写成"唤出这一次移动不再往下传"，结果指针
-        // 位置再也不会更新 —— 光标卡在屏幕底部不动、点击用的是旧坐标（点 Dock
-        // 变成点桌面），用户看到的就是"光标在下面、点不动"，而且因为没 mark_dirty，
-        // 整屏也不再重绘。
         self.reveal_dock_if_needed(convert::point_to_mj(location.to_i32_round()));
-
-        // Overview 里正在拖动缩略图：只更新位置，不转发给客户端
         if self.overview_drag.is_some() {
             self.update_overview_drag(convert::point_to_mj(location.to_i32_round()));
-            return;
         }
-
-        let serial = SERIAL_COUNTER.next_serial();
-
-        // relative-pointer：用绝对位移算相对位移（nested 后端拿不到原始相对事件）
-        let delta = location - self.last_pointer_location;
-        self.last_pointer_location = location;
-        if delta.x != 0.0 || delta.y != 0.0 {
-            if let Some(pointer) = self.seat.get_pointer() {
-                let under = self.surface_under(location);
-                pointer.relative_motion(
-                    self,
-                    under.clone(),
-                    &RelativeMotionEvent {
-                        delta,
-                        delta_unaccel: delta,
-                        utime: (event.time_msec() as u64) * 1000,
-                    },
-                );
-            }
-        }
-
-        let pointer = self.seat.get_pointer().unwrap();
-        let under = self.surface_under(location);
-
-        pointer.motion(
-            self,
-            under,
-            &MotionEvent {
-                location,
-                serial,
-                time: event.time_msec(),
-            },
-        );
-        pointer.frame(self);
-        self.mark_dirty();
     }
 
     /// 相对位移（libinput）：累加到当前指针位置，再走和绝对位移一样的流程。
@@ -391,6 +368,7 @@ impl Mojia {
             relative = stats.relative,
             absolute = stats.absolute,
             clamped = stats.clamped,
+            stalled = stats.stalled,
             max_delta = stats.max_delta,
             at = ?(pointer.x.round(), pointer.y.round()),
             edge = ?edge,
@@ -469,14 +447,20 @@ impl Mojia {
             return;
         };
 
+        // ===== 唯一职责：更新指针位置。这一段的代码**绝不允许有 return** =====
+        //
+        // 结构和 anvil（smithay 参考合成器）一致：先算位置、发 motion、发 frame，
+        // 然后才做那些"副作用"（标题栏悬停、Dock 唤出、概览拖动）。
+        // 以前副作用在前且中间有 return —— 命中哪个分支取决于指针所在位置，
+        // 于是出现"光标在左上角/某些区域卡住不动"这种捉摸不透的现象。
+        // 用户说得对：光标移动只该由鼠标决定。
         let current = self
             .seat
             .get_pointer()
             .map(|pointer| pointer.current_location())
             .unwrap_or_else(|| self.last_pointer_location);
-        // 夹在输出范围内，并且**给光标本身留出余量**：
-        // 否则推到右边缘时箭头只剩一条 1px 的竖线（快照实测 x=3839 只有一列像素），
-        // 用户看到的就是"撞到一堵墙、光标没了"。
+
+        // 夹在输出范围内，并给光标自身留余量（否则推到边缘只剩一条 1px 竖线）
         let (cw, ch) = self.pointer_element.physical_size();
         let (cw, ch) = (f64::from(cw) - 1.0, f64::from(ch) - 1.0);
         let raw_x = current.x + delta.x;
@@ -489,50 +473,26 @@ impl Mojia {
             output_geo.loc.y as f64,
             (output_geo.loc.y + output_geo.size.h) as f64 - ch,
         );
+        let location = smithay::utils::Point::<f64, Logical>::from((x, y));
+
         self.pointer_stats.relative += 1;
         if (x - raw_x).abs() > 0.01 || (y - raw_y).abs() > 0.01 {
             self.pointer_stats.clamped += 1;
+        }
+        // "收到了位移，位置却和上一帧一模一样" —— 用户说的"光标卡住"就是它
+        if (delta.x.abs() > 0.01 || delta.y.abs() > 0.01)
+            && (x - current.x).abs() < 0.01
+            && (y - current.y).abs() < 0.01
+        {
+            self.pointer_stats.stalled += 1;
         }
         self.pointer_stats.max_delta = self
             .pointer_stats
             .max_delta
             .max(delta.x.abs().max(delta.y.abs()));
-        let location = smithay::utils::Point::<f64, Logical>::from((x, y));
-
-        // 和绝对位移一致：标题栏悬停 / Dock 自动隐藏 / Overview 拖动
-        if !self.locked
-            && self.update_header_hover(convert::point_to_mj(location.to_i32_round()))
-        {
-            self.mark_dirty();
-        }
-        // 见绝对位移那边的注释：这里也必须**只做副作用，不 return**。
-        // 这条路径是 DRM（真实鼠标）走的，踩中的表现就是"光标卡在底部、点 Dock 没用"。
-        self.reveal_dock_if_needed(convert::point_to_mj(location.to_i32_round()));
-        if self.overview_drag.is_some() {
-            self.update_overview_drag(convert::point_to_mj(location.to_i32_round()));
-            return;
-        }
 
         let serial = SERIAL_COUNTER.next_serial();
         self.last_pointer_location = location;
-
-        // 临时诊断（MOJIA_POINTER_TRACE=1）：打印 delta、逻辑坐标与"换算到屏幕"的坐标，
-        // 用来判定指针坐标和实际显示是否对得上（Flipped180 输出下 y 需要翻）。
-        if std::env::var_os("MOJIA_POINTER_TRACE").is_some() {
-            static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if n.is_multiple_of(15) {
-                let screen_y = (output_geo.loc.y + output_geo.size.h) as f64 - location.y;
-                tracing::warn!(
-                    delta_x = delta.x,
-                    delta_y = delta.y,
-                    logical = ?(location.x, location.y),
-                    screen_if_flipped = ?(location.x, screen_y),
-                    "指针轨迹"
-                );
-            }
-        }
-
         if let Some(pointer) = self.seat.get_pointer() {
             let under = self.surface_under(location);
             pointer.relative_motion(
@@ -555,13 +515,12 @@ impl Mojia {
             );
             pointer.frame(self);
 
-            // **位置被改写检查**：smithay 的 `motion()` 会应用激活的指针约束
-            // （locked/confined）或转发给 grab，最终位置可能不是我们算的那个。
-            // 用户报"往右到某处就过不去、像撞墙/被左拽一段"，这里能直接抓到：
-            // 只在我们算的和实际的差很多时才报，最多每秒一次。
+            // 位置被改写检查（constraint / grab）：smithay 的 motion() 可能应用
+            // 激活的指针约束，最终位置会和我们算的不一样。差 1px 是取整误差，
+            // 只有明显漂移才值得报（最多每秒一次）。
             let actual = pointer.current_location();
             let drift = (actual.x - location.x).abs().max((actual.y - location.y).abs());
-            if drift > 1.0 {
+            if drift > 2.0 {
                 let now = std::time::Instant::now();
                 if now.duration_since(self.last_pointer_drift_at)
                     > std::time::Duration::from_secs(1)
@@ -578,6 +537,15 @@ impl Mojia {
             }
         }
         self.mark_dirty();
+
+        // ===== 以下都是副作用：只影响界面，不影响光标位置 =====
+        if !self.locked && self.update_header_hover(convert::point_to_mj(location.to_i32_round())) {
+            self.mark_dirty();
+        }
+        self.reveal_dock_if_needed(convert::point_to_mj(location.to_i32_round()));
+        if self.overview_drag.is_some() {
+            self.update_overview_drag(convert::point_to_mj(location.to_i32_round()));
+        }
     }
 
     fn on_pointer_button(&mut self, button: u32, button_state: ButtonState, time: u32) {

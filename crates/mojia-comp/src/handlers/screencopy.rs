@@ -169,13 +169,15 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for Mojia {
         match request {
             zwlr_screencopy_frame_v1::Request::Copy { buffer } => {
                 if let Err(err) = capture_into(state, frame, data, &buffer) {
-                    warn!(%err, "截图失败");
+                    // debug 级：DRM 后端还不支持截图，客户端（Shell 缩略图）
+                    // 探测到失败后会自己停用，这里不需要每次都 warn
+                    debug!(%err, "截图失败");
                     frame.failed();
                 }
             }
             zwlr_screencopy_frame_v1::Request::CopyWithDamage { buffer } => {
                 if let Err(err) = capture_into(state, frame, data, &buffer) {
-                    warn!(%err, "截图失败（copy_with_damage）");
+                    debug!(%err, "截图失败（copy_with_damage）");
                     frame.failed();
                 }
             }
