@@ -1860,3 +1860,54 @@ ERROR Failed to restore previous state. Error: Invalid argument (os error 22)
 `commit` 用了 `allow_modeset=true` 并换了模式/缓冲，和它记录的状态对不上。
 真后端会自己管理状态机（每次 commit 都完整描述 CRTC+plane+connector），
 不再依赖 Drop 兜底——这一点先记着，别在冒烟测试里纠结。
+
+---
+
+## 40. DRM 第二阶段完成：三帧真的上屏了
+
+```
+OK   device: libseat fd, master=true
+OK   output: HDMIA crtc=crtc::Handle(63) mode=3840x2160@60
+     renderer pixel format = Some(24)
+OK   DrmSurface created (plane plane::Handle(52))
+OK   modeset+commit RED (3840x2160)
+OK   page_flip GREEN (3840x2160)
+OK   page_flip BLUE (3840x2160)
+Done. Press Ctrl+Alt+F2 to go back to the desktop.
+```
+
+屏幕上依次出现 **红 → 绿 → 蓝**。DRM 后端"能上屏"这件事到此**没有未知数了**：
+会话 → 设备 → 输出 → GBM 渲染 → KMS framebuffer → atomic commit → 页翻转，全链路跑通。
+
+### 40.1 这次跨过的三道坎（按踩的顺序）
+
+| 坎 | 现象 | 原因 | 修法 |
+|---|---|---|---|
+| config 没有 `EGL_WINDOW_BIT` | `EGL context 没有 pixel format` / `EGL_BAD_CONFIG 0x3005` | `EGLContext::new()` 的默认要求 | `new_with_config` + `PixelFormatRequirements`（§34、§38） |
+| 每帧换 surface 没切 current | `eglSwapBuffers: EGL_BAD_SURFACE ... not current draw surface` | 新建的 `EGLSurface` 不是 context 的当前 draw surface | 渲染前 `make_current_with_surface`（§39） |
+| `drmSetMaster` 报错但其实是 master | `master=false` 但 CRTC 可读 | logind 的 `TakeDevice` 可能已经替我们设过 master | 失败后复核"能否读到 connector 的 current encoder"（§39.3） |
+
+### 40.2 还欠一件事：非 root 的 master
+
+这次两次成功都是 `sudo` 跑的（root 直接 `drmSetMaster`）。真实会话里合成器必须以
+**用户**身份跑，master 应该由 logind/libseat 在 `TakeDevice` 时授予
+（libseat 的 logind 后端在设备激活时会调 `drmSetMaster`）。
+
+需要在 tty3 上以**普通用户**再跑一次确认。如果那时 `master=false`，说明 libseat
+没有替我们设 master，退路有两条：
+
+1. 自己调 `logind` 的 `Session.TakeControl`（要 polkit，代价大）；
+2. 先用直接打开的 fd（ACL 允许，已验证可行）跑通体验，master 的事留到做
+   "真正的会话集成"时处理——**但要记进文档，不能假装它不存在**。
+
+### 40.3 收尾的两个 ERROR（真后端不该有）
+
+```
+ERROR Failed to restore previous state. Error: Permission denied (os error 13)
+ERROR Failed to drop drm master state. Error: Invalid argument (os error 22)
+```
+
+`DrmDevice` 的 Drop 在恢复它记录的初始状态、以及释放 master 时报错。冒烟测试里
+我们 `commit(allow_modeset=true)` 换了模式和缓冲，和它记录的初始状态对不上；
+真后端自己管理状态机（每次 commit 完整描述 CRTC+plane+connector + damage），
+并且**在 Drop 之前先把 CRTC 交还**（或干脆交给 logind 的 session pause 流程）。

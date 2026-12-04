@@ -82,7 +82,8 @@
   在不拿 DRM master 的前提下验证 EGL/GLES、KMS 枚举、GBM 分配与渲染目标矩阵
   （本机 NVIDIA 的结论：EGL 可用、`gbm_surface` 渲染链路已跑通，
   但 EGLImage renderbuffer 不可用——DRM 后端按 gbm_surface 写，见 docs/22 §32–§35；
-  `--example drm-flip` 已在自有 VT 上实测到 **真页翻转**）
+  `--example drm-flip` 与 `mojia-comp --drm-takeover` 均已在自有 VT 上实测到
+  **真 modeset + 页翻转**，见 docs/22 §40）
 - **显示器**：`mojia-display` 只读 `/sys/class/drm` + 解析 EDID（厂商/型号/生产周/
   分辨率与刷新率），**不需要 DRM master**，所以不打扰正在跑的会话；夜灯由合成器叠一层暖色
 - **存储**：`mojia-udisks` 把 UDisks2 封装抽出来，顶栏磁盘菜单与设置中心共用；
