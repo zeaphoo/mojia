@@ -1400,3 +1400,64 @@ output-management（那需要 DRM 后端），这一页也就没有"点了没反
 枚举能跑通之后，DRM 后端可以按同样顺序推进：**先只读**（render node 上建 GBM/EGL，
 验证 NVIDIA 的 EGL 能起来），**再接管一个 VT**。真接管时才需要 logind 的
 TakeControl，而且要换到另一个 VT——详情见 docs/04 的 M4。
+
+---
+
+## 32. DRM 后端第一步：在 render node 上验证 EGL/KMS（不需要 master）
+
+> 这一节不是设置面板，而是"下一步能不能做"的证据。
+
+写 `display` 面板时定下的顺序是：**先只读、再接管**。第一步里最关键的未知数是
+"这台机器的 GPU 能不能在我们的代码里跑起 EGL/GLES"——NVIDIA 闭源驱动在
+Wayland 合成器上历来是最容易卡住的地方。所以在动手写 DRM 后端之前先做了个探针：
+
+```sh
+cargo run -p mojia-comp --example egl-probe
+```
+
+本机（NVIDIA 580.178.04，X11 会话正开着）的真实输出：
+
+```
+EGL 设备：3 个
+  [0] drm=Some("/dev/dri/card1") render=Some("/dev/dri/renderD128")
+  [1] drm=Some("/dev/dri/card1") render=Some("/dev/dri/renderD128")
+  [2] drm=None render=None
+✓ GLES 已加载，能力：[Instancing, Renderbuffer, Blit, _10Bit, Fencing, ExportFence, Debug]
+dmabuf 格式：672 种（DRM 后端要靠它们做零拷贝上屏）
+✓ 离屏渲染（清屏 + 提交）成功
+✓ 读回成功：256x256
+KMS：4 个 connector / 4 个 CRTC / 0 个 framebuffer
+  connector HDMIA · 已连接 · 模式 33 个 · 首选 3840x2160@60
+  connector DisplayPort · 未连接 · 模式 0 个
+  connector DisplayPort · 未连接 · 模式 0 个
+  connector DisplayPort · 未连接 · 模式 0 个
+结论：这个 GPU 上的 EGL/GLES + 离屏渲染可用 → DRM 后端有戏。
+```
+
+### 32.1 探针为什么安全
+
+* 只用 render node / EGL 设备枚举，**不拿 master**；
+* 渲染目标是自己分配的离屏纹理（`GlesTexture`），不碰屏幕；
+* KMS 部分只发 `GETRESOURCES` / `GETCONNECTOR`（`force_probe = false`），
+  不设模式、不做页翻转；
+* 失败了就是进程退出，正在跑的 Xorg 一点感觉都没有。
+
+### 32.2 三个结论
+
+1. **NVIDIA 这条路通**：GLES 能力齐全（Instancing/Blit/10Bit/Fencing/ExportFence），
+   672 种 dmabuf 格式，离屏渲染 + 读回都成功。
+2. **KMS 查询不需要 master**：4 个 connector / 4 个 CRTC 都读到了，HDMI 上 33 个模式、
+   首选 3840×2160@60——也就是说 DRM 后端"枚举 → 选模式"这段可以先写出来验证，
+   真正接管屏幕（`drmSetMaster` + 页翻转）留到最后一步。
+3. **EGL 设备要按路径挑，别取第一个**：本机 3 个设备里有 2 个都映射到
+   `card1`/`renderD128`，还有一个两个路径都是 `None`（软件/其它厂商的实现）。
+   DRM 后端必须按 `drm_device_path`/`render_device_path` 精确匹配。
+
+### 32.3 下一步（按风险从低到高）
+
+1. `DrmDevice` + `GbmDevice` + EGL display 串起来（还是只读，不设模式）；
+2. 在**自有 VT**（`Ctrl+Alt+F3` 登录）上接管一个输出：一次页翻转、画个纯色；
+3. 接 logind 的 pause/resume（VT 切换、锁屏时释放设备）；
+4. 输入（libinput）、热插拔、多输出、硬件光标、DPMS。
+
+第 2 步才开始碰显卡，也是唯一需要"换个 VT 再跑"的一步；失败只影响那个 VT。
