@@ -20,6 +20,7 @@ mojia-geom = { path = "../mojia-geom" }
 mojia-wm = { path = "../mojia-wm" }
 smithay = { version = "0.7", default-features = false, features = [
     "backend_drm",
+    "backend_gbm",
     "backend_winit",
     "desktop",
     "renderer_gl",

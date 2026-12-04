@@ -1461,3 +1461,65 @@ KMS：4 个 connector / 4 个 CRTC / 0 个 framebuffer
 4. 输入（libinput）、热插拔、多输出、硬件光标、DPMS。
 
 第 2 步才开始碰显卡，也是唯一需要"换个 VT 再跑"的一步；失败只影响那个 VT。
+
+---
+
+## 33. DRM 第二步：GBM + EGL 链路的实测结论（NVIDIA 有坑）
+
+`cargo run -p mojia-comp --example drm-probe` 把 DRM 后端真正要用的那条链串起来：
+
+```text
+/dev/dri/card1 ──▶ GbmDevice ──▶ EGLDisplay(GBM 平台) ──▶ EGLContext ──▶ GlesRenderer
+                       └───────▶ GbmAllocator ──▶ scanout 缓冲 ──▶ 当渲染目标？
+```
+
+本机结果（NVIDIA 580.178.04，Xorg 会话仍开着）：
+
+```
+✓ EGLDisplay（GBM 平台）就绪
+✓ EGLContext + GlesRenderer 就绪
+  ✗ ARGB8888 linear  绑定失败：Failed to bind Framebuffer（导入纹理：可以）
+  ✗ ARGB8888 implicit …
+  ✗ ABGR8888 / XRGB8888 / XBGR8888 / 4K … 全部同样失败
+```
+
+### 33.1 结论：不是我们的代码写错，是 NVIDIA 的限制
+
+| 环节 | 结果 |
+|---|---|
+| GBM device + GBM 平台的 EGL display/context | ✓ 都起来了（`EGL_KHR_platform_gbm` 有） |
+| gbm 分配的 dmabuf → 当**纹理**导入 | ✓ 采样可以 |
+| 同一块缓冲 → 当**渲染目标** | ✗ 全部失败 |
+
+原因在 smithay 的实现上：`impl Bind<Dmabuf> for GlesRenderer` 用的是
+`EGLImageTargetRenderbufferStorageOES`（把 EGLImage 绑成 **renderbuffer** 再挂到 FBO）。
+NVIDIA 的 EGL 支持 EGLImage **纹理**，但不支持 EGLImage **renderbuffer**——
+所以换格式（ARGB/ABGR/XRGB/XBGR）、换修饰符（linear/implicit）、换尺寸（256/1080p/4K）
+都没用，失败点完全一致。
+
+### 33.2 因此 DRM 后端要这么写（NVIDIA 上唯一可行的路）
+
+```text
+gbm::Surface（驱动管理的 back buffer 环）
+   ↓ EGLNativeSurface（自己实现，~30 行 unsafe）
+EGLSurface（window surface）──▶ GlesRenderer 渲染（Bind<EGLSurface> 是常规路径）
+   ↓ eglSwapBuffers
+gbm_surface_lock_front_buffer() ──▶ gbm::BufferObject ──▶ dmabuf ──▶ KMS 页翻转
+```
+
+* 渲染目标是驱动自己给的 back buffer，**不经过 EGLImage**，NVIDIA 完全支持（
+  Wayland 合成器在 NVIDIA 上都是这么跑的）；
+* smithay 0.7 **没有** `EGLNativeSurface for gbm::Surface` 的实现，需要我们在
+  `backend/drm.rs` 里补一个（调 `ffi::egl::CreatePlatformWindowSurfaceEXT`，
+  `smithay::backend::egl::ffi` 是公开的）；
+* 顺带说明：这条路绕开了 smithay 的 `Bind<Dmabuf>`，也就是绕开了它的
+  "把客户端 dmabuf 当渲染目标" 能力——我们本来也不需要（客户端缓冲只采样，不渲染）。
+
+### 33.3 两个探针现在的分工
+
+| 探针 | 干什么 | 是否需要 master |
+|---|---|---|
+| `examples/egl-probe` | EGL 设备枚举、GLES 能力、离屏纹理渲染+读回、KMS 资源查询 | 否 |
+| `examples/drm-probe` | GBM + GBM 平台 EGL、scanout 缓冲分配的格式/修饰符矩阵 | 否 |
+
+两个都能在**正在使用的桌面里**随便跑，不影响当前会话——这也是它们存在的意义。

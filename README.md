@@ -74,8 +74,10 @@
 - **输入法框架**：`org.mojia.ime.enabled-engines` 决定会话拉起哪些原生引擎；
   设置里列本机已装的 IBus 引擎（只读，需要 ibus-daemon）。**引擎内部偏好仍在
   `mojia-ime-settings`**——系统管框架，引擎管自己
-- **DRM 探针**：`cargo run -p mojia-comp --example egl-probe` 在不拿 DRM master 的
-  前提下验证 EGL/GLES + 离屏渲染 + KMS 枚举（本机 NVIDIA 已通过，见 docs/22 §32）
+- **DRM 探针**：`cargo run -p mojia-comp --example egl-probe` / `--example drm-probe`
+  在不拿 DRM master 的前提下验证 EGL/GLES、KMS 枚举、GBM 分配与渲染目标矩阵
+  （本机 NVIDIA 的结论：EGL 可用，但 EGLImage renderbuffer 不可用，
+  DRM 后端要走 gbm_surface——见 docs/22 §32/§33）
 - **显示器**：`mojia-display` 只读 `/sys/class/drm` + 解析 EDID（厂商/型号/生产周/
   分辨率与刷新率），**不需要 DRM master**，所以不打扰正在跑的会话；夜灯由合成器叠一层暖色
 - **存储**：`mojia-udisks` 把 UDisks2 封装抽出来，顶栏磁盘菜单与设置中心共用；
