@@ -36,6 +36,12 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     let args = Args::parse(std::env::args().skip(1))?;
 
+    // DRM 自检：报告完就退出，不起合成器、不碰屏幕
+    if args.drm_check {
+        backend::drm::check(&std::env::var("MOJIA_SEAT").unwrap_or_else(|_| "seat0".into()))?;
+        return Ok(());
+    }
+
     // 事件循环的 data 直接用 Mojia：X11Wm::start_wm 要求 loop 的 data 类型实现
     // XwmHandler，而 Wayland display 的类型参数也必须是同一个类型。
     let mut event_loop: EventLoop<'static, Mojia> = EventLoop::try_new()?;
@@ -167,6 +173,8 @@ pub struct Args {
     pub shell: bool,
     /// DRM 预留：--nested 只是显式声明（M0 唯一后端）
     pub _nested: bool,
+    /// `--drm-check`：只读自检 DRM 会话/设备/输出，然后退出（不接管屏幕）
+    pub drm_check: bool,
 }
 
 impl Args {
@@ -181,6 +189,7 @@ impl Args {
             mod_key,
             shell: false,
             _nested: false,
+            drm_check: false,
         };
 
         let mut args = args.peekable();
@@ -196,6 +205,7 @@ impl Args {
                            --mod-key <键>       快捷键修饰键: super(默认) | alt | ctrl\n  \
                            --shell              同时拉起同目录的 mojia-shell（顶栏 + Dock）\n  \
                            --nested             使用嵌套后端（M1 唯一后端，显式声明用）\n  \
+                           --drm-check          DRM 自检：会话/设备/输出（只读，不接管屏幕）\n  \
                            -h, --help           显示帮助"
                     );
                     std::process::exit(0);
@@ -213,6 +223,7 @@ impl Args {
                 }
                 "--shell" => parsed.shell = true,
                 "--nested" => parsed._nested = true,
+                "--drm-check" => parsed.drm_check = true,
                 other => return Err(format!("未知参数: {other}").into()),
             }
         }

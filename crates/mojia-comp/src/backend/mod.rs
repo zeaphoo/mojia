@@ -4,6 +4,7 @@
 //! 上层代码只通过 [`BackendHandle`] 与后端交互（目前只有"请求重绘"），
 //! 这样 `state` / `input` / `wm` 不需要知道具体后端类型。
 
+pub mod drm;
 pub mod winit;
 
 use smithay::{

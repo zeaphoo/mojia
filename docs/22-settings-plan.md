@@ -1634,3 +1634,67 @@ OK   CRTC turned off, display handed back
 1. **控制台只输出 ASCII**：tty3 的字体没有中文字形，中文全是 `?????`。
 2. **探针不改状态超过几秒**：`set_crtc` / `page_flip` 之后立刻收尾，
    失败恢复路径永远是 `Ctrl+Alt+F2`（VT 切换由内核处理，不依赖我们的进程）。
+
+---
+
+## 36. DRM 第一阶段：会话 + 设备 + 输出枚举（`--drm-check`）
+
+DRM 后端的代码从这一节开始进仓库（不再是 `examples/` 探针）：
+`crates/mojia-comp/src/backend/drm.rs`。
+
+### 36.1 分阶段的原因
+
+| 阶段 | 内容 | 需要 master / 自己的 VT |
+|---|---|---|
+| **1（本次）** | libseat 会话、udev 枚举 GPU、DrmDevice/Gbm/EGL、读 connector/CRTC/mode | 不需要 |
+| 2 | `use_mode` + 页翻转 + vblank 循环 | 需要 |
+| 3 | pause/resume（VT 切换）、热插拔、多输出、libinput | 需要 |
+
+第一阶段刻意不接管屏幕，所以它**能在正在使用的桌面里直接跑**：
+
+```bash
+./target/debug/mojia-comp --drm-check
+```
+
+本机输出（真机）：
+
+```
+OK   libseat session ready (seat = seat0)
+
+GPU 57857: /dev/dri/card1
+  opened via direct fd (check mode) · EGL/GLES ready · 672 dmabuf formats
+  HDMIA        connected     crtc=-      modes=33  preferred=3840x2160@60
+  DisplayPort  disconnected  crtc=-      modes=0
+  ...
+
+OK   1 GPU(s), 4 connector(s), 1 connected
+Note: crtc=- is expected without DRM master
+```
+
+### 36.2 三个实测发现
+
+1. **logind 会拒绝 `TakeDevice`**（`Failed to open device: Operation not permitted`），
+   因为 Xorg 正拿着这个设备。自检因此有一条退路：直接 `open()` 设备（ACL 允许），
+   但**只够查询**——真正接管输出时必须由 logind 交设备，这一步留到第二阶段在自有 VT 上跑。
+2. **非 master 看不到 CRTC**：内核只对 master 报告 connector 当前绑定的 CRTC，
+   所以 `crtc=-` 是正常现象（3a 里在 tty3 当 master 时能读到 `crtc::Handle(63)`）。
+3. **EGL 从直接打开的 fd 也能起来**（672 种 dmabuf 格式），说明渲染器的初始化
+   不依赖 master——只有"上屏"才需要。
+
+### 36.3 输出必须是 ASCII
+
+`--drm-check` 的所有文案都是英文：它经常在 VT 上跑（第二阶段就只能在 VT 上跑），
+而控制台字体没有中文字形（§35.3 的坑）。
+
+### 36.4 代码结构
+
+```
+backend/drm.rs
+├── DrmManager::new(seat, allow_direct_open)   // 会话 + udev + 每块 GPU
+│   └── open_gpu(path)                         // session.open → Gbm → EGL → GlesRenderer
+├── read_outputs(&Card)                        // 只读 KMS 拓扑（不拿 master）
+└── check(seat)                                // --drm-check 的实现
+```
+
+`Card` 是一个只有 `AsFd + drm::Device + ControlDevice` 的薄包装，
+用意是"只读查询"和"能改状态的 `DrmDevice`"在类型上分开，别不小心动到别人的屏幕。
