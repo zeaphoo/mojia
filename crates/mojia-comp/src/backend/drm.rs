@@ -1418,6 +1418,27 @@ pub fn init(
         }
     }
 
-    info!("DRM 后端就绪（暂无输入支持）");
+    // ---- 10) 输入：libinput（设备通过会话的 open/close 拿到）----
+    {
+        use smithay::{
+            backend::libinput::{LibinputInputBackend, LibinputSessionInterface},
+            reexports::input::Libinput,
+        };
+        let mut context = Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));
+        // 这个 API 的 Err 是 `()`（libinput 的 udev_assign_seat 只返回 -1）
+        context.udev_assign_seat(&seat).map_err(|()| "libinput 分配 seat 失败".to_string())?;
+        event_loop
+            .handle()
+            .insert_source(
+                LibinputInputBackend::new(context),
+                |event, _, state: &mut crate::state::Mojia| {
+                    state.process_input_event(event);
+                },
+            )
+            .map_err(|err| format!("插入 libinput 事件源失败：{err}"))?;
+        info!("libinput 已接入（键盘/指针/滚轮）");
+    }
+
+    info!("DRM 后端就绪");
     Ok(())
 }

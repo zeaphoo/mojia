@@ -2273,3 +2273,51 @@ KMS 的页翻转是**异步**的。提交之后立刻销毁 framebuffer，CRTC �
 
 **记一笔**：`Transform` 在这里不是"显示器物理旋转"，而是"渲染目标与扫描方向怎么对应"。
 两个后端都必须是 `Flipped180`，因为两者的共同点是"用 GL 画、由别人扫描"。
+
+---
+
+## 50. 输入：libinput 接进来了（含一个只有 DRM 才暴露的缺口）
+
+### 50.1 接法
+
+```rust
+let mut context = Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));
+context.udev_assign_seat(&seat)?;
+event_loop.insert_source(LibinputInputBackend::new(context), |event, _, state| {
+    state.process_input_event(event);          // ← 和 winit 完全同一个入口
+})?;
+```
+
+关键点：`Mojia::process_input_event<I: InputBackend>` 本来就是泛型的，
+所以 winit 和 libinput 是**同一个输入分发入口**——快捷键、吸附、Dock 悬停、
+锁屏、切换器全都不用改。设备是通过会话的 `open`/`close` 拿到的
+（`LibinputSessionInterface` 就是给 `Session` 类型套的一层壳）。
+
+### 50.2 只有 DRM 才暴露的缺口：相对位移
+
+`process_input_event` 原来只处理 `PointerMotionAbsolute`——因为 winit 给的就是绝对坐标。
+libinput 的鼠标/触摸板给的是 **`PointerMotion`（相对位移）**，原来的 `_ => {}` 直接把它丢了，
+表现会是"键盘能用、鼠标不动"。
+
+补了 `on_pointer_motion_relative`：
+
+* 把 delta 累加到当前指针位置，并**夹在输出范围内**（不然指针能跑出屏幕再也回不来）；
+* 之后走和绝对位移完全相同的流程：标题栏悬停、Dock 自动隐藏、Overview 拖动、
+  `relative_motion`（给游戏/远程桌面）、`motion`、`frame`、`mark_dirty`。
+
+### 50.3 现在 DRM 会话应该"能用"了
+
+| 能力 | 状态 |
+|---|---|
+| 出图（面板/Dock/窗口） | ✅ |
+| 键盘（快捷键、切工作区、打字） | ✅ 走同一入口 |
+| 鼠标（移动/点击/滚轮） | ✅ 补了相对位移 |
+| 触摸板点按/自然滚动 | 取决于 libinput 默认配置（还没接设置面板的 `org.gnome.desktop.peripherals.*`） |
+| 热插拔输入设备 | libinput 自己处理 udev，无需我们介入 |
+
+### 50.4 待办
+
+* udev **DRM** 热插拔（多显示器/插拔屏幕）仍没接；
+* 截图（`capture_region` 返回 Err）；
+* damage 跟踪（现在整屏重绘）；
+* 夜灯换真 gamma LUT。

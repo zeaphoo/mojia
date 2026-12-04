@@ -7,7 +7,7 @@ use mojia_wm::SnapZone;
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
-        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
     },
     input::{
         keyboard::{keysyms, FilterResult, Keysym, ModifiersState},
@@ -39,6 +39,12 @@ impl Mojia {
             InputEvent::Keyboard { event, .. } => self.on_keyboard::<I>(&event),
             InputEvent::PointerMotionAbsolute { event, .. } => {
                 self.on_pointer_motion_absolute::<I>(&event)
+            }
+            // libinput（鼠标/触摸板）给的是**相对**位移；winit 只给绝对坐标，
+            // 所以这条分支以前不存在。接 DRM 后端时才需要它。
+            InputEvent::PointerMotion { event, .. } => {
+                let delta = PointerMotionEvent::delta(&event);
+                self.on_pointer_motion_relative(delta, event.time_msec());
             }
             InputEvent::PointerButton { event, .. } => {
                 let button = event.button_code();
@@ -250,6 +256,67 @@ impl Mojia {
             },
         );
         pointer.frame(self);
+        self.mark_dirty();
+    }
+
+    /// 相对位移（libinput）：累加到当前指针位置，再走和绝对位移一样的流程。
+    fn on_pointer_motion_relative(&mut self, delta: smithay::utils::Point<f64, Logical>, time: u32) {
+        let Some(output) = self.space.outputs().next().cloned() else {
+            return;
+        };
+        let Some(output_geo) = self.space.output_geometry(&output) else {
+            return;
+        };
+
+        let current = self
+            .seat
+            .get_pointer()
+            .map(|pointer| pointer.current_location())
+            .unwrap_or_else(|| self.last_pointer_location);
+        // 夹在输出范围内，别让指针跑到屏幕外再也回不来
+        let x = (current.x + delta.x).clamp(output_geo.loc.x as f64, (output_geo.loc.x + output_geo.size.w) as f64 - 1.0);
+        let y = (current.y + delta.y).clamp(output_geo.loc.y as f64, (output_geo.loc.y + output_geo.size.h) as f64 - 1.0);
+        let location = smithay::utils::Point::<f64, Logical>::from((x, y));
+
+        // 和绝对位移一致：标题栏悬停 / Dock 自动隐藏 / Overview 拖动
+        if !self.locked
+            && self.update_header_hover(convert::point_to_mj(location.to_i32_round()))
+        {
+            self.mark_dirty();
+        }
+        if self.reveal_dock_if_needed(convert::point_to_mj(location.to_i32_round())) {
+            return;
+        }
+        if self.overview_drag.is_some() {
+            self.update_overview_drag(convert::point_to_mj(location.to_i32_round()));
+            return;
+        }
+
+        let serial = SERIAL_COUNTER.next_serial();
+        self.last_pointer_location = location;
+
+        if let Some(pointer) = self.seat.get_pointer() {
+            let under = self.surface_under(location);
+            pointer.relative_motion(
+                self,
+                under.clone(),
+                &RelativeMotionEvent {
+                    delta,
+                    delta_unaccel: delta,
+                    utime: u64::from(time) * 1000,
+                },
+            );
+            pointer.motion(
+                self,
+                under,
+                &MotionEvent {
+                    location,
+                    serial,
+                    time,
+                },
+            );
+            pointer.frame(self);
+        }
         self.mark_dirty();
     }
 
