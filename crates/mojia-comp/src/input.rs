@@ -53,6 +53,16 @@ impl Mojia {
                 self.on_pointer_button(button, state, time);
             }
             InputEvent::PointerAxis { event, .. } => self.on_pointer_axis::<I>(&event),
+            // 设备列表：鼠标和触摸板同时存在时会互相"拽"光标，先记清楚有哪些设备
+            InputEvent::DeviceAdded { device } => {
+                use smithay::backend::input::{Device, DeviceCapability};
+                tracing::info!(
+                    name = %device.name(),
+                    pointer = device.has_capability(DeviceCapability::Pointer),
+                    touch = device.has_capability(DeviceCapability::Touch),
+                    "输入设备已接入"
+                );
+            }
             _ => {}
         }
     }
@@ -204,6 +214,7 @@ impl Mojia {
         };
 
         let location = event.position_transformed(output_geo.size) + output_geo.loc.to_f64();
+        self.pointer_stats.absolute += 1;
 
         // X11 标题栏悬停高亮（关闭/最大化按钮变色）
         if !self.locked
@@ -304,6 +315,32 @@ impl Mojia {
         self.mark_dirty();
     }
 
+    /// 指针统计（每秒由主循环心跳调用一次）。
+    ///
+    /// 只在有事件时打，避免空闲刷屏。三个数字的读法：
+    /// - `clamped > 0`：光标撞到了输出边界（"某些地方移不过去"就是这个）
+    /// - `absolute > 0` 且同时有 `relative`：有两个设备在用不同方式报坐标，会互相拽
+    /// - `max_delta` 很大（> 200）：有一次巨大的跳变（"乱飘"）
+    pub fn pointer_stats_tick(&mut self) {
+        let stats = std::mem::take(&mut self.pointer_stats);
+        if stats.relative == 0 && stats.absolute == 0 {
+            return;
+        }
+        let pointer = self
+            .seat
+            .get_pointer()
+            .map(|pointer| pointer.current_location())
+            .unwrap_or_default();
+        tracing::debug!(
+            relative = stats.relative,
+            absolute = stats.absolute,
+            clamped = stats.clamped,
+            max_delta = stats.max_delta,
+            at = ?(pointer.x.round(), pointer.y.round()),
+            "指针统计（每秒）"
+        );
+    }
+
     fn on_pointer_motion_relative(&mut self, delta: smithay::utils::Point<f64, Logical>, time: u32) {
         let Some(output) = self.space.outputs().next().cloned() else {
             return;
@@ -318,8 +355,24 @@ impl Mojia {
             .map(|pointer| pointer.current_location())
             .unwrap_or_else(|| self.last_pointer_location);
         // 夹在输出范围内，别让指针跑到屏幕外再也回不来
-        let x = (current.x + delta.x).clamp(output_geo.loc.x as f64, (output_geo.loc.x + output_geo.size.w) as f64 - 1.0);
-        let y = (current.y + delta.y).clamp(output_geo.loc.y as f64, (output_geo.loc.y + output_geo.size.h) as f64 - 1.0);
+        let raw_x = current.x + delta.x;
+        let raw_y = current.y + delta.y;
+        let x = raw_x.clamp(
+            output_geo.loc.x as f64,
+            (output_geo.loc.x + output_geo.size.w) as f64 - 1.0,
+        );
+        let y = raw_y.clamp(
+            output_geo.loc.y as f64,
+            (output_geo.loc.y + output_geo.size.h) as f64 - 1.0,
+        );
+        self.pointer_stats.relative += 1;
+        if (x - raw_x).abs() > 0.01 || (y - raw_y).abs() > 0.01 {
+            self.pointer_stats.clamped += 1;
+        }
+        self.pointer_stats.max_delta = self
+            .pointer_stats
+            .max_delta
+            .max(delta.x.abs().max(delta.y.abs()));
         let location = smithay::utils::Point::<f64, Logical>::from((x, y));
 
         // 和绝对位移一致：标题栏悬停 / Dock 自动隐藏 / Overview 拖动

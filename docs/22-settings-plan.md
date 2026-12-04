@@ -2784,3 +2784,63 @@ VT 上打字麻烦，所以把流程固化成脚本（控制台只输出 ASCII�
 （见 §59.4），不一致直接打 `render order: MISMATCH`。
 
 日志里的中文会被剥掉只留 ASCII —— VT 控制台字体没有中文字形，中文全是 `?`。
+
+---
+
+## 62. lag 的两个真原因（都在 DRM 帧循环里）
+
+用户的报告是"界面 lag 严重、光标有些地方移不过去、有时乱飘"。报告脚本给出的第一个
+硬数字是 **31.5 fps（31.7 ms/帧）**，而且 idle 时也在跑 —— 那就不是"画得慢"，
+而是"根本不该画的时候也在画"。
+
+### 62.1 `needs_redraw` 从来没人消费
+
+```rust
+if !state.needs_redraw { return again; }   // 有脏就往下走
+runtime.render(state);                      // ← 但没人把 needs_redraw 置回 false
+```
+
+winit 后端在 Redraw 里会 `state.needs_redraw = false`，DRM 这边忘了。于是标记
+永远为真：**每 8ms 都发起一次整屏渲染**（4K 单帧 ~30ms），空闲时 CPU/GPU 也满载，
+鼠标一动就掉帧。
+
+现在定时器在渲染**前**消费标记，并且先看 `pending_flip`
+（上一帧还没翻回来就不抢着画，脏标记留着下一 tick 用）。
+另外 `render()` 末尾不再清标记 —— 渲染过程中（`send_frame` 之后）客户端可能又提交了
+新内容，在那里清掉就把那帧丢了。
+
+### 62.2 动画永远不结束（DRM 漏了 `tick_animations`）
+
+`register_window` 会给新窗口挂一个 170ms 的放大动画。winit 后端在每帧 Redraw 里
+`state.tick_animations(now)` 推进它，**DRM 的 render 里没有这一行**。结果动画永远
+停在"92% 缩放"的中间态：每帧都算"还在动"，窗口一直走 transform 分支渲染。
+
+（这也解释了上一轮那个 `window_never_drawn` 的误报：走 transform 分支时不打
+"渲染窗口"日志，看起来像从没画过。）
+
+### 62.3 damage 跟踪：`age` 不再是 0
+
+`render_output(..., age, ...)` 的 `age` 是"这块 buffer 上一次被写是几帧前"。
+一直传 0 就是"内容未知，整屏重画"。现在：
+
+- `age = MOJIA_DAMAGE_AGE`（默认 2；gbm_surface 默认双缓冲，2 是最保守的正确值）；
+- 每 60 帧强制一次 `age = 0` 全画，任何累积误差都不会变成永久残影；
+- 鼠标移动时 tracker 只标脏"光标旧位置 + 新位置"两小块，帧时间从 30ms 降到几毫秒。
+
+### 62.4 指针问题的诊断（还没定性，先给证据）
+
+新增每秒一条：
+
+```
+DEBUG mojia_comp::input: 指针统计（每秒） relative=… absolute=… clamped=… max_delta=… at=(x,y)
+```
+
+读法：
+- `clamped > 0` → 光标撞到输出边界（"某些地方移不过去"）
+- `absolute > 0` 同时 `relative > 0` → 两个设备用不同方式报坐标，互相拽（"乱飘"）
+- `max_delta` 很大（>200）→ 有一次巨大跳变
+
+同时 `InputEvent::DeviceAdded` 会打 `输入设备已接入 name=… pointer=… touch=…`，
+先看清这台机器上到底有几个指针设备。
+
+`scripts/drm-report.sh` 现在直接给 `frame rate` 和 `pointer stats` 两段。

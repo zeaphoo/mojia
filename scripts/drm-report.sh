@@ -37,6 +37,34 @@ grep -a "帧循环在跑" "$CLEAN" | tail -1 | ascii
 echo "(frames/renders should keep growing; cursor_elements should be 1)"
 
 echo
+echo "=== frame rate ==="
+python3 - "$CLEAN" <<'PY' 2>/dev/null || echo "(python3 unavailable)"
+import re, sys, datetime
+rows = []
+for line in open(sys.argv[1], errors="replace"):
+    if "帧循环在跑" not in line or len(line) < 26:
+        continue
+    try:
+        t = datetime.datetime.strptime(line[:26], "%Y-%m-%dT%H:%M:%S.%f")
+        f = int(re.search(r"frames=(\d+)", line).group(1))
+        rows.append((t, f))
+    except Exception:
+        pass
+if len(rows) > 1:
+    dt = (rows[-1][0] - rows[0][0]).total_seconds()
+    df = rows[-1][1] - rows[0][1]
+    print(f"{df/dt:.1f} fps over {dt:.0f}s ({dt/df*1000:.1f} ms/frame)")
+    print("(idle should be near 0 fps; moving the mouse should be ~60)")
+else:
+    print("not enough samples")
+PY
+
+echo
+echo "=== pointer stats (last 4 seconds) ==="
+grep -a "指针统计" "$CLEAN" | tail -4 | ascii
+echo "(clamped>0 = hit screen edge; absolute>0 with relative = two devices fighting)"
+
+echo
 echo "=== problems (count) ==="
 # 检查项 -> 日志里的中文标记（只在这里出现一次，输出用 ASCII 名字）
 check() {

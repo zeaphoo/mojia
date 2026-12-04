@@ -938,6 +938,8 @@ struct DrmRuntime {
     flipped: bool,
     /// 已提交的帧数（每 60 帧打一条 info，方便判断"帧循环有没有在跑"）
     frames: u64,
+    /// damage 跟踪用的 buffer age（0 = 每帧整屏重绘）
+    damage_age: usize,
     /// 渲染尝试次数（含被 `pending_flip` 挡掉的）：快照用它算帧号，
     /// 否则同一个 `frames` 会被抓两次（日志里 `frame-90` 出现两遍）
     renders: u64,
@@ -975,6 +977,12 @@ impl DrmRuntime {
             return;
         }
         self.last_window_audit = self.frames;
+        tracing::debug!(
+            space_elements = state.space.elements().count(),
+            wm_windows = state.windows.len(),
+            rendered = self.rendered_windows.len(),
+            "窗口自检：计数"
+        );
 
         // 只取需要的字段，避免借用冲突（WindowEntry 不是 Clone）
         let windows: Vec<_> = state
@@ -1023,6 +1031,8 @@ impl DrmRuntime {
                 client = ?(geometry.size.w, geometry.size.h),
                 rect = %entry.rect,
                 configured,
+                in_space = state.space.element_location(&entry.window).is_some(),
+                known_to_wm = state.id_of(&entry.window).is_some(),
                 "窗口还没出现在屏幕上"
             );
         }
@@ -1066,6 +1076,12 @@ impl DrmRuntime {
         if self.source.is_paused() {
             return Ok(());
         }
+        // **动画必须每帧推进**。winit 后端在 Redraw 里调 `tick_animations`，
+        // 而 DRM 这边以前漏了：于是打开动画永远不结束——窗口一直按"92% 缩放的
+        // target"渲染，每帧都算"还在动"，`needs_redraw` 一直为真。
+        // 表现就是"整屏每帧重绘 + 界面一直像在动画里"，鼠标一动更明显（lag）。
+        let animating = state.tick_animations(std::time::Instant::now());
+
         // 快照：自己看帧，别让用户描述屏幕
         if let Some(path) = crate::backend::snapshot_path(self.renders) {
             match self.snapshot(state, &path) {
@@ -1130,10 +1146,18 @@ impl DrmRuntime {
                 .renderer
                 .bind(&mut self.source.egl_surface)
                 .map_err(|err| format!("绑定 EGL 表面失败：{err}"))?;
-            // age = 0：每帧整屏重绘（damage 跟踪留给后面优化）
+            // damage 跟踪：`age` = "这块 buffer 上一次被写是几帧前"。
+            // gbm_surface 默认双缓冲，所以 2 是最保守的正确值；
+            // age=0 表示"内容未知，整屏重画"——4K 上单帧 ~30ms，鼠标一动就掉帧。
+            // 每 60 帧强制一次全画，避免任何累积误差变成永久残影。
+            let age = if self.renders.is_multiple_of(60) {
+                0
+            } else {
+                self.damage_age
+            };
             let result = self
                 .damage
-                .render_output(&mut self.renderer, &mut target, 0, &elements, CLEAR_COLOR)
+                .render_output(&mut self.renderer, &mut target, age, &elements, CLEAR_COLOR)
                 .map_err(|err| format!("渲染失败：{err}"))?;
             result.sync.wait().map_err(|err| format!("等待渲染完成失败：{err}"))?;
         }
@@ -1228,6 +1252,10 @@ impl DrmRuntime {
         // （渲染 / swap / 提交页翻转）。正常应该只有几毫秒。
         if render_ms + swap_ms + flip_ms > 100 {
             tracing::warn!(render_ms, swap_ms, flip_ms, "这一帧很慢");
+        }
+
+        if animating {
+            state.mark_dirty();
         }
 
         self.pending_flip = true;
@@ -1547,6 +1575,10 @@ pub fn init(
         damage,
         flipped: false,
         frames: 0,
+        damage_age: std::env::var("MOJIA_DAMAGE_AGE")
+            .ok()
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or(2),
         renders: 0,
         pending_flip: false,
         last_error_at: std::time::Instant::now(),
@@ -1584,6 +1616,15 @@ pub fn init(
                 return again;
             }
             if let Ok(mut runtime) = for_frames_timer.try_borrow_mut() {
+                // **上一次页翻转还没回来就别抢着画**：这时不消费脏标记，
+                // 等 vblank 到了下一 tick 再画。
+                if runtime.pending_flip {
+                    return again;
+                }
+                // **必须消费掉脏标记**。以前漏了这一行，`needs_redraw` 永远是 true
+                // —— 于是每 8ms 都全屏重绘一帧（4K 单帧 ~30ms），空闲时 CPU/GPU
+                // 也一直满载，鼠标一动就掉帧（用户看到的"lag 严重"）。
+                state.needs_redraw = false;
                 if let Err(err) = runtime.render(state) {
                     // 同一条错误不要每 8ms 刷一次（之前 EBUSY 把日志刷了 5000 行）
                     let now = std::time::Instant::now();

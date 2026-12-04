@@ -124,6 +124,7 @@ where
             continue;
         }
         let Some(location) = space.element_location(window) else {
+            tracing::debug!("窗口在 space 里但没有位置，跳过渲染");
             continue;
         };
         let location = location - origin;

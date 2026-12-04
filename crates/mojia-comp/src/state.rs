@@ -103,10 +103,27 @@ impl ModKey {
 ///
 /// 约定：任何改变"用户能看到的东西"的操作都要调用 [`Mojia::mark_dirty`]，
 /// 由它去触发一次重绘（见 backend/mod.rs 的 `BackendHandle`）。
+/// 指针事件统计（每秒汇总一次，debug 级输出）。
+///
+/// 为什么要有：用户报"光标移到某些地方就不动了""有时乱飘"。这两个现象在代码里
+/// 只有几种可能——事件没到、被 clamp 到边界、绝对事件和相对事件打架、delta 异常大。
+/// 每秒一条日志就能直接区分。
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PointerStats {
+    pub relative: u32,
+    pub absolute: u32,
+    /// 被夹在输出边界上的次数（>0 就说明"移不过去"是边界问题）
+    pub clamped: u32,
+    /// 这一秒里最大的一跳（逻辑像素）
+    pub max_delta: f64,
+}
+
 pub struct Mojia {
     pub start_time: Instant,
     /// 调试用：`MOJIA_POINTER_AT` 已经钉了几次（见 `debug_pointer_tick`）
     pub pointer_debug_ticks: u32,
+    /// 指针统计（每秒清一次，用来诊断"光标乱飘 / 卡住不动"）
+    pub pointer_stats: PointerStats,
     pub socket_name: OsString,
     pub display_handle: DisplayHandle,
 
@@ -364,6 +381,7 @@ impl Mojia {
         Self {
             start_time,
             pointer_debug_ticks: 0,
+            pointer_stats: PointerStats::default(),
             display_handle: dh,
             space,
             loop_signal,
