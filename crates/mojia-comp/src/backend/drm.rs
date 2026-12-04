@@ -1067,6 +1067,29 @@ impl DrmRuntime {
         // 新的一帧已经提交，这时才能安全释放上一帧的资源（见 `held` 的注释）
         let previous = self.held.replace((framebuffer, buffer, dmabuf));
         drop(previous);
+        // 给客户端发 frame callback：**不发给客户端，它们就只在首次映射时画一帧**。
+        // 少了这一步的表现是：Dock/面板内容不更新、新窗口（gtk4-demo）永远不显示。
+        // winit 后端一直有这段（见 backend/winit.rs 的 send_frame），DRM 之前漏了。
+        let elapsed = state.start_time.elapsed();
+        if let Some(output) = state.space.outputs().next().cloned() {
+            state.space.elements().for_each(|window| {
+                window.send_frame(&output, elapsed, Some(std::time::Duration::ZERO), |_, _| {
+                    Some(output.clone())
+                })
+            });
+            let layers: Vec<_> = {
+                let map = smithay::desktop::layer_map_for_output(&output);
+                map.layers().cloned().collect()
+            };
+            for layer in layers {
+                layer.send_frame(&output, elapsed, Some(std::time::Duration::ZERO), |_, _| {
+                    Some(output.clone())
+                });
+            }
+        }
+        state.space.refresh();
+        state.popups.cleanup();
+
         self.frames += 1;
         if self.flipped {
             if self.frames.is_multiple_of(60) {

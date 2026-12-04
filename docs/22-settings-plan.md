@@ -2321,3 +2321,33 @@ libinput 的鼠标/触摸板给的是 **`PointerMotion`（相对位移）**，�
 * 截图（`capture_region` 返回 Err）；
 * damage 跟踪（现在整屏重绘）；
 * 夜灯换真 gamma LUT。
+
+---
+
+## 51. gtk4-demo 不显示 / Dock 内容不更新：忘了发 frame callback
+
+DRM 第一次跑起来之后的现象：鼠标能动、但**点不动**、**gtk4-demo 不显示**、
+**面板/Dock 像冻住**。
+
+根因：`render()` 画完帧、翻完页，就结束了——**没有给客户端发 frame callback**。
+Wayland 客户端（尤其是 GTK）提交一帧之后会等 `wl_surface.frame` 回调再画下一帧；
+我们不发，它们就永远停在"首次映射时画的那一帧"：
+
+* 面板/Dock 的内容不再更新（看起来像"卡住"）；
+* 新窗口（gtk4-demo）映射后不再提交内容 → 看不到；
+* 点击/快捷键即使生效了，界面也不重画 → 看起来"没反应"。
+
+winit 后端一直有这段（`send_frame` 给 space 里的窗口 + layer surface），DRM 漏了。
+现在照抄进 `DrmRuntime::render()`：先给窗口和 layer surface 发 frame callback，
+再 `space.refresh()` / `popups.cleanup()`，最后提交。
+
+### 51.1 顺带加的观测
+
+`on_keyboard` 里加了一条 `debug`（keycode + state）。排查输入问题时用：
+
+```bash
+MOJIA_DEBUG=mojia_comp=debug MOJIA_DRM_WATCHDOG=60 ./target/debug/mojia-comp --drm --shell
+```
+
+日志里能看到 `指针按键`（本来就有）和 `键盘按键`——有这两条说明事件到了合成器，
+没有就是 libinput 那层的问题。

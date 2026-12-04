@@ -64,6 +64,7 @@ impl Mojia {
         let time = event.time_msec();
         let key_state = event.state();
         let keycode = event.key_code();
+        tracing::debug!(?keycode, ?key_state, "键盘按键");
 
         let keyboard = self.seat.get_keyboard().unwrap();
         keyboard.input::<(), _>(self, keycode, key_state, serial, time, |state, modifiers, key| {
