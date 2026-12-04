@@ -1122,6 +1122,31 @@ pub fn init(
 
     let seat = std::env::var("MOJIA_SEAT").unwrap_or_else(|_| "seat0".into());
 
+    // ---- 0) 看门狗：这一版还在 bring-up，必须有"自己退出"的保险 ----
+    //
+    // 为什么必须有：我们通过 libseat TakeControl 之后，VT 切换要**由我们 ack**
+    // （VT_PROCESS 模式）。如果事件循环卡住不 ack，用户按 Ctrl+Alt+F2 是没反应的
+    // （踩过：整块屏幕黑着、切不回来）。看门狗到点直接退出进程，
+    // 进程一死 logind 就收回设备、控制台恢复。
+    let watchdog_secs: u64 = std::env::var("MOJIA_DRM_WATCHDOG")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(90);
+    if watchdog_secs > 0 {
+        std::thread::Builder::new()
+            .name("mojia-drm-watchdog".into())
+            .spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(watchdog_secs));
+                eprintln!(
+                    "mojia-comp: DRM 看门狗触发（{watchdog_secs}s），退出以便恢复控制台。\
+                     可用 MOJIA_DRM_WATCHDOG=0 关掉。"
+                );
+                std::process::exit(0);
+            })
+            .ok();
+        info!(watchdog_secs, "DRM 看门狗已就绪（到点自动退出）");
+    }
+
     // ---- 1) 会话：notifier 直接插进合成器的事件循环（pause/resume 也在这里）----
     let (mut session, notifier) =
         LibSeatSession::new().map_err(|err| format!("libseat 会话创建失败：{err}"))?;
@@ -1307,26 +1332,42 @@ pub fn init(
     // ---- 8) 让子进程默认连到我们 ----
     std::env::set_var("WAYLAND_DISPLAY", &state.socket_name);
 
-    // ---- 9) vblank 驱动的帧循环 ----
+    // ---- 9) 帧循环 ----
+    //
+    // 为什么不用 vblank 驱动：vblank 事件来自**页翻转**，如果某一帧没有脏区我们就
+    // 不翻转，于是再也收不到事件 —— 循环就此断掉（第一版黑屏就是这么来的）。
+    // 这里改成 8ms 的定时器：脏了就渲染，不脏就什么都不做。
     let for_frames = runtime.clone();
+    use smithay::reexports::calloop::{
+        timer::{TimeoutAction, Timer},
+        EventLoop,
+    };
+    let timer = Timer::from_duration(std::time::Duration::from_millis(8));
+    let _: Option<&EventLoop<'static, crate::state::Mojia>> = None;
     event_loop
         .handle()
-        .insert_source(drm_notifier, move |event, _, state| {
+        .insert_source(timer, move |_, _, state| {
+            // 8ms 后再来一次（脏了才画，空闲时只是空转一次回调）
+            let again = TimeoutAction::ToDuration(std::time::Duration::from_millis(8));
+            if !state.needs_redraw {
+                return again;
+            }
+            if let Ok(mut runtime) = for_frames.try_borrow_mut() {
+                if let Err(err) = runtime.render(state) {
+                    tracing::warn!(%err, "渲染帧失败");
+                }
+            }
+            again
+        })
+        .map_err(|err| format!("插入帧定时器失败：{err}"))?;
+
+    // DRM 自己的事件源仍然插上（调试用：能看到 vblank / 错误）
+    event_loop
+        .handle()
+        .insert_source(drm_notifier, move |event, _, _state| {
             use smithay::backend::drm::DrmEvent;
             match event {
-                DrmEvent::VBlank(_) => {
-                    // 只有真的脏了才重绘（空闲时保持 0 帧/秒）
-                    if !state.needs_redraw {
-                        return;
-                    }
-                    let mut runtime = match for_frames.try_borrow_mut() {
-                        Ok(runtime) => runtime,
-                        Err(_) => return,
-                    };
-                    if let Err(err) = runtime.render(state) {
-                        tracing::warn!(%err, "渲染帧失败");
-                    }
-                }
+                DrmEvent::VBlank(_) => tracing::trace!("vblank"),
                 DrmEvent::Error(err) => tracing::warn!(%err, "DRM 事件错误"),
             }
         })
