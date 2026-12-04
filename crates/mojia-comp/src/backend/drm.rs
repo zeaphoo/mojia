@@ -1663,6 +1663,7 @@ pub fn init(
     let mut source = FrameSource::new(&mut gpu_shim, (width, height))?;
     source.set_paused(paused_for_page_flip);
     let damage = smithay::backend::renderer::damage::OutputDamageTracker::from_output(&output);
+    crate::backend::log_snapshot_config();
 
     let runtime = std::rc::Rc::new(std::cell::RefCell::new(DrmRuntime {
         renderer: gpu_shim.renderer,

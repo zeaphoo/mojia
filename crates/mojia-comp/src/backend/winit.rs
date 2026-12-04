@@ -307,6 +307,7 @@ pub fn init(
     state.backend = Some(Rc::new(WinitHandle(backend.clone())));
     state.mark_dirty(); // 触发第一帧
 
+    crate::backend::log_snapshot_config();
     let mut damage_tracker = OutputDamageTracker::from_output(&output);
     let output_for_events = output.clone();
     let mut frame_count: u64 = 0;

@@ -348,8 +348,13 @@ impl Panel {
             return;
         }
         *self.latest.borrow_mut() = snapshot.clone();
+        let started = std::time::Instant::now();
         self.rebuild_workspaces(&snapshot);
         self.rebuild_window_list(&snapshot);
+        let cost = started.elapsed();
+        if cost.as_millis() > 50 {
+            tracing::warn!(cost_ms = cost.as_millis() as u64, "面板重建很慢（Shell 侧）");
+        }
         self.windows_button
             .set_tooltip_text(Some(&format!("窗口（{}）", snapshot.windows.len())));
     }
@@ -376,7 +381,9 @@ impl Panel {
                 dot.set_tooltip_text(Some(&format!("工作区 {}", index + 1)));
                 let client = self.client.clone();
                 dot.connect_clicked(move |_| {
-                    tracing::debug!(index, "点击工作区指示");
+                    // 低频事件（用户一天点几次），用 info：默认日志级别下也能
+                    // 用它和合成器的"切换工作区"算延迟
+                    tracing::info!(index, "点击工作区指示");
                     client.request(&Request::SwitchWorkspace { index });
                 });
                 self.workspaces.append(&dot);

@@ -7,7 +7,7 @@
 use mojia_geom::{Point as MjPoint, Rect as MjRect};
 use mojia_wm::{detach_rect, detect_zone, Managed, SnapZone, WindowId, WindowKind};
 use smithay::{desktop::Window, utils::IsAlive};
-use tracing::debug;
+use tracing::{debug, info};
 
 use crate::{convert, ipc, state::Mojia};
 
@@ -423,9 +423,15 @@ impl Mojia {
         if !self.workspaces.switch_to(index) {
             return;
         }
-        debug!(from, to = index, "切换工作区");
+        // info：低频事件，且 report 用它和 Shell 的"点击工作区指示"算延迟
+        info!(from, to = index, "切换工作区");
+        let started = std::time::Instant::now();
         self.apply_workspace_visibility();
         self.focus_top_of_active_workspace();
+        let cost = started.elapsed();
+        if cost.as_millis() > 20 {
+            tracing::warn!(cost_ms = cost.as_millis() as u64, "切换工作区很慢（合成器侧）");
+        }
     }
 
     pub fn cycle_workspace(&mut self, forward: bool) {

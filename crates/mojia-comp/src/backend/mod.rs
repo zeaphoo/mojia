@@ -68,6 +68,16 @@ fn snapshot_ring(frame: u64) -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(dir).join(format!("snap-{slot}.ppm")))
 }
 
+/// 启动时报告一次快照设置（"为什么没有快照"这类问题一眼可查）
+pub(crate) fn log_snapshot_config() {
+    tracing::info!(
+        dir = ?std::env::var_os("MOJIA_SNAPSHOT"),
+        every = ?std::env::var("MOJIA_SNAPSHOT_EVERY").ok(),
+        frames = ?std::env::var("MOJIA_SNAPSHOT_FRAMES").ok(),
+        "快照设置"
+    );
+}
+
 pub(crate) fn snapshot_path(frame: u64) -> Option<std::path::PathBuf> {
     if let Some(path) = snapshot_ring(frame) {
         return Some(path);
