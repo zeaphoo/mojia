@@ -1174,6 +1174,11 @@ impl DrmRuntime {
         {
             let mut unknown = 0usize;
             for window in state.space.elements() {
+                // Shell 的面板/Dock 也在 space 里，但它们不是 wm 的"窗口"，
+                // 不排除的话会天天报 "space 里有窗口在 wm 里找不到 id"
+                if state.is_component(window) {
+                    continue;
+                }
                 let size = window.geometry().size;
                 if size.w <= 1 || size.h <= 1 {
                     continue;
@@ -1637,7 +1642,7 @@ pub fn init(
 
     // ---- 6) 光标（还没有输入，先有个箭头）----
     let cursor = crate::cursor::load_cursor(1);
-    state.pointer_element.set_buffer(cursor.buffer, cursor.hotspot);
+    state.pointer_element.set_buffer(cursor.buffer, cursor.hotspot, cursor.size);
 
     // ---- 7) DRM surface + 一块复用的 gbm_surface ----
     let surface = drm_device

@@ -19,6 +19,8 @@ use smithay::{
 pub struct PointerElement {
     buffer: Option<MemoryRenderBuffer>,
     hotspot: Point<i32, Physical>,
+    /// 光标位图尺寸（`MemoryRenderBuffer` 不暴露 size，这里自己记）
+    size: (i32, i32),
     status: CursorImageStatus,
 }
 
@@ -27,6 +29,7 @@ impl Default for PointerElement {
         Self {
             buffer: None,
             hotspot: Point::from((0, 0)),
+            size: (32, 32),
             status: CursorImageStatus::default_named(),
         }
     }
@@ -37,9 +40,24 @@ impl PointerElement {
         self.status = status;
     }
 
-    pub fn set_buffer(&mut self, buffer: MemoryRenderBuffer, hotspot: Point<i32, Physical>) {
+    pub fn set_buffer(
+        &mut self,
+        buffer: MemoryRenderBuffer,
+        hotspot: Point<i32, Physical>,
+        size: (i32, i32),
+    ) {
         self.buffer = Some(buffer);
         self.hotspot = hotspot;
+        self.size = (size.0.max(1), size.1.max(1));
+    }
+
+    /// 光标位图的物理尺寸（没有 buffer 时给个保守默认值）。
+    ///
+    /// 用途：夹住指针位置时按这个留出余量，让光标**整只**都在屏幕内。
+    /// 否则光标推到右边缘就只剩一条 1px 的竖线（实测快照里就是 x=3839 一列像素），
+    /// 用户看到的就是"撞到一堵墙、光标没了"。
+    pub fn physical_size(&self) -> (i32, i32) {
+        self.size
     }
 
     pub fn hotspot(&self) -> Point<i32, Physical> {

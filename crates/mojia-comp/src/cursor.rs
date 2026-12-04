@@ -19,6 +19,8 @@ pub struct LoadedCursor {
     pub buffer: MemoryRenderBuffer,
     /// 光标热点（相对左上角），渲染时要减掉
     pub hotspot: Point<i32, Physical>,
+    /// 位图的物理尺寸（逻辑像素）。夹指针位置时按它留余量，让光标整只可见。
+    pub size: (i32, i32),
 }
 
 pub fn load_cursor(scale: i32) -> LoadedCursor {
@@ -66,6 +68,7 @@ pub fn load_cursor(scale: i32) -> LoadedCursor {
     }
     LoadedCursor {
         hotspot: Point::from((1, 1)),
+        size: (SIZE, SIZE),
         buffer: MemoryRenderBuffer::from_slice(
             &pixels,
             Fourcc::Argb8888,
@@ -96,6 +99,7 @@ fn load_from_theme(theme_name: &str, nominal: u32) -> Result<LoadedCursor, Box<d
 
     Ok(LoadedCursor {
         hotspot: Point::from((image.xhot as i32, image.yhot as i32)),
+        size: (image.width as i32, image.height as i32),
         buffer: MemoryRenderBuffer::from_slice(
             &image.pixels_rgba,
             Fourcc::Argb8888,

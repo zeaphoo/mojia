@@ -299,7 +299,7 @@ pub fn init(
 
     // ---- 光标 ----
     let cursor = crate::cursor::load_cursor(1);
-    state.pointer_element.set_buffer(cursor.buffer, cursor.hotspot);
+    state.pointer_element.set_buffer(cursor.buffer, cursor.hotspot, cursor.size);
 
     // ---- 让子进程默认连到我们 ----
     std::env::set_var("WAYLAND_DISPLAY", &state.socket_name);
@@ -330,7 +330,7 @@ pub fn init(
                 // 光标位图按新缩放重新加载，避免被拉伸变糊
                 let cursor_scale = scale_factor.round().max(1.0) as i32;
                 let cursor = crate::cursor::load_cursor(cursor_scale);
-                state.pointer_element.set_buffer(cursor.buffer, cursor.hotspot);
+                state.pointer_element.set_buffer(cursor.buffer, cursor.hotspot, cursor.size);
                 state.mark_dirty();
             }
             WinitEvent::Input(event) => {

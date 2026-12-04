@@ -308,9 +308,26 @@ impl Mojia {
         if coords.len() != 2 {
             return;
         }
-        let location = smithay::utils::Point::<f64, smithay::utils::Logical>::from((
+        let mut location = smithay::utils::Point::<f64, smithay::utils::Logical>::from((
             coords[0], coords[1],
         ));
+        // 和真实输入走同一套夹取规则，否则调试出来的画面和真机不一致
+        if let Some(geo) = self
+            .space
+            .outputs()
+            .next()
+            .and_then(|output| self.space.output_geometry(output))
+        {
+            let (cw, ch) = self.pointer_element.physical_size();
+            location.x = location.x.clamp(
+                geo.loc.x as f64,
+                (geo.loc.x + geo.size.w) as f64 - f64::from(cw),
+            );
+            location.y = location.y.clamp(
+                geo.loc.y as f64,
+                (geo.loc.y + geo.size.h) as f64 - f64::from(ch),
+            );
+        }
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
@@ -457,16 +474,20 @@ impl Mojia {
             .get_pointer()
             .map(|pointer| pointer.current_location())
             .unwrap_or_else(|| self.last_pointer_location);
-        // 夹在输出范围内，别让指针跑到屏幕外再也回不来
+        // 夹在输出范围内，并且**给光标本身留出余量**：
+        // 否则推到右边缘时箭头只剩一条 1px 的竖线（快照实测 x=3839 只有一列像素），
+        // 用户看到的就是"撞到一堵墙、光标没了"。
+        let (cw, ch) = self.pointer_element.physical_size();
+        let (cw, ch) = (f64::from(cw) - 1.0, f64::from(ch) - 1.0);
         let raw_x = current.x + delta.x;
         let raw_y = current.y + delta.y;
         let x = raw_x.clamp(
             output_geo.loc.x as f64,
-            (output_geo.loc.x + output_geo.size.w) as f64 - 1.0,
+            (output_geo.loc.x + output_geo.size.w) as f64 - cw,
         );
         let y = raw_y.clamp(
             output_geo.loc.y as f64,
-            (output_geo.loc.y + output_geo.size.h) as f64 - 1.0,
+            (output_geo.loc.y + output_geo.size.h) as f64 - ch,
         );
         self.pointer_stats.relative += 1;
         if (x - raw_x).abs() > 0.01 || (y - raw_y).abs() > 0.01 {
