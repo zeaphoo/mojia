@@ -2844,3 +2844,48 @@ DEBUG mojia_comp::input: 指针统计（每秒） relative=… absolute=… clam
 先看清这台机器上到底有几个指针设备。
 
 `scripts/drm-report.sh` 现在直接给 `frame rate` 和 `pointer stats` 两段。
+
+---
+
+## 63. 光标画不出来的两个原因（都不是"坐标")
+
+用户在 DRM 上看到"光标到处都是一团糟"。我自己去翻 `/tmp/mojia-shots` 的快照
+（同一台机器，直接能读），在指针记到的位置放大 —— **什么都没有**。而日志说
+`cursor_elements=1`：元素在，但画不出来。
+
+### 63.1 纹理上传时 EGL context 还没指向这块 surface
+
+DRM 的 `render()` 顺序原来是：
+
+```
+1. pointer_element.render_elements(...)   ← 第一次调用要上传纹理
+2. scene_elements(...)
+3. make_current_with_surface(egl_surface)  ← 到这里 context 才切过来
+4. bind + render_output
+```
+
+`MemoryRenderBuffer` 的纹理上传需要 current context；在第 1 步那个 context 不是我们
+这块 gbm surface，上传落空，元素就永远是空的（日志里 `cursor_elements=1` 一切正常）。
+winit 后端没这个问题（它是先 `bind()` 再建元素），所以嵌套里一直看得见光标。
+
+修法：把 `make_current_with_surface` 提到所有元素创建之前。
+
+### 63.2 内置回退箭头是个 64×64 的大画布
+
+`/usr/share/icons/default` 只有一个 `index.theme`（写 `Inherits=DMZ-White`），
+**没有 cursors 目录**。以前只试 `$XCURSOR_THEME`（默认 "default"），必然失败 →
+退回内置箭头资源：那是 64×64 的 RGBA，箭头只占左上 32×32，剩下全透明。
+画出来的形状/尺寸都不对（截图里是"◁▷"这种怪东西）。
+
+修法两处：
+- 候选主题列表：`$XCURSOR_THEME` → `Adwaita` → `DMZ-White` → `hicolor`，谁先成功用谁
+  （本机现在是 `光标主题已加载 theme=Adwaita`，箭头形状正常）；
+- 内置回退只上传有内容的 32×32 块。
+
+### 63.3 已经查清但**不是** bug 的两件事
+
+- 会话后期屏幕全黑：日志里 `切换工作区 from=0 to=3` —— 用户自己按了 Super+3，
+  工作区 3 是空的。窗口在 `mapped=false`，这是设计行为。
+- `window_never_drawn` 报警：`space` 里有窗口、画出来了，但 `rendered` 计数是 0。
+  那个插入计数被我某次改动弄丢了（只剩 `contains` 没有 `insert`），已补回。
+  它只影响自检的可信度，不影响画面。

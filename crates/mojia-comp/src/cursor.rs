@@ -22,30 +22,58 @@ pub struct LoadedCursor {
 }
 
 pub fn load_cursor(scale: i32) -> LoadedCursor {
-    let theme_name = std::env::var("XCURSOR_THEME").unwrap_or_else(|_| "default".into());
+    let requested = std::env::var("XCURSOR_THEME").ok();
     let nominal = std::env::var("XCURSOR_SIZE")
         .ok()
         .and_then(|s| s.parse::<u32>().ok())
         .unwrap_or(24)
         * scale.max(1) as u32;
 
-    match load_from_theme(&theme_name, nominal) {
-        Ok(cursor) => cursor,
-        Err(err) => {
-            warn!(%err, "无法加载系统光标主题，使用内置箭头");
-            // 内置数据是 64x64 的原始 RGBA，不是 XCursor 格式
-            LoadedCursor {
-                hotspot: Point::from((1, 1)),
-                buffer: MemoryRenderBuffer::from_slice(
-                    FALLBACK_CURSOR_DATA,
-                    Fourcc::Argb8888,
-                    (64, 64),
-                    scale.max(1),
-                    Transform::Normal,
-                    None,
-                ),
+    // **候选主题列表，不是只试一个**。
+    //
+    // `/usr/share/icons/default` 通常**只有 index.theme**（里面写
+    // `Inherits=DMZ-White`），并没有 cursors 目录；更常见的真实主题叫 `Adwaita`。
+    // 以前只试 `$XCURSOR_THEME`（默认 "default"），于是必然失败、退回内置箭头——
+    // 而内置箭头是个 64x64 的大画布，画出来的形状/大小都不对（用户：
+    // "光标到处都是一团糟"）。这里按顺序试，直到某个主题能给出 `default` 光标。
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(name) = requested.clone() {
+        candidates.push(name);
+    }
+    for name in ["Adwaita", "DMZ-White", "hicolor"] {
+        candidates.push(name.to_string());
+    }
+
+    for name in &candidates {
+        match load_from_theme(name, nominal) {
+            Ok(cursor) => {
+                debug!(theme = %name, "光标主题已加载");
+                return cursor;
             }
+            Err(err) => debug!(theme = %name, %err, "这个光标主题不可用"),
         }
+    }
+
+    warn!("所有光标主题都不可用，使用内置箭头");
+    // 内置数据是 64x64 的原始 RGBA（内容在左上 32x32）：只上传有内容的那块，
+    // 免得画布比箭头大一圈、热点和尺寸都不对
+    const SIZE: i32 = 32;
+    let mut pixels = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for y in 0..SIZE {
+        let start = (y * 64 * 4) as usize;
+        let end = start + (SIZE * 4) as usize;
+        pixels.extend_from_slice(&FALLBACK_CURSOR_DATA[start..end]);
+    }
+    LoadedCursor {
+        hotspot: Point::from((1, 1)),
+        buffer: MemoryRenderBuffer::from_slice(
+            &pixels,
+            Fourcc::Argb8888,
+            (SIZE, SIZE),
+            scale.max(1),
+            Transform::Normal,
+            None,
+        ),
     }
 }
 

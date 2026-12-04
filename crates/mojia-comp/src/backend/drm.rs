@@ -1129,6 +1129,21 @@ impl DrmRuntime {
             - state.pointer_element.hotspot().to_f64())
         .to_i32_round();
 
+        // **必须先让 EGL context 指向我们这块 surface，再创建渲染元素**。
+        //
+        // 光标是 `MemoryRenderBuffer`：`render_elements()` 第一次调用时要把像素
+        // **上传成纹理**，这需要 current context。以前这一步在
+        // `make_current_with_surface()` 之前，纹理上传落空/失败，光标根本画不出来
+        // —— 用户看到的就是"光标到处都是一团糟 / 有时有有时没有"，
+        // 而日志里 `cursor_elements=1` 一切正常（元素在，只是没纹理）。
+        // SAFETY: 主线程独占这个 context
+        unsafe {
+            self.renderer
+                .egl_context()
+                .make_current_with_surface(&self.source.egl_surface)
+                .map_err(|err| format!("make_current 失败：{err}"))?;
+        }
+
         let mut custom: Vec<crate::draws::CustomRenderElements<GlesRenderer>> = Vec::new();
         custom.extend(state.pointer_element.render_elements(
             &mut self.renderer,
@@ -1148,14 +1163,32 @@ impl DrmRuntime {
             custom,
         );
 
-        let t_render = std::time::Instant::now();
-        // SAFETY: 主线程独占这个 context
-        unsafe {
-            self.renderer
-                .egl_context()
-                .make_current_with_surface(&self.source.egl_surface)
-                .map_err(|err| format!("make_current 失败：{err}"))?;
+        // 记下"真的画出来了"的窗口（自检用：没出现的窗口要能报出来）。
+        // 放在 `scene_elements` 之后、渲染之前：这里 `elements` 已经拿到了每个
+        // 窗口的渲染结果，space 里的窗口就是"这一帧会画的东西"。
+        {
+            let mut unknown = 0usize;
+            for window in state.space.elements() {
+                let size = window.geometry().size;
+                if size.w <= 1 || size.h <= 1 {
+                    continue;
+                }
+                match state.id_of(window) {
+                    Some(id) => {
+                        self.rendered_windows.insert(id);
+                    }
+                    None => unknown += 1,
+                }
+            }
+            // 这个数字不为 0 就说明 `id_of` 在 space 的窗口上匹配失败
+            // （自检会把明明已经画出来的窗口误报成"从未出现"）
+            if unknown > 0 && self.renders.is_multiple_of(300) {
+                tracing::warn!(unknown, "space 里有窗口在 wm 里找不到 id");
+            }
         }
+
+        let t_render = std::time::Instant::now();
+        // context 已经在上面切好了（元素创建之前），这里直接绑定
         {
             let mut target = self
                 .renderer
