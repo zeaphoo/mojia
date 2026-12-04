@@ -933,6 +933,8 @@ struct DrmRuntime {
     pending_flip: bool,
     /// 上一次报错的时间（同一类错误 2 秒内只打一次）
     last_error_at: std::time::Instant,
+    /// 上一帧画了多少个光标元素（0 = 光标没画出来）
+    last_cursor_elements: usize,
     /// 上一次翻转用到的资源（framebuffer / 缓冲 / dmabuf）。
     ///
     /// **必须活到下一次翻转提交**：KMS 的页翻转是异步的，提交之后立刻销毁
@@ -991,6 +993,7 @@ impl DrmRuntime {
             scale,
             1.0,
         ));
+        self.last_cursor_elements = custom.len();
 
         let elements = crate::scene::scene_elements(
             &mut self.renderer,
@@ -1105,7 +1108,13 @@ impl DrmRuntime {
         self.frames += 1;
         if self.flipped {
             if self.frames.is_multiple_of(60) {
-                tracing::info!(frames = self.frames, width, height, "帧循环在跑");
+                tracing::info!(
+                    frames = self.frames,
+                    width,
+                    height,
+                    cursor_elements = self.last_cursor_elements,
+                    "帧循环在跑"
+                );
             }
         } else {
             tracing::info!(width, height, "第一帧已上屏（modeset）");
@@ -1332,12 +1341,20 @@ pub fn init(
         },
     );
     let _global = output.create_global::<crate::state::Mojia>(&state.display_handle);
-    // 和 winit 后端一样用 Flipped180：GL 的帧缓冲原点在**左下**，而 KMS 扫描的是
-    // 自顶向下的像素。声明 Flipped180 之后，`OutputDamageTracker` 渲染时会把场景
-    // 上下翻过来画，最终上屏就是正的（第一次跑成这样：Dock 出来了但整个桌面上下颠倒）。
+    // 输出变换：用 `MOJIA_DRM_TRANSFORM=flipped|normal` 切换，默认 normal。
+    //
+    // 这两者的差别只有一处：`OutputDamageTracker` 会不会把场景上下翻过来画。
+    // 之前一轮改成 Flipped180，用户仍反馈"点 Dock 没反应、鼠标在别的层"，
+    // 而日志显示点击的**逻辑坐标**正好落在 Dock 矩形上（y≈2105）——
+    // 说明坐标是对的、画出来的东西可能是翻的。改成可切换，用一次运行定死。
+    let transform = match std::env::var("MOJIA_DRM_TRANSFORM").as_deref() {
+        Ok("flipped") => Transform::Flipped180,
+        _ => Transform::Normal,
+    };
+    info!(?transform, "输出变换");
     output.change_current_state(
         Some(output_mode),
-        Some(Transform::Flipped180),
+        Some(transform),
         Some(OutputScale::Fractional(1.0)),
         Some((0, 0).into()),
     );
@@ -1392,6 +1409,7 @@ pub fn init(
         frames: 0,
         pending_flip: false,
         last_error_at: std::time::Instant::now(),
+        last_cursor_elements: 0,
         held: None,
     }));
 

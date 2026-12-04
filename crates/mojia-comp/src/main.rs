@@ -187,7 +187,18 @@ fn spawn_shell() {
 fn spawn(cmd: &str) {
     info!(cmd, "启动客户端");
     match Command::new("sh").arg("-c").arg(cmd).spawn() {
-        Ok(_) => {}
+        Ok(mut child) => {
+            // 命令不存在时 `sh -c` 也会成功 spawn（然后立刻退出 127）。
+            // 以前这里什么都不报，于是"启动了但没窗口"完全没线索（gtk4-demo 就是这么被坑的）。
+            let cmd = cmd.to_string();
+            std::thread::spawn(move || match child.wait() {
+                Ok(status) if !status.success() => {
+                    warn!(cmd = %cmd, %status, "客户端已退出（非 0）——命令是否存在？")
+                }
+                Ok(_) => info!(cmd = %cmd, "客户端已退出"),
+                Err(err) => warn!(cmd = %cmd, %err, "等待客户端失败"),
+            });
+        }
         Err(err) => warn!(cmd, %err, "启动客户端失败"),
     }
 }
