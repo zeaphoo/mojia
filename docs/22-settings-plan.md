@@ -1802,3 +1802,61 @@ file description）：
   用非 master 的 fd 建它，Drop 时一定报 `Permission denied`（这次的两个 ERROR 就是它）。
 * 诊断信息要一次打全（fd 来源、master、drm_device、已连接输出数 + 三条 hint），
   否则用户要往返好几次才能定位（这次就跑了两趟）。
+
+---
+
+## 39. DRM 第二阶段：第一帧真的上屏了（红 → 绿），第三帧挂在 EGL surface 切换
+
+`sudo` 下（新的二进制）跑 `--drm-takeover`：
+
+```
+OK   libseat session ready (seat = seat0)
+OK   device: libseat fd, master=true
+OK   output: HDMIA crtc=crtc::Handle(63) mode=3840x2160@60
+     renderer pixel format = Some(24)
+OK   DrmSurface created (plane plane::Handle(52))
+OK   modeset+commit RED (3840x2160)      <-- 屏幕真的变红
+OK   page_flip GREEN (3840x2160)         <-- 屏翻转成功，屏幕变绿
+ERROR [EGL] 0x300d (BAD_SURFACE) eglSwapBuffers ... is not current draw surface
+FAIL render to dmabuf: swap_buffers 失败
+```
+
+### 39.1 里程碑
+
+**NVIDIA 上，用我们自己的代码：`create_surface` → 渲染 → `framebuffer_from_dmabuf`
+→ `commit(allow_modeset)` → `page_flip` 全部成功。** 屏幕上确实出现了红、绿两帧。
+DRM 后端"能上屏"这件事到此没有未知数了。
+
+### 39.2 第三帧为什么挂：EGL 的 current surface
+
+我们为了绕开 `lock_front_buffer`/`release_buffer` 的时序，**每帧新建一块 gbm_surface +
+EGLSurface**。于是：
+
+* 第 1、2 帧：`renderer.render()` 内部会把目标 surface 设成 current，`swap_buffers` 正常；
+* 第 3 帧：新 surface 还没被设成 current，`eglSwapBuffers` 直接
+  `EGL_BAD_SURFACE`（"is not current draw surface"）。
+
+修法很直接：建完 `EGLSurface` 之后、渲染之前，显式
+`egl_context.make_current_with_surface(&egl_surface)`。已改。
+
+### 39.3 master 判定的修正
+
+`sudo` 能拿到 master（root），非 root 那次是 `master=false`。但 `drmSetMaster` 返回
+错误不代表没有 master——logind 的 `TakeDevice` 可能已经替我们设过。所以判定改成两步：
+
+1. 先 `drmSetMaster`（成功即 master）；
+2. 失败就复核：**能读到 connector 的 current encoder 就是 master**
+   （内核只对 master 报告这个字段，§36.2 发现的反向利用）。
+
+这样"logind 已经给了 master 但我们又调了一次 drmSetMaster"不会被误判成失败。
+
+### 39.4 收尾时的一个 ERROR
+
+```
+ERROR Failed to restore previous state. Error: Invalid argument (os error 22)
+```
+
+`DrmDevice` 的 Drop 在恢复它记录的初始状态时失败（`EINVAL`）。原因是我们的
+`commit` 用了 `allow_modeset=true` 并换了模式/缓冲，和它记录的状态对不上。
+真后端会自己管理状态机（每次 commit 都完整描述 CRTC+plane+connector），
+不再依赖 Drop 兜底——这一点先记着，别在冒烟测试里纠结。

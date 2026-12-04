@@ -153,8 +153,12 @@ impl DrmManager {
         let mut master = match acquire_master(&fd) {
             Ok(()) => true,
             Err(err) => {
-                notes.push(format!("master on session fd failed: {err}"));
-                false
+                // 可能已经是 master 了（logind 替我们设过），复核一次
+                let already = is_master(&fd);
+                notes.push(format!(
+                    "drmSetMaster on session fd: {err}（is_master={already}）"
+                ));
+                already
             }
         };
 
@@ -163,14 +167,14 @@ impl DrmManager {
             match std::fs::OpenOptions::new().read(true).write(true).open(path) {
                 Ok(file) => {
                     let direct: OwnedFd = OwnedFd::from(file);
-                    match acquire_master(&direct) {
-                        Ok(()) => {
-                            fd = direct;
-                            via_session = false;
-                            master = true;
-                            notes.push("direct fd became master".into());
-                        }
-                        Err(err) => notes.push(format!("master on direct fd failed: {err}")),
+                    let ok = acquire_master(&direct).is_ok() || is_master(&direct);
+                    if ok {
+                        fd = direct;
+                        via_session = false;
+                        master = true;
+                        notes.push("direct fd became master".into());
+                    } else {
+                        notes.push("direct fd could not become master either".into());
                     }
                 }
                 Err(err) => notes.push(format!("direct open failed: {err}")),
@@ -264,6 +268,10 @@ impl DrmManager {
 
 /// 试着让这份 fd 成为 DRM master（dup 出来的 fd 共享同一个 file description，
 /// 所以成功之后原 fd 也就是 master 了）。
+///
+/// 注意：fd 如果**已经是** master（logind 的 `TakeDevice` 有可能替我们做过），
+/// 再调 `drmSetMaster` 可能返回 EINVAL——那不代表失败，所以还要用
+/// [`is_master`] 复核一次。
 fn acquire_master(fd: &OwnedFd) -> Result<(), String> {
     match fd.try_clone() {
         Ok(clone) => {
@@ -272,6 +280,19 @@ fn acquire_master(fd: &OwnedFd) -> Result<(), String> {
         }
         Err(err) => Err(format!("dup 失败：{err}")),
     }
+}
+
+/// 判断"我们是不是 master"：内核只对 master 报告 connector 当前绑定的
+/// encoder/crtc，所以能读到就是 master（非 master 时恒为 None）。
+fn is_master(fd: &OwnedFd) -> bool {
+    let Ok(clone) = fd.try_clone() else { return false };
+    let card = Card(clone);
+    let Ok(resources) = card.resource_handles() else { return false };
+    resources.connectors().iter().copied().any(|handle| {
+        card.get_connector(handle, false)
+            .map(|info| info.current_encoder().is_some())
+            .unwrap_or(false)
+    })
 }
 
 /// 一个只用来读 KMS 拓扑的 control device（不拿 master、不改任何状态）。
@@ -566,6 +587,17 @@ fn render_to_dmabuf(
 
     let size: Size<i32, Physical> = (i32::from(width), i32::from(height)).into();
     {
+        // **关键**：每帧都是新的 EGLSurface，必须先把它设成 context 的当前 draw surface，
+        // 否则 `swap_buffers` 会报 `EGL_BAD_SURFACE ... is not current draw surface`
+        // （我们用"每帧新建一块 gbm_surface"来避开释放时序，代价就是要自己切 current）。
+        // SAFETY: 主线程独占这个 context
+        unsafe {
+            gpu.renderer
+                .egl_context()
+                .make_current_with_surface(&egl_surface)
+                .map_err(|err| format!("make_current 失败：{err}"))?;
+        }
+
         let mut target =
             gpu.renderer.bind(&mut egl_surface).map_err(|err| format!("bind 失败：{err}"))?;
         let mut frame = gpu
