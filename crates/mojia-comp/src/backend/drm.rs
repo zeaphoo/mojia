@@ -46,7 +46,30 @@ use smithay::{
 };
 
 /// 构建标记：改这个字符串就等于给二进制换了版本，避免"到底跑的是不是新二进制"的扯皮。
-const BUILD_TAG: &str = "takeover-4 (reuse one gbm_surface)";
+const BUILD_TAG: &str = "takeover-5 (one gbm_surface + vblank waiting)";
+
+/// dispatch 事件循环，直到 vblank 计数增加或超时。
+///
+/// 自由函数而不是 `DrmManager` 的方法：调用时 `devices` 正被可变借用（渲染要用
+/// `&mut Gpu`），方法调用会再次借 `manager`。
+fn wait_vblank(
+    event_loop: Option<&mut smithay::reexports::calloop::EventLoop<'static, ()>>,
+    counter: &std::cell::Cell<u32>,
+    timeout: std::time::Duration,
+) -> bool {
+    let Some(event_loop) = event_loop else { return false };
+    let deadline = std::time::Instant::now() + timeout;
+    let start = counter.get();
+    while std::time::Instant::now() < deadline {
+        if counter.get() > start {
+            return true;
+        }
+        if event_loop.dispatch(Some(std::time::Duration::from_millis(20)), &mut ()).is_err() {
+            return false;
+        }
+    }
+    counter.get() > start
+}
 
 /// 控制台 + 文件双写。
 ///
@@ -104,6 +127,8 @@ pub struct Gpu {
     /// 只有通过 libseat（logind）拿到设备时才创建：`DrmDevice` 会保存/恢复 CRTC 状态，
     /// 用"直接打开的只读 fd"创建它，drop 时会因为没权限恢复而报错（踩过）。
     pub drm: Option<smithay::backend::drm::DrmDevice>,
+    /// DRM 事件源（vblank 靠它）。必须插进 event loop 并 dispatch。
+    pub drm_notifier: Option<smithay::backend::drm::DrmDeviceNotifier>,
     pub renderer: GlesRenderer,
     pub outputs: Vec<OutputInfo>,
     /// true = fd 由 libseat（logind）交给我们；false = 直接打开的
@@ -291,12 +316,16 @@ impl DrmManager {
             .map_err(|err| format!("{} 不是 DRM 节点：{err}", path.display()))?;
 
         // 5) DrmDevice（能改状态的那个）：只有 master 才建，否则它的 Drop 会报权限错误
-        let drm = if master {
+        let mut drm_notifier = None;
+        let mut drm = if master {
             let drm_fd = DrmDeviceFd::new(DeviceFd::from(
                 fd.try_clone().map_err(|err| format!("dup 设备 fd 失败：{err}"))?,
             ));
             match DrmDevice::new(drm_fd, false) {
-                Ok((device, _notifier)) => Some(device),
+                Ok((device, notifier)) => {
+                    drm_notifier = Some(notifier);
+                    Some(device)
+                }
                 Err(err) => {
                     tracing::warn!(%err, "DrmDevice 初始化失败（继续只做查询）");
                     None
@@ -305,6 +334,7 @@ impl DrmManager {
         } else {
             None
         };
+        let _ = &mut drm;
 
         Ok(Gpu {
             node,
@@ -312,12 +342,41 @@ impl DrmManager {
             gbm,
             renderer,
             drm,
+            drm_notifier,
             outputs,
             via_session,
             master,
             notes,
         })
     }
+
+    /// 把 DRM 的 vblank 事件源插进会话的事件循环，返回一个计数器。
+    ///
+    /// 真后端的帧循环就是靠它：等 vblank 而不是 `sleep`。
+    pub fn watch_vblanks(
+        &mut self,
+        gpu_id: u64,
+    ) -> Option<std::rc::Rc<std::cell::Cell<u32>>> {
+        let counter = std::rc::Rc::new(std::cell::Cell::new(0u32));
+        let notify = counter.clone();
+        let notifier = self.devices.get_mut(&gpu_id)?.drm_notifier.take()?;
+        let loop_handle = self.event_loop.as_ref()?.handle().clone();
+        let _token = loop_handle
+            .insert_source(notifier, move |event, meta, _| match event {
+                smithay::backend::drm::DrmEvent::VBlank(_) => {
+                    notify.set(notify.get() + 1);
+                    if let Some(meta) = meta {
+                        tracing::trace!(sequence = meta.sequence, "vblank");
+                    }
+                }
+                smithay::backend::drm::DrmEvent::Error(err) => {
+                    tracing::warn!(%err, "DRM 事件错误");
+                }
+            })
+            .ok()?;
+        Some(counter)
+    }
+
 
     #[allow(dead_code)]
     pub fn devices(&self) -> impl Iterator<Item = &Gpu> {
@@ -490,6 +549,10 @@ pub fn takeover(seat: &str) -> Result<(), String> {
         return Ok(());
     };
 
+    // vblank 事件源要在借用 gpu 之前注册；事件循环取出来单独用（避免借用冲突）
+    let vblanks = manager.watch_vblanks(id);
+    let mut event_loop = manager.event_loop.take();
+
     let gpu = manager.devices.get_mut(&id).ok_or("GPU 消失了")?;
     let output = gpu
         .outputs
@@ -543,6 +606,11 @@ pub fn takeover(seat: &str) -> Result<(), String> {
         }
     }
     log.line("OK   frame source ready (one gbm_surface reused)");
+
+    match &vblanks {
+        Some(_) => log.line("OK   vblank event source registered (no more sleep)"),
+        None => log.line("WARN could not register the vblank event source; falling back to sleep"),
+    }
 
     let mut flipped_once = false;
     for (name, color) in colors {
@@ -602,8 +670,28 @@ pub fn takeover(seat: &str) -> Result<(), String> {
                 break;
             }
         }
-        // 等这一帧真的上屏（真后端这里等 vblank 事件），然后缓冲才能在下一帧复用
-        std::thread::sleep(std::time::Duration::from_millis(900));
+        // 等这一帧真的上屏：有 vblank 事件源就等事件（真后端的做法），否则退回 sleep
+        let waited = match &vblanks {
+            Some(counter) => {
+                let before = counter.get();
+                let got = wait_vblank(
+                    event_loop.as_mut(),
+                    counter,
+                    std::time::Duration::from_millis(500),
+                );
+                log.line(format!(
+                    "     vblank: {} (count {} -> {})",
+                    if got { "received" } else { "timeout" },
+                    before,
+                    counter.get()
+                ));
+                got
+            }
+            None => false,
+        };
+        if !waited {
+            std::thread::sleep(std::time::Duration::from_millis(700));
+        }
         drop(framebuffer);
         drop(dmabuf);
         drop(buffer);

@@ -2046,3 +2046,70 @@ current"没解决问题。与其继续猜 EGL 的状态机，不如换成**真�
 ```
 
 每次改这段输出就说明二进制变了——省得来回确认。
+
+---
+
+## 44. DRM 第二阶段收官：**普通用户**、三帧、单 surface、全过
+
+```
+== DRM takeover test v0.1.0 (modeset + page flip, needs its own VT) ==
+   build tag: takeover-4 (reuse one gbm_surface)
+
+INFO libseat 会话状态 active=true
+OK   libseat session ready (seat = seat0)
+     session active = true
+OK   device: libseat fd, master=true
+OK   output: HDMIA crtc=crtc::Handle(63) mode=3840x2160@60
+OK   DrmSurface created (plane plane::Handle(52))
+OK   frame source ready (one gbm_surface reused)
+OK   modeset+commit RED (3840x2160)
+OK   page_flip GREEN (3840x2160)
+OK   page_flip BLUE (3840x2160)
+```
+
+**普通用户**（没有 sudo）、屏幕 红 → 绿 → 蓝。到这里 DRM 的"能力验证"全部结束：
+
+| 环节 | 状态 |
+|---|---|
+| libseat 会话 + logind 授权 + `is_active` | ✅ |
+| 非 root 成为 DRM master | ✅（dispatch notifier 之后 libseat 替我们做的） |
+| connector/encoder/CRTC/模式选择 | ✅ |
+| GBM + EGL（GBM 平台）+ GlesRenderer | ✅ |
+| 单 surface 复用 + `lock_front_buffer` → dmabuf | ✅ |
+| `framebuffer_from_dmabuf` → atomic commit（modeset） | ✅ |
+| `page_flip` | ✅ |
+
+### 44.1 单 surface 复用是这次的关键
+
+上一版每帧新建 `gbm_surface`＋`EGLSurface`，并在它**还是 current 的时候销毁**，
+第三帧必然 `EGL_BAD_SURFACE`。换成"一对 surface 用到死"之后一次通过——
+这也正是真后端要的结构（一输出一对 surface，`lock`/`release` 配对）。
+
+### 44.2 顺手把 sleep 换成 vblank 事件（`takeover-5`）
+
+`DrmDeviceNotifier` 插进会话事件循环，每帧 `dispatch` 等 vblank（带 500ms 超时，
+拿不到就退回 sleep 并打日志）。这样第三阶段的帧循环已经有了原型：
+
+```
+每帧：渲染 → swap → lock_front_buffer → commit/page_flip
+      → dispatch 等 vblank → 释放上一帧的缓冲
+```
+
+### 44.3 还剩一个无害的收尾错误
+
+```
+ERROR Failed to restore previous state. Error: Permission denied (os error 13)
+```
+
+`DrmDevice` 的 Drop 试图恢复"接管前的状态"，而我们中途做过 `allow_modeset` 的 commit，
+它记录的状态已经失效。真后端会自己管理状态机（每次 commit 完整描述
+CRTC+plane+connector，并带 damage），不依赖 Drop 兜底。冒烟测试里就让它报吧。
+
+### 44.4 下一步（第三阶段，不再需要人工验证）
+
+1. 把 `FrameSource` + `DrmOutput` 抽成 `backend/drm.rs` 的输出对象，接进 `state`/`scene`：
+   渲染 `scene_elements`（窗口、layer surface、光标）而不是纯色；
+2. `LibSeatSessionNotifier` 的 Enable/Disable → pause/resume（VT 切走时释放设备）；
+3. udev 热插拔 + 多输出；
+4. libinput 输入（现在只有 winit 后端有输入来源）；
+5. 有 master 之后：夜灯换成真 gamma LUT（`drmModeCrtcSetGamma`），`color` 面板可落地。
