@@ -928,6 +928,11 @@ struct DrmRuntime {
     flipped: bool,
     /// 已提交的帧数（每 60 帧打一条 info，方便判断"帧循环有没有在跑"）
     frames: u64,
+    /// 上一次页翻转还没完成（KMS 一次只能有一个 in-flight flip，
+    /// 抢着提交会 `Device or resource busy`）
+    pending_flip: bool,
+    /// 上一次报错的时间（同一类错误 2 秒内只打一次）
+    last_error_at: std::time::Instant,
     /// 上一次翻转用到的资源（framebuffer / 缓冲 / dmabuf）。
     ///
     /// **必须活到下一次翻转提交**：KMS 的页翻转是异步的，提交之后立刻销毁
@@ -953,6 +958,12 @@ impl DrmRuntime {
 
         // 会话被挂起（VT 切走）时什么都不画
         if self.source.is_paused() {
+            return Ok(());
+        }
+        // **一次只能有一个 in-flight flip**：上一次的 vblank 还没来就再提交，
+        // KMS 会直接返回 EBUSY（实测日志里刷满 "Device or resource busy"，
+        // 屏幕停在旧帧上——看起来就是"点了没反应、窗口不出现"）。
+        if self.pending_flip {
             return Ok(());
         }
 
@@ -1090,6 +1101,7 @@ impl DrmRuntime {
         state.space.refresh();
         state.popups.cleanup();
 
+        self.pending_flip = true;
         self.frames += 1;
         if self.flipped {
             if self.frames.is_multiple_of(60) {
@@ -1378,6 +1390,8 @@ pub fn init(
         damage,
         flipped: false,
         frames: 0,
+        pending_flip: false,
+        last_error_at: std::time::Instant::now(),
         held: None,
     }));
 
@@ -1392,7 +1406,8 @@ pub fn init(
     // 为什么不用 vblank 驱动：vblank 事件来自**页翻转**，如果某一帧没有脏区我们就
     // 不翻转，于是再也收不到事件 —— 循环就此断掉（第一版黑屏就是这么来的）。
     // 这里改成 8ms 的定时器：脏了就渲染，不脏就什么都不做。
-    let for_frames = runtime.clone();
+    let for_frames_timer = runtime.clone();
+    let for_vblank = runtime.clone();
     use smithay::reexports::calloop::{
         timer::{TimeoutAction, Timer},
         EventLoop,
@@ -1407,22 +1422,33 @@ pub fn init(
             if !state.needs_redraw {
                 return again;
             }
-            if let Ok(mut runtime) = for_frames.try_borrow_mut() {
+            if let Ok(mut runtime) = for_frames_timer.try_borrow_mut() {
                 if let Err(err) = runtime.render(state) {
-                    tracing::warn!(%err, "渲染帧失败");
+                    // 同一条错误不要每 8ms 刷一次（之前 EBUSY 把日志刷了 5000 行）
+                    let now = std::time::Instant::now();
+                    if now.duration_since(runtime.last_error_at) > std::time::Duration::from_secs(2)
+                    {
+                        runtime.last_error_at = now;
+                        tracing::warn!(%err, "渲染帧失败");
+                    }
                 }
             }
             again
         })
         .map_err(|err| format!("插入帧定时器失败：{err}"))?;
 
-    // DRM 自己的事件源仍然插上（调试用：能看到 vblank / 错误）
+    // vblank：清掉 in-flight 标记，允许下一帧提交
     event_loop
         .handle()
         .insert_source(drm_notifier, move |event, _, _state| {
             use smithay::backend::drm::DrmEvent;
             match event {
-                DrmEvent::VBlank(_) => tracing::trace!("vblank"),
+                DrmEvent::VBlank(_) => {
+                    // 上一帧真的上屏了：允许下一帧提交
+                    if let Ok(mut runtime) = for_vblank.try_borrow_mut() {
+                        runtime.pending_flip = false;
+                    }
+                }
                 DrmEvent::Error(err) => tracing::warn!(%err, "DRM 事件错误"),
             }
         })
