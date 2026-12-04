@@ -1051,6 +1051,11 @@ impl DrmRuntime {
             self.surface.commit([plane], true)
         };
         result.map_err(|err| format!("提交帧失败：{err}"))?;
+        if self.flipped {
+            tracing::debug!(width, height, "翻了一帧");
+        } else {
+            tracing::info!(width, height, "第一帧已上屏（modeset）");
+        }
         self.flipped = true;
         state.needs_redraw = false;
         Ok(())
@@ -1282,6 +1287,8 @@ pub fn init(
     output.set_preferred(output_mode);
     state.space.map_output(&output, (0, 0));
 
+    info!(connector = %target.connector, width, height, "输出已映射到 space");
+
     // ---- 5) dmabuf 全局（客户端要零拷贝）----
     {
         let (dmabuf_state, dmabuf_global, dmabuf_feedback) =
@@ -1327,6 +1334,7 @@ pub fn init(
         flipped: false,
     }));
 
+    info!("DrmHandle 已挂到 state.backend");
     state.backend = Some(std::rc::Rc::new(DrmHandle { runtime: runtime.clone() }));
 
     // ---- 8) 让子进程默认连到我们 ----
@@ -1381,6 +1389,7 @@ pub fn init(
     {
         let mut runtime = runtime.borrow_mut();
         if let Err(err) = runtime.render(state) {
+            tracing::error!(%err, "第一帧渲染失败");
             return Err(format!("第一帧渲染失败：{err}").into());
         }
     }

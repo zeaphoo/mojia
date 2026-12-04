@@ -32,9 +32,30 @@ use state::Mojia;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let filter = std::env::var("MOJIA_DEBUG").unwrap_or_else(|_| "mojia_comp=info,warn".into());
-    tracing_subscriber::fmt().with_env_filter(filter).init();
-
     let args = Args::parse(std::env::args().skip(1))?;
+
+    // 日志去处：`--drm`（要接管 VT）默认写文件——控制台输出会被 fbcon 重绘搅乱，
+    // 黑屏时根本看不到；`MOJIA_LOG_FILE` 可以显式指定路径。
+    let log_file = std::env::var_os("MOJIA_LOG_FILE")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            args.drm.then(|| {
+                std::env::var_os("HOME")
+                    .map(|home| std::path::PathBuf::from(home).join("mojia-drm.log"))
+                    .unwrap_or_else(|| std::path::PathBuf::from("/tmp/mojia-drm.log"))
+            })
+        });
+    match log_file.as_ref().and_then(|path| std::fs::File::create(path).ok()) {
+        Some(file) => {
+            let file = std::sync::Mutex::new(file);
+            tracing_subscriber::fmt().with_env_filter(filter).with_writer(file).init();
+            eprintln!(
+                "mojia-comp: 日志写入 {}",
+                log_file.as_ref().map(|path| path.display().to_string()).unwrap_or_default()
+            );
+        }
+        None => tracing_subscriber::fmt().with_env_filter(filter).init(),
+    }
 
     // DRM 自检：报告完就退出，不起合成器、不碰屏幕
     if args.drm_check {

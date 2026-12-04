@@ -2204,3 +2204,26 @@ ack 就永远发不出去，于是：
   是**必需品**。
 * `--drm` 的日志仍然只打 stdout；下次应该也写到文件（VT 上控制台输出会被 fbcon 搅乱），
   这一条记在待办里。
+
+---
+
+## 47. `--drm` 的日志：默认写文件 + 关键步骤打点
+
+VT 上的控制台输出会被 fbcon 重绘弄乱（黑屏时更是完全看不到），所以：
+
+* `mojia-comp --drm` 默认把 tracing 输出写进 **`~/mojia-drm.log`**；
+* `MOJIA_LOG_FILE=/path/to.log` 可以指定别的路径（其他模式也生效）。
+
+打点位置（都是 `info`，正常跑一遍就能看出卡在哪一步）：
+
+```
+DRM 看门狗已就绪（到点自动退出） watchdog_secs=90
+libseat 会话就绪
+接管输出 connector=HDMIA width=3840 height=2160 refresh=60
+输出已映射到 space
+DrmHandle 已挂到 state.backend
+第一帧已上屏（modeset）          <-- 关键：这一行出现说明真的画出东西了
+```
+
+之后每翻一帧是 `debug`（`MOJIA_DEBUG=mojia_comp=debug` 才看得到），
+所以正常日志不会无限增长。
