@@ -680,6 +680,17 @@ fn render_to_dmabuf(
             .wait()
             .map_err(|err| format!("wait 失败：{err}"))?;
     }
+    // `finish()` 里会 `renderer.cleanup()`，它可能把 context 切回"无表面"（surfaceless），
+    // 于是 swap 前当前 draw surface 已经不是我们这块了 —— 表现就是第三帧才出现的
+    // `EGL_BAD_SURFACE ... is not current draw surface`（前两帧恰好没有待清理资源）。
+    // 所以 swap 之前再确认一次。
+    // SAFETY: 主线程独占这个 context
+    unsafe {
+        gpu.renderer
+            .egl_context()
+            .make_current_with_surface(&egl_surface)
+            .map_err(|err| format!("swap 前 make_current 失败：{err}"))?;
+    }
     egl_surface.swap_buffers(None).map_err(|err| format!("swap_buffers 失败：{err}"))?;
 
     // SAFETY: 刚 swap 过；这块 surface 由本函数独占

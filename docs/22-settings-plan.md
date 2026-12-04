@@ -1959,3 +1959,54 @@ dispatch 最多 600ms 等它变 active，然后再去开设备。桌面里仍然
 **结论（诚实版）**：DRM 渲染与上屏已经验证完毕；剩下的"以普通用户身份拿到 master"
 属于**会话集成**问题，不是渲染问题。它必须在实现 pause/resume 时一起解决，
 而不是绕过去。
+
+---
+
+## 42. 非 root 通了！只剩 swap 前的那次 current 切换
+
+普通用户在 tty3 上跑（`8b145d7` 之后的二进制）：
+
+```
+INFO libseat 会话状态 active=true
+OK   libseat session ready (seat = seat0)
+     session active = true
+OK   device: libseat fd, master=true
+OK   output: HDMIA crtc=crtc::Handle(63) mode=3840x2160@60
+OK   DrmSurface created (plane plane::Handle(52))
+OK   modeset+commit RED (3840x2160)
+OK   page_flip GREEN (3840x2160)
+ERROR [EGL] 0x300d (BAD_SURFACE) eglSwapBuffers ... is not current draw surface
+FAIL render to dmabuf: swap_buffers 失败
+```
+
+### 42.1 结论一：非 root 的 master 问题解决了
+
+`§41` 的那个推断是对的：**dispatch 了 notifier，`is_active` 变 true，libseat 就替我们
+`drmSetMaster` 了**。之后 `master=true`（用 CRTC 可见性复核出来的；smithay 那条
+"Unable to become drm master" 是它自己又调了一次 `drmSetMaster` 得到的 EINVAL，
+不是真的没拿到）。
+
+所以 **DRM 后端可以以普通用户身份跑**，不需要 root，也不需要绕过会话边界。
+这一条比"能上屏"更重要——它决定了这条路在真实会话里成立。
+
+### 42.2 结论二：第三帧的根因是 `finish()` 把 current 切走了
+
+读 smithay 的 `GlesFrame::finish_internal()`：它会调 `renderer.cleanup()` 清理延迟释放的
+资源，而清理路径里有 `self.egl.make_current()`——**surfaceless 的 make_current**，
+于是当前 draw surface 变成 `EGL_NO_SURFACE`，紧接着 `eglSwapBuffers(our_surface)`
+就报 `BAD_SURFACE`。
+
+前两帧为什么没事？因为那时 `cleanup()` 没有待清理资源，不会切 surfaceless；
+第三帧开始有前两帧的 EGLImage/纹理要回收，才触发。
+
+修法：`swap_buffers` 之前**再 `make_current_with_surface` 一次**（已改）。
+长期做法是"一块 gbm_surface 反复用 + lock/release 配对"，那时 current 只在开始时切一次。
+
+### 42.3 仍然会看到的收尾错误
+
+```
+ERROR Failed to restore previous state. Error: Permission denied (os error 13)
+```
+
+`DrmDevice` 的 Drop 在恢复初始状态。冒烟测试里我们换了模式和缓冲，它记录的初始状态
+已经对不上；真后端自己管状态机、并在 Drop 前把 CRTC 交还（或走 session pause 流程）。
