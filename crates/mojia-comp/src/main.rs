@@ -186,7 +186,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     // 于是 Shell 撞上"连接被拒绝"直接退出——桌面上没有面板/Dock，日志里只有一行
     // "连不上合成器控制面"（本地偶尔能连上是纯运气，取决于谁先跑到）。
     if args.shell {
-        spawn_shell();
+        spawn_shell(log_file.as_deref());
     }
 
     for cmd in &args.commands {
@@ -197,8 +197,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// 拉起同目录下的 mojia-shell
-fn spawn_shell() {
+/// 拉起同目录下的 mojia-shell。
+///
+/// `log_file` 是合成器自己实际在写的那个文件：**显式传给 Shell**，并把子进程的
+/// stdout/stderr 也 append 到同一个文件。以前只靠环境变量继承，结果 Shell 侧的
+/// 日志（含 panic）一条都看不到 —— 调"点图标没反应"这类问题时等于瞎猜。
+fn spawn_shell(log_file: Option<&std::path::Path>) {
     let Ok(exe) = std::env::current_exe() else {
         warn!("无法定位自身路径，跳过 --shell");
         return;
@@ -209,7 +213,18 @@ fn spawn_shell() {
         return;
     }
     info!(path = %shell.display(), "启动 mojia-shell");
-    match Command::new(&shell).spawn() {
+    let mut command = Command::new(&shell);
+    if let Some(path) = log_file {
+        command.env("MOJIA_LOG_FILE", path);
+        // Shell 的 stdout/stderr 也进同一个文件（panic、GTK 警告都在里面）
+        if let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            if let Ok(clone) = file.try_clone() {
+                command.stdout(std::process::Stdio::from(file));
+                command.stderr(std::process::Stdio::from(clone));
+            }
+        }
+    }
+    match command.spawn() {
         Ok(_) => {}
         Err(err) => warn!(%err, "启动 mojia-shell 失败"),
     }

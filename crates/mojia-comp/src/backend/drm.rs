@@ -918,14 +918,17 @@ const CLEAR_COLOR: [f32; 4] = [0.055, 0.059, 0.078, 1.0];
 /// 每 60 帧汇总一次的性能数字（看"为什么只有 30fps"靠它）。
 #[derive(Default)]
 struct FrameStats {
-    render_ms: u128,
-    swap_ms: u128,
-    flip_ms: u128,
+    render_us: u128,
+    swap_us: u128,
+    flip_us: u128,
     damage_area: i64,
     /// 两帧之间的时间（从上一帧提交算起）
     interval_ms: u128,
     last_commit: Option<std::time::Instant>,
     frames: u64,
+    /// vblank 事件间隔（看"帧率上不去"是不是等 vblank 等的）
+    vblank_ms: u128,
+    vblanks: u64,
 }
 
 struct WindowAudit {
@@ -963,6 +966,8 @@ struct DrmRuntime {
     pending_flip: bool,
     /// 上一次报错的时间（同一类错误 2 秒内只打一次）
     last_error_at: std::time::Instant,
+    /// 上一个 vblank 事件的时刻
+    last_vblank: Option<std::time::Instant>,
     /// 上一帧画了多少个光标元素（0 = 光标没画出来）
     last_cursor_elements: usize,
     /// 已经渲染过内容的窗口 id（用来发现"窗口在，但屏幕上从未出现过"）
@@ -1216,7 +1221,7 @@ impl DrmRuntime {
             result.sync.wait().map_err(|err| format!("等待渲染完成失败：{err}"))?;
         }
 
-        let render_ms = t_render.elapsed().as_millis();
+        let render_us = t_render.elapsed().as_micros();
         let t_swap = std::time::Instant::now();
 
         // swap 之前再确认一次 current（finish 里的 cleanup 可能切走，§42/§43）
@@ -1246,7 +1251,7 @@ impl DrmRuntime {
         )
         .map_err(|err| format!("framebuffer_from_dmabuf 失败：{err}"))?;
 
-        let swap_ms = t_swap.elapsed().as_millis();
+        let swap_us = t_swap.elapsed().as_micros();
         let t_flip = std::time::Instant::now();
 
         let (width, height) = self.size;
@@ -1301,7 +1306,10 @@ impl DrmRuntime {
         state.space.refresh();
         state.popups.cleanup();
 
-        let flip_ms = t_flip.elapsed().as_millis();
+        let flip_us = t_flip.elapsed().as_micros();
+        let render_ms = render_us / 1000;
+        let swap_ms = swap_us / 1000;
+        let flip_ms = flip_us / 1000;
         // 一帧超过 100ms 就报：DRM 上"卡好几秒"必须先知道卡在哪一段
         // （渲染 / swap / 提交页翻转）。正常应该只有几毫秒。
         if render_ms + swap_ms + flip_ms > 100 {
@@ -1315,21 +1323,23 @@ impl DrmRuntime {
                 self.stats.interval_ms += now.duration_since(last).as_millis();
             }
             self.stats.last_commit = Some(now);
-            self.stats.render_ms += render_ms;
-            self.stats.swap_ms += swap_ms;
-            self.stats.flip_ms += flip_ms;
+            self.stats.render_us += render_us;
+            self.stats.swap_us += swap_us;
+            self.stats.flip_us += flip_us;
             self.stats.frames += 1;
             if self.stats.frames >= 60 {
                 let n = self.stats.frames as u128;
                 let total_px = i64::from(width) * i64::from(height) * self.stats.frames as i64;
                 tracing::info!(
                     interval_ms = self.stats.interval_ms / n,
-                    render_ms = self.stats.render_ms / n,
-                    swap_ms = self.stats.swap_ms / n,
-                    flip_ms = self.stats.flip_ms / n,
+                    render_us = self.stats.render_us / n,
+                    swap_us = self.stats.swap_us / n,
+                    flip_us = self.stats.flip_us / n,
                     damage_percent =
                         (self.stats.damage_area as f64 / total_px as f64 * 100.0).round(),
                     age = self.damage_age,
+                    vblank_ms = self.stats.vblank_ms.checked_div(self.stats.vblanks as u128).unwrap_or(0),
+                    vblanks = self.stats.vblanks,
                     "帧耗时（60 帧平均）"
                 );
                 self.stats = FrameStats {
@@ -1672,6 +1682,7 @@ pub fn init(
         renders: 0,
         pending_flip: false,
         last_error_at: std::time::Instant::now(),
+        last_vblank: None,
         last_cursor_elements: 0,
         rendered_windows: std::collections::HashSet::new(),
         last_window_audit: 0,
@@ -1746,6 +1757,14 @@ pub fn init(
                         return;
                     };
                     runtime.pending_flip = false;
+                    {
+                        let now = std::time::Instant::now();
+                        if let Some(last) = runtime.last_vblank {
+                            runtime.stats.vblank_ms += now.duration_since(last).as_millis();
+                            runtime.stats.vblanks += 1;
+                        }
+                        runtime.last_vblank = Some(now);
+                    }
                     if !state.needs_redraw {
                         return;
                     }

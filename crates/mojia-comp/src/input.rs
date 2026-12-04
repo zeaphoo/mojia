@@ -533,6 +533,28 @@ impl Mojia {
                 },
             );
             pointer.frame(self);
+
+            // **位置被改写检查**：smithay 的 `motion()` 会应用激活的指针约束
+            // （locked/confined）或转发给 grab，最终位置可能不是我们算的那个。
+            // 用户报"往右到某处就过不去、像撞墙/被左拽一段"，这里能直接抓到：
+            // 只在我们算的和实际的差很多时才报，最多每秒一次。
+            let actual = pointer.current_location();
+            let drift = (actual.x - location.x).abs().max((actual.y - location.y).abs());
+            if drift > 1.0 {
+                let now = std::time::Instant::now();
+                if now.duration_since(self.last_pointer_drift_at)
+                    > std::time::Duration::from_secs(1)
+                {
+                    self.last_pointer_drift_at = now;
+                    tracing::warn!(
+                        expected = ?(location.x.round(), location.y.round()),
+                        actual = ?(actual.x.round(), actual.y.round()),
+                        drift,
+                        grabbed = pointer.is_grabbed(),
+                        "指针位置被改写（约束或 grab）"
+                    );
+                }
+            }
         }
         self.mark_dirty();
     }

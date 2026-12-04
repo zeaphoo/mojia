@@ -1106,7 +1106,8 @@ impl Mojia {
         let near_bottom = pos.y >= output.y + output.h - crate::components::DOCK_REVEAL_HEIGHT;
         let over_dock = dock.contains(pos);
 
-        tracing::debug!(?pos, ?dock, %near_bottom, %over_dock, "Dock 唤出判定");
+        // 每个指针事件都会走到这里（实测 283 条/秒），debug 级都嫌吵，降成 trace
+        tracing::trace!(?pos, ?dock, %near_bottom, %over_dock, "Dock 唤出判定");
         if near_bottom || over_dock {
             self.dock_hidden_by_pointer = true;
             if self.dock_hidden() {

@@ -128,6 +128,8 @@ pub struct Mojia {
     pub click_debug_ticks: u32,
     /// 每秒按设备累计的指针位移（name → (次数, Σdx, Σdy)）
     pub pointer_by_device: std::collections::HashMap<String, (u32, f64, f64)>,
+    /// 上一次报"指针位置被改写"的时间（限流用）
+    pub last_pointer_drift_at: std::time::Instant,
     pub socket_name: OsString,
     pub display_handle: DisplayHandle,
 
@@ -388,6 +390,7 @@ impl Mojia {
             pointer_stats: PointerStats::default(),
             click_debug_ticks: 0,
             pointer_by_device: std::collections::HashMap::new(),
+            last_pointer_drift_at: std::time::Instant::now(),
             display_handle: dh,
             space,
             loop_signal,

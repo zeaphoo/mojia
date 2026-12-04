@@ -62,12 +62,19 @@ PY
 echo
 echo "=== pointer stats (last 4 seconds) ==="
 grep -a "指针统计" "$CLEAN" | tail -4 | ascii
-echo "(clamped>0 = hit screen edge; absolute>0 with relative = two devices fighting)"
+echo "(clamped>0 = hit screen edge; edge= shows where the wall is)"
+grep -a "指针位置被改写" "$CLEAN" | tail -3 | ascii
+echo
+echo "=== pointer per device (last 4 seconds) ==="
+grep -a "指针分设备统计" "$CLEAN" | tail -4 | ascii
+echo "(a device with negative dx while you push right is the culprit)"
 
 echo
 echo "=== frame cost (last 3 windows of 60 frames) ==="
 grep -a "帧耗时" "$CLEAN" | tail -3 | ascii
-echo "(interval_ms ~16 = 60fps, ~33 = 30fps; damage_percent 0 = full redraw every frame)"
+echo "(interval_ms ~16 = 60fps, ~33 = 30fps; render/swap/flip are microseconds)"
+echo "(damage_percent 0 = full redraw every frame)"
+echo "(vblank_ms ~17 = normal; much larger = flip events are late, not the renderer)"
 
 echo
 echo "=== problems (count) ==="
