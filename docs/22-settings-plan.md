@@ -2351,3 +2351,21 @@ MOJIA_DEBUG=mojia_comp=debug MOJIA_DRM_WATCHDOG=60 ./target/debug/mojia-comp --d
 
 日志里能看到 `指针按键`（本来就有）和 `键盘按键`——有这两条说明事件到了合成器，
 没有就是 libinput 那层的问题。
+
+---
+
+## 52. `scripts/drm-session.sh`：一条命令起 DRM 会话
+
+```sh
+scripts/drm-session.sh                        # 顶栏 + Dock
+scripts/drm-session.sh --command gtk4-demo    # 再加一个窗口
+```
+
+脚本只做三件容易忘的事：
+
+1. `MOJIA_DRM_WATCHDOG=60`（到点自动退出，控制台必定能恢复）；
+2. `MOJIA_DEBUG=mojia_comp=debug,warn`（VT 上控制台输出会被 fbcon 搅乱，
+   日志写 `~/mojia-drm.log`）；
+3. 固定带 `--shell`。
+
+构建由开发侧（agent）在同一个工作副本里完成，使用者只需要在 tty3 上跑这一条。
