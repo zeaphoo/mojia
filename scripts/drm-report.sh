@@ -1,0 +1,118 @@
+#!/bin/sh
+# 跑完 scripts/go-drm.sh 之后看结论：提炼日志要点，并把快照转成 PNG。
+#
+# 用法：
+#   scripts/drm-report.sh              # 看最近一次会话
+#   scripts/drm-report.sh /path/log    # 看指定日志
+#
+# **输出只用 ASCII**：这个脚本常常在 VT 上直接跑，而控制台字体没有中文字形，
+# 中文会变成一排问号。日志里的中文部分会被剥掉，只剩模块名/字段这些 ASCII。
+set -e
+cd "$(dirname "$0")/.."
+
+LOG=${1:-${MOJIA_LOG_FILE:-$HOME/mojia-drm.log}}
+SHOTS=${MOJIA_SNAPSHOT:-/tmp/mojia-shots}
+
+if [ ! -f "$LOG" ]; then
+    echo "no log: $LOG" >&2
+    echo "run scripts/go-drm.sh first" >&2
+    exit 1
+fi
+
+CLEAN=$(mktemp)
+trap 'rm -f "$CLEAN"' EXIT
+sed 's/\x1b\[[0-9;]*m//g' "$LOG" > "$CLEAN"
+
+# 只保留可打印 ASCII（去掉时间戳前缀也在这里做）
+ascii() {
+    sed 's/^[0-9][0-9T:.-]*Z *//' | tr -cd '\11\12\15\40-\176'
+}
+
+echo "=== session ==="
+grep -aE "输出变换|libseat|输出已映射" "$CLEAN" | ascii | head -6
+
+echo
+echo "=== frame loop (last) ==="
+grep -a "帧循环在跑" "$CLEAN" | tail -1 | ascii
+echo "(frames/renders should keep growing; cursor_elements should be 1)"
+
+echo
+echo "=== problems (count) ==="
+# 检查项 -> 日志里的中文标记（只在这里出现一次，输出用 ASCII 名字）
+check() {
+    n=$(grep -ac "$2" "$CLEAN" || true)
+    if [ "$n" -gt 0 ]; then
+        printf '%-22s %s\n' "$1" "$n"
+    fi
+}
+check "window_never_drawn" "窗口还没出现在屏幕上"
+check "shell_stall" "Shell 主线程卡住了"
+check "comp_stall" "主循环卡住了"
+check "slow_frame" "这一帧很慢"
+check "tray_dbus_slow" "托盘 D-Bus 调用很慢"
+check "client_exited" "客户端已退出"
+check "launch_failed" "应用启动后立刻退出"
+check "spawn_failed" "启动客户端失败"
+check "render_failed" "渲染帧失败"
+check "snapshot_failed" "快照失败"
+check "shell_no_connect" "连不上合成器控制面"
+check "session_paused" "会话被挂起"
+
+echo
+echo "=== warnings (unique, ascii only) ==="
+grep -aE " (WARN|ERROR) " "$CLEAN" \
+    | ascii \
+    | sed 's/[0-9][0-9.]*ms/Nms/g' \
+    | sort | uniq -c | sort -rn | head -12
+
+echo
+echo "=== windows never drawn (last 3) ==="
+grep -a "窗口还没出现在屏幕上" "$CLEAN" | tail -3 | ascii
+
+echo
+echo "=== processes ==="
+shell_n=$(pgrep -xc mojia-shell 2>/dev/null | head -1)
+comp_n=$(pgrep -xc mojia-comp 2>/dev/null | head -1)
+echo "mojia-shell now: ${shell_n:-0}  (must be 0 after exit)"
+echo "mojia-comp  now: ${comp_n:-0}"
+
+echo
+echo "=== snapshots in $SHOTS ==="
+if ls "$SHOTS"/*.ppm >/dev/null 2>&1; then
+    ls -l "$SHOTS"/*.ppm | awk '{print $5, $9}'
+    for f in "$SHOTS"/*.ppm; do
+        out=${f%.ppm}.png
+        if command -v convert >/dev/null 2>&1; then
+            convert "$f" "$out" 2>/dev/null || true
+        elif command -v python3 >/dev/null 2>&1; then
+            python3 - "$f" "$out" <<'PY' 2>/dev/null || true
+import sys
+try:
+    from PIL import Image
+except Exception:
+    sys.exit(1)
+Image.open(sys.argv[1]).save(sys.argv[2])
+PY
+        fi
+    done
+    echo "png:"; ls -1 "$SHOTS"/*.png 2>/dev/null | head -12
+    # 渲染顺序自检：snap-N.ppm（手写顺序）与 snap-N-dmg.ppm（damage tracker，
+    # 也就是真实屏幕的路径）必须一致，不一致说明叠放顺序又错了
+    bad=0; pairs=0
+    for f in "$SHOTS"/snap-*-dmg.ppm; do
+        [ -f "$f" ] || continue
+        base=${f%-dmg.ppm}.ppm
+        [ -f "$base" ] || continue
+        pairs=$((pairs + 1))
+        cmp -s "$f" "$base" || bad=$((bad + 1))
+    done
+    if [ "$pairs" -gt 0 ]; then
+        if [ "$bad" -eq 0 ]; then
+            echo "render order: OK ($pairs frame pairs identical)"
+        else
+            echo "render order: MISMATCH in $bad/$pairs frame pairs  <-- z-order bug"
+        fi
+    fi
+else
+    echo "none"
+fi

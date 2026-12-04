@@ -2756,3 +2756,31 @@ Shell 里只有时钟（`panel.rs`）保存了 `SourceId`，其余全都中招�
 `pkill -f "target/debug/mojia-shell"` 会匹配到**自己那条 bash 命令行**，
 把自己杀掉（退出码 143、日志文件都没生成）。以后一律 `pkill -x mojia-shell`。
 这个坑让我误判了两轮"心跳不触发"。
+
+---
+
+## 61. 两条命令跑一次 DRM 会话
+
+VT 上打字麻烦，所以把流程固化成脚本（控制台只输出 ASCII）。
+
+### 61.1 `scripts/go-drm.sh [--command 程序]`
+
+1. 清掉残留的 `mojia-shell`（它占着 `org.mojia.Shell`，不清的话新 Shell 会
+   activate 到旧进程然后自己退出，桌面上就没有面板/Dock）；
+2. 准备快照目录（默认 `/tmp/mojia-shots`，`MOJIA_SNAPSHOT_EVERY=250` ≈ 4 秒一张，
+   环形覆盖 `snap-0..3`）；
+3. 把 `mojia_comp` 和 `mojia_shell` 的 debug 都写进 `~/mojia-drm.log`；
+4. 交给 `drm-session.sh`（会话总线 / XDG_RUNTIME_DIR / 看门狗 / `--drm --shell`）。
+
+### 61.2 `scripts/drm-report.sh`
+
+退出后跑它，输出：会话参数、帧循环最后一条（`frames/renders/pointer`）、
+按项目统计的问题计数（`window_never_drawn` / `shell_stall` / `slow_frame` /
+`tray_dbus_slow` / `client_exited` …）、去重后的 WARN 列表、
+`窗口还没出现在屏幕上` 的最后几条（带 `mapped/configured/client` 字段）、
+残留进程数、快照清单，并把 PPM 转 PNG。
+
+最后还会做**渲染顺序自检**：`snap-N.ppm` 与 `snap-N-dmg.ppm` 逐字节比对
+（见 §59.4），不一致直接打 `render order: MISMATCH`。
+
+日志里的中文会被剥掉只留 ASCII —— VT 控制台字体没有中文字形，中文全是 `?`。

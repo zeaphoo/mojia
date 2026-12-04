@@ -84,7 +84,11 @@
   但 EGLImage renderbuffer 不可用——DRM 后端按 gbm_surface 写，见 docs/22 §32–§35；
   `--example drm-flip` 与 `mojia-comp --drm-takeover` 均已在自有 VT 上实测到
   **真 modeset + 页翻转**；`mojia-comp --drm` 已经把 DRM 接进合成器本体
-  （能出桌面，尚无输入），见 docs/22 §40–§45）
+  （能出桌面 + 输入），见 docs/22 §40–§60）
+- **跑一次 DRM 会话只要两条命令**（普通用户，自己的 VT 上）：
+  `scripts/go-drm.sh [--command 程序]` 起会话（自动清残留 Shell、开会话总线、
+  设看门狗、开快照），退出后 `scripts/drm-report.sh` 提炼日志要点并给出 PNG 快照
+  （输出只有 ASCII，VT 控制台能看）
 - **显示器**：`mojia-display` 只读 `/sys/class/drm` + 解析 EDID（厂商/型号/生产周/
   分辨率与刷新率），**不需要 DRM master**，所以不打扰正在跑的会话；夜灯由合成器叠一层暖色
 - **存储**：`mojia-udisks` 把 UDisks2 封装抽出来，顶栏磁盘菜单与设置中心共用；
