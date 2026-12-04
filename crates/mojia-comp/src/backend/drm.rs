@@ -44,6 +44,42 @@ use smithay::{
     utils::DeviceFd,
 };
 
+/// 控制台 + 文件双写。
+///
+/// 为什么需要：VT 上跑的时候，控件台输出经常被 fbcon 的重绘/滚屏弄乱（实测见过
+/// 上一次的输出混进这一次），用户还要拍照才能回传。写一份到 `~/mojia-drm.log`，
+/// 切回桌面 `cat` 一下就能完整贴回来。
+struct Log {
+    file: Option<std::fs::File>,
+    path: Option<std::path::PathBuf>,
+}
+
+impl Log {
+    fn new(name: &str) -> Self {
+        let path = std::env::var_os("HOME").map(|home| {
+            let mut path = std::path::PathBuf::from(home);
+            path.push(name);
+            path
+        });
+        let file = path.as_ref().and_then(|path| std::fs::File::create(path).ok());
+        Self { file, path }
+    }
+
+    fn line(&mut self, text: impl AsRef<str>) {
+        let text = text.as_ref();
+        println!("{text}");
+        if let Some(file) = self.file.as_mut() {
+            use std::io::Write;
+            let _ = writeln!(file, "{text}");
+            let _ = file.flush();
+        }
+    }
+
+    fn path(&self) -> Option<&std::path::Path> {
+        self.path.as_deref()
+    }
+}
+
 /// 怎么拿设备 fd。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenMode {
@@ -70,6 +106,8 @@ pub struct Gpu {
     pub via_session: bool,
     /// 我们是不是这块卡的 DRM master（改状态的前提）
     pub master: bool,
+    /// 打开过程中值得报告的一句话（master 为什么没拿到等）
+    pub notes: Vec<String>,
 }
 
 impl Gpu {
@@ -96,10 +134,11 @@ pub struct OutputInfo {
 /// 会话 + 设备集合。
 pub struct DrmManager {
     session: LibSeatSession,
-    /// **必须持有**：libseat 通过它投递 Enable/Disable（VT 切换）。
-    /// 第二阶段先只是拿着，第三阶段把它插进 event loop 处理 pause/resume。
+    /// libseat 的事件源（Enable/Disable）。**必须插进 event loop 并 dispatch**：
+    /// 只有 Enable 被处理过，libseat 才会认为会话 active、才会替我们
+    /// `drmSetMaster`。这正是"非 root 拿不到 master"的根因（docs/22 §41）。
     #[allow(dead_code)]
-    notifier: smithay::backend::session::libseat::LibSeatSessionNotifier,
+    event_loop: Option<smithay::reexports::calloop::EventLoop<'static, ()>>,
     udev: UdevBackend,
     devices: HashMap<u64, Gpu>,
 }
@@ -114,7 +153,32 @@ impl DrmManager {
             .map_err(|err| format!("libseat 会话创建失败（没有 logind？）：{err}"))?;
         let udev = UdevBackend::new(seat).map_err(|err| format!("udev 后端创建失败：{err}"))?;
 
-        let mut manager = DrmManager { session, notifier, udev, devices: HashMap::new() };
+        // **关键一步**：把 notifier 插进 event loop 并 dispatch 一小会儿。
+        // libseat 只有在处理过 Enable 事件后才会 `drmSetMaster`；
+        // 不 dispatch 的话 `is_active()` 永远是 false，非 root 就永远拿不到 master。
+        let mut event_loop: smithay::reexports::calloop::EventLoop<'static, ()> =
+            smithay::reexports::calloop::EventLoop::try_new()
+                .map_err(|err| format!("临时 event loop 创建失败：{err}"))?;
+        event_loop
+            .handle()
+            .insert_source(notifier, |event, _, _| {
+                tracing::info!(?event, "会话事件");
+            })
+            .map_err(|err| format!("插入会话事件源失败：{err}"))?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(600);
+        while !session.is_active() && std::time::Instant::now() < deadline {
+            event_loop
+                .dispatch(Some(std::time::Duration::from_millis(50)), &mut ())
+                .map_err(|err| format!("dispatch 失败：{err}"))?;
+        }
+        tracing::info!(active = session.is_active(), "libseat 会话状态");
+
+        let mut manager = DrmManager {
+            session,
+            event_loop: Some(event_loop),
+            udev,
+            devices: HashMap::new(),
+        };
         let paths: Vec<(u64, std::path::PathBuf)> =
             manager.udev.device_list().map(|(id, path)| (id, path.to_path_buf())).collect();
         for (id, path) in paths {
@@ -247,6 +311,7 @@ impl DrmManager {
             outputs,
             via_session,
             master,
+            notes,
         })
     }
 
@@ -358,55 +423,65 @@ fn current_crtc(
 /// 渲染用的是 §33/§34 验证过的路径：`gbm_surface` + EGL window surface，
 /// 拿到的 dmabuf 通过 `framebuffer_from_dmabuf` 变成 KMS framebuffer 再交给 CRTC。
 pub fn takeover(seat: &str) -> Result<(), String> {
-    println!("== DRM takeover test: modeset + page flip (needs its own VT) ==\n");
+    let mut log = Log::new("mojia-drm.log");
+    log.line("== DRM takeover test: modeset + page flip (needs its own VT) ==");
+    log.line("");
+    if let Some(path) = log.path() {
+        let path = path.display().to_string();
+        log.line(format!("(full log is also written to {path})"));
+        log.line("");
+    }
 
     let mut manager = DrmManager::new(seat, OpenMode::SessionThenDirect)?;
-    println!("OK   libseat session ready (seat = {seat})");
+    log.line(format!("OK   libseat session ready (seat = {seat})"));
+    log.line(format!("     session active = {}", manager.session.is_active()));
 
-    // 找一块"有会话授权 + 有已连接输出"的 GPU
+    // 找一块"已经是 master + 有已连接输出"的 GPU
     let mut picked = None;
     let mut ids: Vec<u64> = manager.devices.keys().copied().collect();
     ids.sort_unstable();
-    for id in ids {
-        let Some(gpu) = manager.devices.get_mut(&id) else { continue };
-        if gpu.drm.is_none() || !gpu.master {
-            continue;
-        }
+    for id in &ids {
+        let Some(gpu) = manager.devices.get(id) else { continue };
         let has_output = gpu
             .outputs
             .iter()
             .any(|output| output.connected && output.crtc_handle.is_some() && output.mode.is_some());
-        if has_output {
-            picked = Some(id);
+        if gpu.master && gpu.drm.is_some() && has_output {
+            picked = Some(*id);
             break;
         }
     }
+
     let Some(id) = picked else {
-        println!("FAIL no GPU ready for takeover. Details:");
-        let mut ids: Vec<u64> = manager.devices.keys().copied().collect();
-        ids.sort_unstable();
+        log.line("FAIL no GPU ready for takeover. Details:");
         for id in &ids {
             let Some(gpu) = manager.devices.get(id) else { continue };
-            let connected =
-                gpu.outputs.iter().filter(|output| output.connected).count();
-            println!(
-                "  GPU {id}: via={} master={} drm_device={} connected_outputs={connected}",
-                if gpu.via_session { "libseat" } else { "direct" },
+            let connected = gpu.outputs.iter().filter(|output| output.connected).count();
+            let via = if gpu.via_session { "libseat" } else { "direct" };
+            log.line(format!(
+                "  GPU {id}: via={via} master={} drm_device={} connected_outputs={connected}",
                 gpu.master,
                 gpu.drm.is_some()
-            );
+            ));
+            for note in &gpu.notes {
+                log.line(format!("    note: {note}"));
+            }
         }
         if ids.is_empty() {
-            println!("  (no GPU could be opened at all)");
+            log.line("  (no GPU could be opened at all)");
         }
-        println!();
-        println!("  hint 1: run on your own VT (Ctrl+Alt+F3, log in) - not inside the desktop");
-        println!("  hint 2: do NOT use sudo - logind gives the device to the session, not to root");
-        println!("  hint 3: if master=false everywhere, X may still hold it; switch VT again");
+        log.line("");
+        log.line("  hint 1: run on your own VT (Ctrl+Alt+F3, log in) - not inside the desktop");
+        log.line("  hint 2: do NOT use sudo - logind gives the device to the session, not to root");
+        log.line("  hint 3: if master=false everywhere, X may still hold it; switch VT and retry");
+        if !manager.session.is_active() {
+            log.line("  hint 4: libseat never activated this seat (session active=false), so it");
+            log.line("          never called drmSetMaster for us. Try: loginctl show-session");
+            log.line("          $XDG_SESSION_ID -p Active -p Type, and re-login on the VT.");
+        }
         return Ok(());
     };
 
-    // 把需要的东西拿出来（避免同时借用 manager 与 renderer）
     let gpu = manager.devices.get_mut(&id).ok_or("GPU 消失了")?;
     let output = gpu
         .outputs
@@ -417,33 +492,24 @@ pub fn takeover(seat: &str) -> Result<(), String> {
     let crtc = output.crtc_handle.ok_or("没有 CRTC")?;
     let mode = output.mode.ok_or("没有模式")?;
     let (width, height) = mode.size();
-    println!(
-        "OK   device: {} fd, master={}",
-        if gpu.via_session { "libseat" } else { "direct" },
-        gpu.master
-    );
-    println!(
+    let via = if gpu.via_session { "libseat" } else { "direct" };
+    log.line(format!("OK   device: {via} fd, master={}", gpu.master));
+    log.line(format!(
         "OK   output: {} crtc={crtc:?} mode={}x{}@{}",
         output.connector,
         width,
         height,
         mode.vrefresh()
-    );
+    ));
 
     // 先把 DrmDevice 取出来（它和 gpu 的其他字段要同时可变借用），结束时放回去，
     // 好让它的 Drop 恢复 CRTC 状态
     let mut drm_device = gpu.drm.take().ok_or("GPU 没有 DrmDevice（会话没授权？）")?;
-    // DrmDeviceFd::new 已经试过拿 master；这里只报告我们看到的 pixel format 是否可用
-    println!(
-        "     renderer pixel format = {:?}",
-        gpu.renderer.egl_context().pixel_format().map(|format| format.color_bits)
-    );
     let surface = drm_device
         .create_surface(crtc, mode, &[output.connector_handle])
         .map_err(|err| format!("create_surface 失败：{err}"))?;
-    println!("OK   DrmSurface created (plane {:?})", surface.plane());
+    log.line(format!("OK   DrmSurface created (plane {:?})", surface.plane()));
 
-    // 三块缓冲，各画一种颜色：避免 lock_front_buffer 的释放时序问题
     let colors: [(&str, [f32; 4]); 3] = [
         ("RED", [0.85, 0.10, 0.10, 1.0]),
         ("GREEN", [0.10, 0.70, 0.20, 1.0]),
@@ -455,8 +521,8 @@ pub fn takeover(seat: &str) -> Result<(), String> {
         let dmabuf = match render_to_dmabuf(gpu, (width, height), color) {
             Ok(dmabuf) => dmabuf,
             Err(err) => {
-                println!("FAIL render to dmabuf: {err}");
-                return Ok(());
+                log.line(format!("FAIL render to dmabuf: {err}"));
+                break;
             }
         };
         let framebuffer = match smithay::backend::drm::gbm::framebuffer_from_dmabuf(
@@ -468,8 +534,8 @@ pub fn takeover(seat: &str) -> Result<(), String> {
         ) {
             Ok(framebuffer) => framebuffer,
             Err(err) => {
-                println!("FAIL framebuffer_from_dmabuf: {err}");
-                return Ok(());
+                log.line(format!("FAIL framebuffer_from_dmabuf: {err}"));
+                break;
             }
         };
 
@@ -479,15 +545,11 @@ pub fn takeover(seat: &str) -> Result<(), String> {
                 src: smithay::utils::Rectangle::from_size(smithay::utils::Size::<
                     f64,
                     smithay::utils::Buffer,
-                >::from((
-                    f64::from(width), f64::from(height)
-                ))),
+                >::from((f64::from(width), f64::from(height)))),
                 dst: smithay::utils::Rectangle::from_size(smithay::utils::Size::<
                     i32,
                     smithay::utils::Physical,
-                >::from((
-                    i32::from(width), i32::from(height)
-                ))),
+                >::from((i32::from(width), i32::from(height)))),
                 transform: smithay::utils::Transform::Normal,
                 alpha: 1.0,
                 damage_clips: None,
@@ -496,6 +558,7 @@ pub fn takeover(seat: &str) -> Result<(), String> {
             }),
         };
 
+        let step = if flipped_once { "page_flip" } else { "modeset+commit" };
         let result = if flipped_once {
             surface.page_flip([plane], true)
         } else {
@@ -503,11 +566,11 @@ pub fn takeover(seat: &str) -> Result<(), String> {
         };
         match result {
             Ok(()) => {
-                println!("OK   {} {} ({width}x{height})", if flipped_once { "page_flip" } else { "modeset+commit" }, name);
+                log.line(format!("OK   {step} {name} ({width}x{height})"));
                 flipped_once = true;
             }
             Err(err) => {
-                println!("FAIL commit/page_flip {}: {err}", name);
+                log.line(format!("FAIL {step} {name}: {err}"));
                 break;
             }
         }
@@ -517,7 +580,8 @@ pub fn takeover(seat: &str) -> Result<(), String> {
     // 放回去：DrmDevice 的 Drop 会把 CRTC 恢复到我们接管之前的状态
     gpu.drm = Some(drm_device);
 
-    println!("\nDone. Press Ctrl+Alt+F2 to go back to the desktop.");
+    log.line("");
+    log.line("Done. Press Ctrl+Alt+F2 to go back to the desktop.");
     Ok(())
 }
 

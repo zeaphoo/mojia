@@ -1911,3 +1911,51 @@ ERROR Failed to drop drm master state. Error: Invalid argument (os error 22)
 我们 `commit(allow_modeset=true)` 换了模式和缓冲，和它记录的初始状态对不上；
 真后端自己管理状态机（每次 commit 完整描述 CRTC+plane+connector + damage），
 并且**在 Drop 之前先把 CRTC 交还**（或干脆交给 logind 的 session pause 流程）。
+
+---
+
+## 41. 非 root 拿不到 master：根因线索（libseat 没激活会话）与下一步
+
+上一节留下的问题：`sudo` 能上屏，普通用户 `master=false`。这一节把诊断做扎实。
+
+### 41.1 找到了关键线索
+
+`LibSeatSession::is_active()` 在桌面里读出来是 **false**。读 smithay 的实现后确认：
+
+```rust
+fn is_active(&self) -> bool { internal.active.load(...) }     // 只有处理过 Enable 才为 true
+// EventSource::process_events:
+//   seat.dispatch(0)  ← 真正驱动 libseat 的内部事件循环
+//   SeatEvent::Enable => active = true; ...
+```
+
+也就是说：**notifier 不 dispatch，libseat 就不会认为会话 active，也就不会替我们调
+`drmSetMaster`**。而我们之前把 notifier 拿在手里却从没 dispatch 过——
+这解释了两件事：`is_active()==false`，以及非 root 下 `drmSetMaster` 只能自己来、然后被拒。
+
+现在 `DrmManager::new` 会建一个临时 calloop event loop、把 notifier 插进去、
+dispatch 最多 600ms 等它变 active，然后再去开设备。桌面里仍然是 `active=false`
+（预期：那里的 session 不是我们的），要看真结果必须在 tty3 上以普通用户跑。
+
+### 41.2 诊断输出已经做到"一次看全"
+
+* `--drm-takeover` 现在把完整输出同时写进 `~/mojia-drm.log`
+  （VT 上控制台输出会被 fbcon 重绘弄乱，文件才可靠）；
+* 失败时打印每块 GPU 的 `via / master / drm_device / connected_outputs`，
+  以及 `notes`（libseat 打开失败原因、`drmSetMaster` 的 errno、`is_master` 复核结果）；
+* 四条 hint，其中第 4 条专门针对"libseat 没激活会话"这一种。
+
+### 41.3 如果 tty3 上仍然 `master=false`
+
+那就说明 libseat/logind 这条路在本机不可用，退路按"代价从低到高"：
+
+| 方案 | 代价 | 说明 |
+|---|---|---|
+| 直接打开的 fd 当 master | 低 | ACL 允许（已实测可行），但**绕过了会话边界**：VT 切换、锁屏时设备不会被回收。只能用于开发/冒烟 |
+| `sudo` 跑 | 低 | 已验证可上屏；但合成器以 root 跑是明确的安全反模式，只能当测试手段 |
+| 真正做会话集成 | 高 | `logind` 的 TakeDevice + PauseDevice/ResumeDevice 信号 +
+  自己处理 KD_GRAPHICS/KD_TEXT；这一步本来就排在第三阶段 |
+
+**结论（诚实版）**：DRM 渲染与上屏已经验证完毕；剩下的"以普通用户身份拿到 master"
+属于**会话集成**问题，不是渲染问题。它必须在实现 pause/resume 时一起解决，
+而不是绕过去。
