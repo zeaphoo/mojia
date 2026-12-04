@@ -926,6 +926,18 @@ struct DrmRuntime {
     damage: smithay::backend::renderer::damage::OutputDamageTracker,
     /// 是否已经做过 modeset（之后一律 page_flip）
     flipped: bool,
+    /// 已提交的帧数（每 60 帧打一条 info，方便判断"帧循环有没有在跑"）
+    frames: u64,
+    /// 上一次翻转用到的资源（framebuffer / 缓冲 / dmabuf）。
+    ///
+    /// **必须活到下一次翻转提交**：KMS 的页翻转是异步的，提交之后立刻销毁
+    /// framebuffer 会让 CRTC 指向一个已销毁的 fb —— 表现就是"第一帧正常、后面全黑"
+    /// （实测踩到的就是这个）。
+    held: Option<(
+        smithay::backend::drm::gbm::GbmFramebuffer,
+        GbmBuffer,
+        smithay::backend::allocator::dmabuf::Dmabuf,
+    )>,
 }
 
 impl DrmRuntime {
@@ -1051,8 +1063,15 @@ impl DrmRuntime {
             self.surface.commit([plane], true)
         };
         result.map_err(|err| format!("提交帧失败：{err}"))?;
+
+        // 新的一帧已经提交，这时才能安全释放上一帧的资源（见 `held` 的注释）
+        let previous = self.held.replace((framebuffer, buffer, dmabuf));
+        drop(previous);
+        self.frames += 1;
         if self.flipped {
-            tracing::debug!(width, height, "翻了一帧");
+            if self.frames.is_multiple_of(60) {
+                tracing::info!(frames = self.frames, width, height, "帧循环在跑");
+            }
         } else {
             tracing::info!(width, height, "第一帧已上屏（modeset）");
         }
@@ -1332,6 +1351,8 @@ pub fn init(
         size: (width, height),
         damage,
         flipped: false,
+        frames: 0,
+        held: None,
     }));
 
     info!("DrmHandle 已挂到 state.backend");

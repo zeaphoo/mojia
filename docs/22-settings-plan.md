@@ -2227,3 +2227,36 @@ DrmHandle 已挂到 state.backend
 
 之后每翻一帧是 `debug`（`MOJIA_DEBUG=mojia_comp=debug` 才看得到），
 所以正常日志不会无限增长。
+
+---
+
+## 48. 黑屏的真正原因：**framebuffer 在页翻转完成前就被销毁了**
+
+日志显示一切正常：第一帧 modeset 成功、Shell 连上、XWayland 起来、三个窗口建好……
+但屏幕是黑的。问题在 `render()` 的收尾：
+
+```rust
+surface.page_flip([plane], true)?;   // 异步：事件在一帧之后才来
+// 然后函数结束，framebuffer / GbmBuffer / dmabuf 全部 drop
+```
+
+KMS 的页翻转是**异步**的。提交之后立刻销毁 framebuffer，CRTC 就指向一个已销毁的 fb——
+表现正是"第一帧正常（modeset 是同步生效的），之后全黑"。
+
+修法：把上一帧的资源**留在 `DrmRuntime::held` 里，直到下一帧提交成功才释放**。
+这就是真后端里"in-flight buffer"的概念，只是我们用最朴素的方式表达。
+
+### 48.1 顺手加的观测
+
+* 每 60 帧打一条 `info`（`帧循环在跑 frames=N`）：不需要 debug 日志也能判断帧有没有在走；
+* 之前只在 `debug` 打"翻了一帧"，而默认过滤器是 `mojia_comp=info,warn`，什么都看不到。
+
+### 48.2 到目前为止，DRM 后端踩过的坑一览（都是"能跑但不显示"那一类）
+
+| 现象 | 原因 |
+|---|---|
+| `EGL_BAD_CONFIG 0x3005` | config 没有 `EGL_WINDOW_BIT` |
+| 第三帧 `EGL_BAD_SURFACE` | 每帧新建并销毁 current surface |
+| 第一帧后永远不再画 | vblank 驱动的循环在没有脏区时断掉 |
+| **第一帧正常、之后全黑** | **页翻转完成前销毁了 framebuffer** |
+| `Ctrl+Alt+F2` 失效 | 接管 VT 后没 ack 切换请求（需要看门狗兜底） |
