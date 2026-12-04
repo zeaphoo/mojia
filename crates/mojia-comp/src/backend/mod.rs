@@ -99,6 +99,28 @@ pub(crate) fn snapshot_frame(
     size: (i32, i32),
     path: &std::path::Path,
 ) -> Result<(), String> {
+    render_snapshot(renderer, state, output, size, path, SnapshotMode::Manual)
+}
+
+/// 快照用哪条绘制路径。
+///
+/// `Manual` 自己按顺序画；`DamageTracker` 走和真实屏幕完全相同的 `render_output`。
+/// 两张一比对就知道"屏幕真正画出来的"和"我们以为画出来的"是否一致
+/// （见 `scripts/render-order-check.sh`）。
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum SnapshotMode {
+    Manual,
+    DamageTracker,
+}
+
+pub(crate) fn render_snapshot(
+    renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
+    state: &mut crate::state::Mojia,
+    output: &smithay::output::Output,
+    size: (i32, i32),
+    path: &std::path::Path,
+    mode: SnapshotMode,
+) -> Result<(), String> {
     use smithay::{
         backend::{
             allocator::Fourcc,
@@ -149,11 +171,23 @@ pub(crate) fn snapshot_frame(
     >>::create_buffer(renderer, Fourcc::Abgr8888, Size::<i32, Buffer>::from(size))
     .map_err(|err| format!("创建离屏纹理失败：{err}"))?;
 
-    // **不用 `OutputDamageTracker`**：它对每个元素问"上次提交以来有什么脏区"，
-    // 光标那种内存缓冲在新建的 tracker 眼里往往答"没有脏区"，于是什么都不画
-    // （实测：整张图只有 clear 色，光标不见了）。这里直接自己画，damage 一律给
-    // 整块元素矩形 —— 快照不需要省那几个像素。
-    {
+    if mode == SnapshotMode::DamageTracker {
+        use smithay::backend::renderer::Bind;
+        let mut framebuffer = renderer
+            .bind(&mut texture)
+            .map_err(|err| format!("绑定离屏纹理失败：{err}"))?;
+        let mut tracker =
+            smithay::backend::renderer::damage::OutputDamageTracker::from_output(output);
+        tracker
+            .render_output(
+                renderer,
+                &mut framebuffer,
+                0,
+                &elements,
+                smithay::backend::renderer::Color32F::new(0.055, 0.059, 0.078, 1.0),
+            )
+            .map_err(|err| format!("渲染到离屏纹理失败：{err}"))?;
+    } else {
         use smithay::backend::renderer::{
             element::{Element, RenderElement},
             Frame, Renderer,
@@ -173,7 +207,8 @@ pub(crate) fn snapshot_frame(
                 &[Rectangle::from_size(logical_size)],
             )
             .map_err(|err| format!("清屏失败：{err}"))?;
-        for element in &elements {
+        // `scene_elements` 返回前到后，手写绘制得从后往前画
+        for element in elements.iter().rev() {
             let geometry = element.geometry(scale);
             if geometry.size.w <= 0 || geometry.size.h <= 0 {
                 continue;

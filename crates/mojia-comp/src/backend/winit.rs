@@ -371,6 +371,36 @@ pub fn init(
                         Ok(()) => tracing::info!(path = %path.display(), "快照已保存"),
                         Err(err) => tracing::warn!(%err, "快照失败"),
                     }
+                    // 同一帧再用 `OutputDamageTracker`（真实屏幕走的路径）渲一张。
+                    // 两张必须逐字节一致，见 scripts/render-order-check.sh。
+                    let dmg_path = path.with_file_name(format!(
+                        "{}-dmg.ppm",
+                        path.file_stem().unwrap_or_default().to_string_lossy()
+                    ));
+                    let snap = {
+                        let mut backend_ref = backend.borrow_mut();
+                        let bound = backend_ref.bind();
+                        match bound {
+                            Ok((renderer, framebuffer)) => {
+                                drop(framebuffer);
+                                crate::backend::render_snapshot(
+                                    renderer,
+                                    state,
+                                    &output_for_events,
+                                    snap_size,
+                                    &dmg_path,
+                                    crate::backend::SnapshotMode::DamageTracker,
+                                )
+                            }
+                            Err(err) => Err(format!("绑定渲染器失败：{err}")),
+                        }
+                    };
+                    match snap {
+                        Ok(()) => {
+                            tracing::info!(path = %dmg_path.display(), "快照已保存(damage tracker)")
+                        }
+                        Err(err) => tracing::warn!(%err, "快照失败(damage tracker)"),
+                    }
                 }
 
                 let size = backend.borrow().window_size();

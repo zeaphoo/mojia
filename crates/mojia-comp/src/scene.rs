@@ -64,6 +64,15 @@ impl WindowTransform {
 
 /// 组装一个输出要渲染的元素。
 ///
+/// **返回的是"前到后"（front-to-back）顺序**，这是 `OutputDamageTracker` 的要求：
+/// 它按 `elements.iter().rev()` 从列表末尾往前画，并用遍历中累积的不透明区域判断
+/// "后面的元素是不是被前面挡光了"。
+///
+/// 构建过程按"后到前"压（背景 → 窗口 → Shell 组件 → 顶层层 → 光标 → 夜灯），
+/// 所以返回前统一 `reverse()` 一次。**这里踩过一个大坑**：以前直接把后到前的列表
+/// 交给 tracker，叠放就整体反了——窗口压住 Dock、光标被窗口吃掉（用户原话
+/// "光标还在下层"），而单独看背景/窗口时几乎看不出来，很容易被误诊成坐标问题。
+///
 /// `transform` 给出每个窗口的自定义变换（没有就是原样）。
 pub fn scene_elements<F>(
     renderer: &mut GlesRenderer,
@@ -95,6 +104,7 @@ where
         }
         elements.extend(custom.into_iter().map(SceneElement::Custom));
         push_night_light(state, output, output_geo, scale, &mut elements);
+        elements.reverse();
         return elements;
     }
 
@@ -286,6 +296,8 @@ where
     // ---- 6) 夜灯：最后压一层暖色（连光标一起变暖）----
     push_night_light(state, output, output_geo, scale, &mut elements);
 
+    // 后到前 → 前到后（见函数注释：tracker 要的是前到后）
+    elements.reverse();
     elements
 }
 
