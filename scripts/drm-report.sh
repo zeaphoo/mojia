@@ -65,6 +65,11 @@ grep -a "指针统计" "$CLEAN" | tail -4 | ascii
 echo "(clamped>0 = hit screen edge; absolute>0 with relative = two devices fighting)"
 
 echo
+echo "=== frame cost (last 3 windows of 60 frames) ==="
+grep -a "帧耗时" "$CLEAN" | tail -3 | ascii
+echo "(interval_ms ~16 = 60fps, ~33 = 30fps; damage_percent 0 = full redraw every frame)"
+
+echo
 echo "=== problems (count) ==="
 # 检查项 -> 日志里的中文标记（只在这里出现一次，输出用 ASCII 名字）
 check() {

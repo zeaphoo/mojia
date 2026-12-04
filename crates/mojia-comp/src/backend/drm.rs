@@ -915,6 +915,19 @@ pub fn check(seat: &str) -> Result<(), String> {
 const CLEAR_COLOR: [f32; 4] = [0.055, 0.059, 0.078, 1.0];
 
 /// 窗口自检时临时收集的字段（`WindowEntry` 不是 Clone，避免整段借用冲突）
+/// 每 60 帧汇总一次的性能数字（看"为什么只有 30fps"靠它）。
+#[derive(Default)]
+struct FrameStats {
+    render_ms: u128,
+    swap_ms: u128,
+    flip_ms: u128,
+    damage_area: i64,
+    /// 两帧之间的时间（从上一帧提交算起）
+    interval_ms: u128,
+    last_commit: Option<std::time::Instant>,
+    frames: u64,
+}
+
 struct WindowAudit {
     id: u64,
     window: smithay::desktop::Window,
@@ -938,6 +951,8 @@ struct DrmRuntime {
     flipped: bool,
     /// 已提交的帧数（每 60 帧打一条 info，方便判断"帧循环有没有在跑"）
     frames: u64,
+    /// 上一批 60 帧的耗时/伤害面积累计，用来算平均值
+    stats: FrameStats,
     /// damage 跟踪用的 buffer age（0 = 每帧整屏重绘）
     damage_age: usize,
     /// 渲染尝试次数（含被 `pending_flip` 挡掉的）：快照用它算帧号，
@@ -1159,6 +1174,12 @@ impl DrmRuntime {
                 .damage
                 .render_output(&mut self.renderer, &mut target, age, &elements, CLEAR_COLOR)
                 .map_err(|err| format!("渲染失败：{err}"))?;
+            if let Some(damage) = result.damage {
+                for rect in damage {
+                    self.stats.damage_area +=
+                        i64::from(rect.size.w.max(0)) * i64::from(rect.size.h.max(0));
+                }
+            }
             result.sync.wait().map_err(|err| format!("等待渲染完成失败：{err}"))?;
         }
 
@@ -1252,6 +1273,37 @@ impl DrmRuntime {
         // （渲染 / swap / 提交页翻转）。正常应该只有几毫秒。
         if render_ms + swap_ms + flip_ms > 100 {
             tracing::warn!(render_ms, swap_ms, flip_ms, "这一帧很慢");
+        }
+
+        // 性能累计（每 60 帧输出一次平均值）
+        {
+            let now = std::time::Instant::now();
+            if let Some(last) = self.stats.last_commit {
+                self.stats.interval_ms += now.duration_since(last).as_millis();
+            }
+            self.stats.last_commit = Some(now);
+            self.stats.render_ms += render_ms;
+            self.stats.swap_ms += swap_ms;
+            self.stats.flip_ms += flip_ms;
+            self.stats.frames += 1;
+            if self.stats.frames >= 60 {
+                let n = self.stats.frames as u128;
+                let total_px = i64::from(width) * i64::from(height) * self.stats.frames as i64;
+                tracing::info!(
+                    interval_ms = self.stats.interval_ms / n,
+                    render_ms = self.stats.render_ms / n,
+                    swap_ms = self.stats.swap_ms / n,
+                    flip_ms = self.stats.flip_ms / n,
+                    damage_percent =
+                        (self.stats.damage_area as f64 / total_px as f64 * 100.0).round(),
+                    age = self.damage_age,
+                    "帧耗时（60 帧平均）"
+                );
+                self.stats = FrameStats {
+                    last_commit: self.stats.last_commit,
+                    ..FrameStats::default()
+                };
+            }
         }
 
         if animating {
@@ -1575,10 +1627,15 @@ pub fn init(
         damage,
         flipped: false,
         frames: 0,
+        stats: FrameStats::default(),
+        // 默认 **0**（每帧整屏重画）。`age=N` 的语义是"这块 buffer 上一次被写是
+        // N 帧前"，而我们用的是 gbm_surface 自己的 buffer 池，NVIDIA 的 EGL 会
+        // 分配不止 2 块——写死 2 会漏画，屏幕上就是**光标拖影**（实测过）。
+        // 想实验就 `MOJIA_DAMAGE_AGE=3`，看到拖影就说明猜小了。
         damage_age: std::env::var("MOJIA_DAMAGE_AGE")
             .ok()
             .and_then(|value| value.trim().parse().ok())
-            .unwrap_or(2),
+            .unwrap_or(0),
         renders: 0,
         pending_flip: false,
         last_error_at: std::time::Instant::now(),
@@ -1605,13 +1662,13 @@ pub fn init(
         timer::{TimeoutAction, Timer},
         EventLoop,
     };
-    let timer = Timer::from_duration(std::time::Duration::from_millis(8));
+    let timer = Timer::from_duration(std::time::Duration::from_millis(4));
     let _: Option<&EventLoop<'static, crate::state::Mojia>> = None;
     event_loop
         .handle()
         .insert_source(timer, move |_, _, state| {
             // 8ms 后再来一次（脏了才画，空闲时只是空转一次回调）
-            let again = TimeoutAction::ToDuration(std::time::Duration::from_millis(8));
+            let again = TimeoutAction::ToDuration(std::time::Duration::from_millis(4));
             if !state.needs_redraw {
                 return again;
             }
@@ -1639,16 +1696,35 @@ pub fn init(
         })
         .map_err(|err| format!("插入帧定时器失败：{err}"))?;
 
-    // vblank：清掉 in-flight 标记，允许下一帧提交
+    // vblank：清掉 in-flight 标记，并**立刻**渲染下一帧。
+    //
+    // 为什么不能只等 8ms 定时器：vblank 到来 → 定时器最多 8ms 后才开始渲染
+    // （渲染本身 ~10ms）→ swap + 提交 flip 时已经过了下一个 vblank，白等一整个
+    // 刷新周期。4K 上实测就是 **30fps**（每个刷新周期只出一帧，33ms/帧）。
+    // 在 vblank 回调里马上开工，才能把 flip 提交赶在下一个 vblank 之前。
     event_loop
         .handle()
-        .insert_source(drm_notifier, move |event, _, _state| {
+        .insert_source(drm_notifier, move |event, _, state| {
             use smithay::backend::drm::DrmEvent;
             match event {
                 DrmEvent::VBlank(_) => {
                     // 上一帧真的上屏了：允许下一帧提交
-                    if let Ok(mut runtime) = for_vblank.try_borrow_mut() {
-                        runtime.pending_flip = false;
+                    let Ok(mut runtime) = for_vblank.try_borrow_mut() else {
+                        return;
+                    };
+                    runtime.pending_flip = false;
+                    if !state.needs_redraw {
+                        return;
+                    }
+                    state.needs_redraw = false;
+                    if let Err(err) = runtime.render(state) {
+                        let now = std::time::Instant::now();
+                        if now.duration_since(runtime.last_error_at)
+                            > std::time::Duration::from_secs(2)
+                        {
+                            runtime.last_error_at = now;
+                            tracing::warn!(%err, "vblank 后渲染失败");
+                        }
                     }
                 }
                 DrmEvent::Error(err) => tracing::warn!(%err, "DRM 事件错误"),
