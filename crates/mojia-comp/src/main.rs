@@ -41,6 +41,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         backend::drm::check(&std::env::var("MOJIA_SEAT").unwrap_or_else(|_| "seat0".into()))?;
         return Ok(());
     }
+    // DRM 接管：真的设模式 + 页翻转，会占满整屏（必须自己的 VT）
+    if args.drm_takeover {
+        backend::drm::takeover(&std::env::var("MOJIA_SEAT").unwrap_or_else(|_| "seat0".into()))?;
+        return Ok(());
+    }
 
     // 事件循环的 data 直接用 Mojia：X11Wm::start_wm 要求 loop 的 data 类型实现
     // XwmHandler，而 Wayland display 的类型参数也必须是同一个类型。
@@ -175,6 +180,8 @@ pub struct Args {
     pub _nested: bool,
     /// `--drm-check`：只读自检 DRM 会话/设备/输出，然后退出（不接管屏幕）
     pub drm_check: bool,
+    /// `--drm-takeover`：接管输出并做页翻转（必须跑在自己的 VT 上）
+    pub drm_takeover: bool,
 }
 
 impl Args {
@@ -190,6 +197,7 @@ impl Args {
             shell: false,
             _nested: false,
             drm_check: false,
+            drm_takeover: false,
         };
 
         let mut args = args.peekable();
@@ -206,6 +214,7 @@ impl Args {
                            --shell              同时拉起同目录的 mojia-shell（顶栏 + Dock）\n  \
                            --nested             使用嵌套后端（M1 唯一后端，显式声明用）\n  \
                            --drm-check          DRM 自检：会话/设备/输出（只读，不接管屏幕）\n  \
+                           --drm-takeover       接管输出 + 页翻转（只在自己的 VT 上跑！）\n  \
                            -h, --help           显示帮助"
                     );
                     std::process::exit(0);
@@ -224,6 +233,7 @@ impl Args {
                 "--shell" => parsed.shell = true,
                 "--nested" => parsed._nested = true,
                 "--drm-check" => parsed.drm_check = true,
+                "--drm-takeover" => parsed.drm_takeover = true,
                 other => return Err(format!("未知参数: {other}").into()),
             }
         }

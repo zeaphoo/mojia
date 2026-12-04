@@ -1698,3 +1698,49 @@ backend/drm.rs
 
 `Card` 是一个只有 `AsFd + drm::Device + ControlDevice` 的薄包装，
 用意是"只读查询"和"能改状态的 `DrmDevice`"在类型上分开，别不小心动到别人的屏幕。
+
+---
+
+## 37. DRM 第二阶段：接管输出 + 页翻转（`--drm-takeover`）
+
+第一阶段只读；这一阶段真的 `use_mode` 并把画面翻上去。代码仍在
+`crates/mojia-comp/src/backend/drm.rs`：
+
+```
+--drm-takeover
+├── DrmManager::new(seat, /* allow_direct_open */ false)   // 必须由 logind 交设备
+├── 选一块"会话授权 + 有已连接输出"的 GPU
+├── DrmDevice::create_surface(crtc, mode, &[connector])
+└── 3 帧：gbm_surface 渲染 → dmabuf → framebuffer_from_dmabuf → PlaneState
+       第 1 帧 commit(allow_modeset=true)；第 2、3 帧 page_flip
+```
+
+屏幕上依次是 **红 → 绿 → 蓝**，每帧 0.9 秒，然后退出（`DrmDevice` 的 Drop 会把
+CRTC 恢复到接管前的状态）。
+
+### 37.1 为什么必须自己的 VT
+
+`DrmManager::new(..., false)` 不允许退化直接打开：`session.open` 被拒绝就直接失败。
+在桌面里跑的输出是：
+
+```
+FAIL no GPU with an active connected output (and session-granted fd)
+     run this on your own VT: Ctrl+Alt+F3, log in, then run again
+```
+
+这正是我们想要的——**不猜、不硬来**。
+
+### 37.2 每帧都新建一块 gbm_surface
+
+正常合成器会复用 back buffer 环（`lock_front_buffer` / `release_buffer` 配对）。
+冒烟测试里"每帧新建一块 surface"是刻意的：省掉释放时序，三次分配的开销可以忽略，
+换来的是一旦失败能立刻定位到是哪一步。
+
+### 37.3 还没做的（第三阶段）
+
+* **vblank 事件**：现在用 `sleep` 等，真后端要靠 `DrmEvent`（不然帧率与刷新率脱钩）。
+* **damage 跟踪**：只重绘脏区，现在是整屏清。
+* **pause/resume**：VT 切走时 `session.pause`（`LibSeatSessionNotifier` 的
+  Enable/Disable 事件），回来时重新 `use_mode` 并整屏重绘。
+* **热插拔**：udev monitor fd 挂到 event loop。
+* **多输出 / 硬件光标 / DPMS**。

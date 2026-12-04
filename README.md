@@ -75,8 +75,9 @@
 - **输入法框架**：`org.mojia.ime.enabled-engines` 决定会话拉起哪些原生引擎；
   设置里列本机已装的 IBus 引擎（只读，需要 ibus-daemon）。**引擎内部偏好仍在
   `mojia-ime-settings`**——系统管框架，引擎管自己
-- **DRM 后端（第一阶段）**：`mojia-comp --drm-check` 只读自检 libseat 会话 + udev 枚举 +
-  DRM/GBM/EGL 初始化 + connector/CRTC/mode（不接管屏幕，可在桌面里直接跑）
+- **DRM 后端（第一/二阶段）**：`mojia-comp --drm-check` 只读自检（libseat 会话 + udev +
+  DRM/GBM/EGL + connector/CRTC/mode，可在桌面里直接跑）；`--drm-takeover` 在自己的 VT 上
+  真的设模式并做页翻转（红/绿/蓝三帧）
 - **DRM 探针**：`cargo run -p mojia-comp --example egl-probe` / `--example drm-probe`
   在不拿 DRM master 的前提下验证 EGL/GLES、KMS 枚举、GBM 分配与渲染目标矩阵
   （本机 NVIDIA 的结论：EGL 可用、`gbm_surface` 渲染链路已跑通，

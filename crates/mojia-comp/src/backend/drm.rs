@@ -25,20 +25,23 @@ use std::sync::Arc;
 use smithay::{
     backend::{
         allocator::gbm::GbmDevice,
-        drm::DrmNode,
+        drm::{DrmDevice, DrmDeviceFd, DrmNode},
         egl::{EGLContext, EGLDisplay},
         renderer::{gles::GlesRenderer, ImportDma},
         session::{libseat::LibSeatSession, Session},
         udev::UdevBackend,
     },
     reexports::{
-        drm::control::{
-            connector::State as ConnectorState,
-            Device as ControlDevice,
+        drm::{
+            control::{
+                connector::{Handle as ConnectorHandle, State as ConnectorState},
+                crtc, Device as ControlDevice, Mode,
+            },
+            Device as DrmDeviceTrait,
         },
-        drm::Device as DrmDeviceTrait,
         rustix::fs::OFlags,
     },
+    utils::DeviceFd,
 };
 
 /// 一颗已经打开的 GPU。
@@ -49,6 +52,9 @@ pub struct Gpu {
     pub path: Option<std::path::PathBuf>,
     #[allow(dead_code)]
     pub gbm: GbmDevice<Arc<OwnedFd>>,
+    /// 只有通过 libseat（logind）拿到设备时才创建：`DrmDevice` 会保存/恢复 CRTC 状态，
+    /// 用"直接打开的只读 fd"创建它，drop 时会因为没权限恢复而报错（踩过）。
+    pub drm: Option<smithay::backend::drm::DrmDevice>,
     pub renderer: GlesRenderer,
     pub outputs: Vec<OutputInfo>,
     /// true = fd 由 libseat（logind）交给我们；false = 自检模式下直接打开的
@@ -63,9 +69,14 @@ impl Gpu {
 
 #[derive(Debug, Clone)]
 pub struct OutputInfo {
+    /// 原始 handle：第二阶段建 DrmSurface / 做页翻转要用
+    pub connector_handle: ConnectorHandle,
+    /// 只有 DRM master 才看得到（非 master 时恒为 None）
+    pub crtc_handle: Option<crtc::Handle>,
+    /// 首选模式（DRM `Mode`，含刷新率）
+    pub mode: Option<Mode>,
     pub connector: String,
     pub connected: bool,
-    /// 只有 DRM master 才看得到（非 master 时恒为 None）
     pub crtc: Option<String>,
     pub preferred: Option<String>,
     pub modes: usize,
@@ -137,7 +148,24 @@ impl DrmManager {
 
         let node = DrmNode::from_path(path)
             .map_err(|err| format!("{} 不是 DRM 节点：{err}", path.display()))?;
-        Ok(Gpu { node, path: Some(path.to_path_buf()), gbm, renderer, outputs, via_session })
+
+        // 只有会话授权时才建 DrmDevice：它会保存/恢复 CRTC 状态，drop 时需要 master 权限
+        let drm = if via_session {
+            let drm_fd = DrmDeviceFd::new(DeviceFd::from(
+                fd.try_clone().map_err(|err| format!("dup 设备 fd 失败：{err}"))?,
+            ));
+            match DrmDevice::new(drm_fd, false) {
+                Ok((device, _notifier)) => Some(device),
+                Err(err) => {
+                    tracing::warn!(%err, "DrmDevice 初始化失败（继续只做查询）");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        Ok(Gpu { node, path: Some(path.to_path_buf()), gbm, renderer, drm, outputs, via_session })
     }
 
     #[allow(dead_code)]
@@ -178,6 +206,9 @@ fn read_outputs(card: &Card) -> Vec<OutputInfo> {
             .first()
             .map(|mode| format!("{}x{}@{}", mode.size().0, mode.size().1, mode.vrefresh()));
         outputs.push(OutputInfo {
+            connector_handle: handle,
+            crtc_handle: current_crtc_handle(card, info.current_encoder()),
+            mode: info.modes().first().copied(),
             connector: format!("{:?}", info.interface()),
             connected: info.state() == ConnectorState::Connected,
             crtc,
@@ -192,14 +223,255 @@ fn read_outputs(card: &Card) -> Vec<OutputInfo> {
     outputs
 }
 
+fn current_crtc_handle(
+    card: &Card,
+    encoder: Option<smithay::reexports::drm::control::encoder::Handle>,
+) -> Option<crtc::Handle> {
+    let encoder = encoder?;
+    card.get_encoder(encoder).ok()?.crtc()
+}
+
 fn current_crtc(
     card: &Card,
     encoder: Option<smithay::reexports::drm::control::encoder::Handle>,
 ) -> Option<String> {
-    let encoder = encoder?;
-    let info = card.get_encoder(encoder).ok()?;
     // 非 master 时这里恒为 None（内核只对 master 报告），所以 `-` 是正常结果
-    info.crtc().map(|crtc| format!("{crtc:?}"))
+    current_crtc_handle(card, encoder).map(|crtc| format!("{crtc:?}"))
+}
+
+/// 第二阶段：**真的接管一个输出**（`use_mode` + 页翻转）。
+///
+/// 必须在自己的 VT 上跑（设备要由 logind 交给我们），并且会**暂时占满整屏**：
+/// 依次显示 红 → 绿 → 蓝，每帧约 0.9 秒，然后退出。
+///
+/// 渲染用的是 §33/§34 验证过的路径：`gbm_surface` + EGL window surface，
+/// 拿到的 dmabuf 通过 `framebuffer_from_dmabuf` 变成 KMS framebuffer 再交给 CRTC。
+pub fn takeover(seat: &str) -> Result<(), String> {
+    println!("== DRM takeover test: modeset + page flip (needs its own VT) ==\n");
+
+    let mut manager = DrmManager::new(seat, false)?;
+    println!("OK   libseat session ready (seat = {seat})");
+
+    // 找一块"有会话授权 + 有已连接输出"的 GPU
+    let mut picked = None;
+    let mut ids: Vec<u64> = manager.devices.keys().copied().collect();
+    ids.sort_unstable();
+    for id in ids {
+        let Some(gpu) = manager.devices.get_mut(&id) else { continue };
+        if gpu.drm.is_none() {
+            continue;
+        }
+        let has_output = gpu
+            .outputs
+            .iter()
+            .any(|output| output.connected && output.crtc_handle.is_some() && output.mode.is_some());
+        if has_output {
+            picked = Some(id);
+            break;
+        }
+    }
+    let Some(id) = picked else {
+        println!("FAIL no GPU with an active connected output (and session-granted fd)");
+        println!("     run this on your own VT: Ctrl+Alt+F3, log in, then run again");
+        return Ok(());
+    };
+
+    // 把需要的东西拿出来（避免同时借用 manager 与 renderer）
+    let gpu = manager.devices.get_mut(&id).ok_or("GPU 消失了")?;
+    let output = gpu
+        .outputs
+        .iter()
+        .find(|output| output.connected && output.crtc_handle.is_some() && output.mode.is_some())
+        .ok_or("找不到已连接输出")?
+        .clone();
+    let crtc = output.crtc_handle.ok_or("没有 CRTC")?;
+    let mode = output.mode.ok_or("没有模式")?;
+    let (width, height) = mode.size();
+    println!(
+        "OK   output: {} crtc={crtc:?} mode={}x{}@{}",
+        output.connector,
+        width,
+        height,
+        mode.vrefresh()
+    );
+
+    // 先把 DrmDevice 取出来（它和 gpu 的其他字段要同时可变借用），结束时放回去，
+    // 好让它的 Drop 恢复 CRTC 状态
+    let mut drm_device = gpu.drm.take().ok_or("GPU 没有 DrmDevice（会话没授权？）")?;
+    let surface = drm_device
+        .create_surface(crtc, mode, &[output.connector_handle])
+        .map_err(|err| format!("create_surface 失败：{err}"))?;
+    println!("OK   DrmSurface created (plane {:?})", surface.plane());
+
+    // 三块缓冲，各画一种颜色：避免 lock_front_buffer 的释放时序问题
+    let colors: [(&str, [f32; 4]); 3] = [
+        ("RED", [0.85, 0.10, 0.10, 1.0]),
+        ("GREEN", [0.10, 0.70, 0.20, 1.0]),
+        ("BLUE", [0.15, 0.25, 0.85, 1.0]),
+    ];
+
+    let mut flipped_once = false;
+    for (name, color) in colors {
+        let dmabuf = match render_to_dmabuf(gpu, (width, height), color) {
+            Ok(dmabuf) => dmabuf,
+            Err(err) => {
+                println!("FAIL render to dmabuf: {err}");
+                return Ok(());
+            }
+        };
+        let framebuffer = match smithay::backend::drm::gbm::framebuffer_from_dmabuf(
+            drm_device.device_fd(),
+            &gpu.gbm,
+            &dmabuf,
+            true,
+            true,
+        ) {
+            Ok(framebuffer) => framebuffer,
+            Err(err) => {
+                println!("FAIL framebuffer_from_dmabuf: {err}");
+                return Ok(());
+            }
+        };
+
+        let plane = smithay::backend::drm::PlaneState {
+            handle: surface.plane(),
+            config: Some(smithay::backend::drm::PlaneConfig {
+                src: smithay::utils::Rectangle::from_size(smithay::utils::Size::<
+                    f64,
+                    smithay::utils::Buffer,
+                >::from((
+                    f64::from(width), f64::from(height)
+                ))),
+                dst: smithay::utils::Rectangle::from_size(smithay::utils::Size::<
+                    i32,
+                    smithay::utils::Physical,
+                >::from((
+                    i32::from(width), i32::from(height)
+                ))),
+                transform: smithay::utils::Transform::Normal,
+                alpha: 1.0,
+                damage_clips: None,
+                fb: *framebuffer.as_ref(),
+                fence: None,
+            }),
+        };
+
+        let result = if flipped_once {
+            surface.page_flip([plane], true)
+        } else {
+            surface.commit([plane], true)
+        };
+        match result {
+            Ok(()) => {
+                println!("OK   {} {} ({width}x{height})", if flipped_once { "page_flip" } else { "modeset+commit" }, name);
+                flipped_once = true;
+            }
+            Err(err) => {
+                println!("FAIL commit/page_flip {}: {err}", name);
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(900));
+    }
+
+    // 放回去：DrmDevice 的 Drop 会把 CRTC 恢复到我们接管之前的状态
+    gpu.drm = Some(drm_device);
+
+    println!("\nDone. Press Ctrl+Alt+F2 to go back to the desktop.");
+    Ok(())
+}
+
+/// 用 gbm_surface + EGL window surface 渲染一帧纯色，返回可上屏的 dmabuf。
+fn render_to_dmabuf(
+    gpu: &mut Gpu,
+    (width, height): (u16, u16),
+    color: [f32; 4],
+) -> Result<smithay::backend::allocator::dmabuf::Dmabuf, String> {
+    use smithay::{
+        backend::{
+            allocator::{dmabuf::AsDmabuf, gbm::GbmBuffer, gbm::GbmBufferFlags},
+            egl::{native::EGLNativeSurface, EGLSurface},
+            renderer::{Bind, Frame, Renderer},
+        },
+        reexports::gbm::{self, AsRaw},
+        utils::{Physical, Rectangle, Size, Transform},
+    };
+
+    struct Wrap(Arc<gbm::Surface<()>>);
+    unsafe impl EGLNativeSurface for Wrap {
+        unsafe fn create(
+            &self,
+            display: &std::sync::Arc<smithay::backend::egl::display::EGLDisplayHandle>,
+            config: smithay::backend::egl::ffi::egl::types::EGLConfig,
+        ) -> Result<*const std::ffi::c_void, smithay::backend::egl::EGLError> {
+            let surface = unsafe {
+                smithay::backend::egl::ffi::egl::CreatePlatformWindowSurfaceEXT(
+                    display.handle,
+                    config,
+                    self.0.as_raw() as *mut std::ffi::c_void,
+                    std::ptr::null(),
+                )
+            };
+            if surface.is_null() {
+                return Err(smithay::backend::egl::EGLError::BadSurface);
+            }
+            Ok(surface)
+        }
+    }
+
+    let gbm_surface = Arc::new(
+        gpu.gbm
+            .create_surface::<()>(
+                u32::from(width),
+                u32::from(height),
+                gbm::Format::Argb8888,
+                GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+            )
+            .map_err(|err| format!("创建 gbm_surface 失败：{err}"))?,
+    );
+
+    // EGLDisplay 在 Gpu 里已经建好；这里只需要 surface，绑定用的是同一个 context 的 config
+    let egl_context = gpu.renderer.egl_context();
+    let pixel_format = egl_context.pixel_format().ok_or("EGL context 没有 pixel format")?;
+    let config = egl_context.config_id();
+
+    let mut egl_surface = unsafe {
+        EGLSurface::new(
+            gpu.renderer.egl_context().display(),
+            pixel_format,
+            config,
+            Wrap(gbm_surface.clone()),
+        )
+    }
+    .map_err(|err| format!("EGLSurface 失败：{err}"))?;
+
+    let size: Size<i32, Physical> = (i32::from(width), i32::from(height)).into();
+    {
+        let mut target =
+            gpu.renderer.bind(&mut egl_surface).map_err(|err| format!("bind 失败：{err}"))?;
+        let mut frame = gpu
+            .renderer
+            .render(&mut target, size, Transform::Normal)
+            .map_err(|err| format!("render 失败：{err}"))?;
+        frame
+            .clear(
+                smithay::backend::renderer::Color32F::new(color[0], color[1], color[2], color[3]),
+                &[Rectangle::from_size(size)],
+            )
+            .map_err(|err| format!("clear 失败：{err}"))?;
+        frame
+            .finish()
+            .map_err(|err| format!("finish 失败：{err}"))?
+            .wait()
+            .map_err(|err| format!("wait 失败：{err}"))?;
+    }
+    egl_surface.swap_buffers(None).map_err(|err| format!("swap_buffers 失败：{err}"))?;
+
+    // SAFETY: 刚 swap 过；这块 surface 由本函数独占
+    let bo = unsafe { gbm_surface.lock_front_buffer() }
+        .map_err(|err| format!("lock_front_buffer 失败：{err}"))?;
+    let buffer = GbmBuffer::from_bo(bo, true);
+    buffer.export().map_err(|err| format!("导出 dmabuf 失败：{err}"))
 }
 
 /// `--drm-check`：只报告，不改状态。输出 **ASCII only**（会跑在控制台上）。
