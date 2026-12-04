@@ -102,19 +102,38 @@ fn main() -> Result<(), Box<dyn Error>> {
     // （注册只增不减），要么在回调里拿不到可变的 Timer 本身。
     // 一个每秒醒一次的线程 + channel 最直白，代价可以忽略（每秒几微秒）。
     let (tick_tx, tick_rx) = smithay::reexports::calloop::channel::channel::<()>();
+    // 主循环心跳：事件循环如果被某个阻塞调用卡住（DRM 上见过整整 32 秒一条日志
+    // 都没有），从**另一个线程**报出来 —— 否则日志里只有一段空白，什么也证明不了。
+    let heartbeat = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let beat_for_loop = heartbeat.clone();
+    let beat_for_watchdog = heartbeat.clone();
+    let started = std::time::Instant::now();
     std::thread::Builder::new()
         .name("mojia-idle-tick".into())
-        .spawn(move || loop {
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            if tick_tx.send(()).is_err() {
-                break;
+        .spawn(move || {
+            let mut reported = 0u64;
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                if tick_tx.send(()).is_err() {
+                    break;
+                }
+                let beat = beat_for_watchdog.load(std::sync::atomic::Ordering::Relaxed);
+                let stalled_ms = started.elapsed().as_millis() as u64 - beat;
+                if stalled_ms > 2000 && stalled_ms / 2000 > reported {
+                    reported = stalled_ms / 2000;
+                    warn!(stalled_ms, "主循环卡住了（这段日志空白就是它）");
+                }
             }
         })
         .ok();
     event_loop
         .handle()
-        .insert_source(tick_rx, |event, _, state: &mut Mojia| {
+        .insert_source(tick_rx, move |event, _, state: &mut Mojia| {
             if let smithay::reexports::calloop::channel::Event::Msg(()) = event {
+                beat_for_loop.store(
+                    started.elapsed().as_millis() as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
                 state.check_idle();
                 state.debug_pointer_tick();
             }

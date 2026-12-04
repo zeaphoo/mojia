@@ -928,6 +928,9 @@ struct DrmRuntime {
     flipped: bool,
     /// 已提交的帧数（每 60 帧打一条 info，方便判断"帧循环有没有在跑"）
     frames: u64,
+    /// 渲染尝试次数（含被 `pending_flip` 挡掉的）：快照用它算帧号，
+    /// 否则同一个 `frames` 会被抓两次（日志里 `frame-90` 出现两遍）
+    renders: u64,
     /// 上一次页翻转还没完成（KMS 一次只能有一个 in-flight flip，
     /// 抢着提交会 `Device or resource busy`）
     pending_flip: bool,
@@ -986,8 +989,8 @@ impl DrmRuntime {
         if self.source.is_paused() {
             return Ok(());
         }
-        // 快照（`MOJIA_DRM_SNAPSHOT`）：自己看帧，别让用户描述屏幕
-        if let Some(path) = crate::backend::snapshot_path(self.frames) {
+        // 快照：自己看帧，别让用户描述屏幕
+        if let Some(path) = crate::backend::snapshot_path(self.renders) {
             match self.snapshot(state, &path) {
                 Ok(()) => tracing::info!(path = %path.display(), "快照已保存"),
                 Err(err) => tracing::warn!(%err, "快照失败"),
@@ -999,6 +1002,7 @@ impl DrmRuntime {
         if self.pending_flip {
             return Ok(());
         }
+        self.renders += 1;
 
         let output = self.output.clone();
         let output_geo = state
@@ -1036,6 +1040,7 @@ impl DrmRuntime {
             custom,
         );
 
+        let t_render = std::time::Instant::now();
         // SAFETY: 主线程独占这个 context
         unsafe {
             self.renderer
@@ -1055,6 +1060,9 @@ impl DrmRuntime {
                 .map_err(|err| format!("渲染失败：{err}"))?;
             result.sync.wait().map_err(|err| format!("等待渲染完成失败：{err}"))?;
         }
+
+        let render_ms = t_render.elapsed().as_millis();
+        let t_swap = std::time::Instant::now();
 
         // swap 之前再确认一次 current（finish 里的 cleanup 可能切走，§42/§43）
         // SAFETY: 同上
@@ -1082,6 +1090,9 @@ impl DrmRuntime {
             true,
         )
         .map_err(|err| format!("framebuffer_from_dmabuf 失败：{err}"))?;
+
+        let swap_ms = t_swap.elapsed().as_millis();
+        let t_flip = std::time::Instant::now();
 
         let (width, height) = self.size;
         let plane = smithay::backend::drm::PlaneState {
@@ -1135,15 +1146,29 @@ impl DrmRuntime {
         state.space.refresh();
         state.popups.cleanup();
 
+        let flip_ms = t_flip.elapsed().as_millis();
+        // 一帧超过 100ms 就报：DRM 上"卡好几秒"必须先知道卡在哪一段
+        // （渲染 / swap / 提交页翻转）。正常应该只有几毫秒。
+        if render_ms + swap_ms + flip_ms > 100 {
+            tracing::warn!(render_ms, swap_ms, flip_ms, "这一帧很慢");
+        }
+
         self.pending_flip = true;
         self.frames += 1;
         if self.flipped {
             if self.frames.is_multiple_of(60) {
+                let pointer = state
+                    .seat
+                    .get_pointer()
+                    .map(|pointer| pointer.current_location())
+                    .unwrap_or_default();
                 tracing::info!(
                     frames = self.frames,
+                    renders = self.renders,
                     width,
                     height,
                     cursor_elements = self.last_cursor_elements,
+                    pointer = ?(pointer.x, pointer.y),
                     "帧循环在跑"
                 );
             }
@@ -1444,6 +1469,7 @@ pub fn init(
         damage,
         flipped: false,
         frames: 0,
+        renders: 0,
         pending_flip: false,
         last_error_at: std::time::Instant::now(),
         last_cursor_elements: 0,

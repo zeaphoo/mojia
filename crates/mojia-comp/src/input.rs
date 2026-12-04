@@ -212,11 +212,13 @@ impl Mojia {
             self.mark_dirty();
         }
 
-        // Dock 自动隐藏：贴到下边缘就唤出，离开就按策略收起
-        if self.reveal_dock_if_needed(convert::point_to_mj(location.to_i32_round())) {
-            // 唤出这一次移动不再往下传（否则会把焦点从 Dock 上抢走）
-            return;
-        }
+        // Dock 自动隐藏：贴到下边缘就唤出，离开就按策略收起。
+        //
+        // **注意别在这里 return**：以前写成"唤出这一次移动不再往下传"，结果指针
+        // 位置再也不会更新 —— 光标卡在屏幕底部不动、点击用的是旧坐标（点 Dock
+        // 变成点桌面），用户看到的就是"光标在下面、点不动"，而且因为没 mark_dirty，
+        // 整屏也不再重绘。
+        self.reveal_dock_if_needed(convert::point_to_mj(location.to_i32_round()));
 
         // Overview 里正在拖动缩略图：只更新位置，不转发给客户端
         if self.overview_drag.is_some() {
@@ -326,9 +328,9 @@ impl Mojia {
         {
             self.mark_dirty();
         }
-        if self.reveal_dock_if_needed(convert::point_to_mj(location.to_i32_round())) {
-            return;
-        }
+        // 见绝对位移那边的注释：这里也必须**只做副作用，不 return**。
+        // 这条路径是 DRM（真实鼠标）走的，踩中的表现就是"光标卡在底部、点 Dock 没用"。
+        self.reveal_dock_if_needed(convert::point_to_mj(location.to_i32_round()));
         if self.overview_drag.is_some() {
             self.update_overview_drag(convert::point_to_mj(location.to_i32_round()));
             return;

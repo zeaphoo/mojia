@@ -170,6 +170,15 @@ where
                     scale,
                     1.0,
                 );
+                // "窗口在 space 里但屏幕上看不见"时，这一条能一眼分辨是
+                // 位置不对、尺寸是 0，还是客户端根本没提交 buffer（elements=0）。
+                tracing::debug!(
+                    ?location,
+                    w = actual.w,
+                    h = actual.h,
+                    elements = rendered.len(),
+                    "渲染窗口"
+                );
                 elements.extend(rendered.into_iter().map(SceneElement::Surface));
             }
             Some(target) => {
