@@ -44,6 +44,15 @@ use smithay::{
     utils::DeviceFd,
 };
 
+/// 怎么拿设备 fd。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenMode {
+    /// 只允许 libseat（logind）交设备——真后端最终要这样。
+    Session,
+    /// 先试 libseat，拿不到/当不了 master 就退化成直接打开（自检与冒烟测试用）。
+    SessionThenDirect,
+}
+
 /// 一颗已经打开的 GPU。
 pub struct Gpu {
     /// DRM 设备的身份（第二阶段建 Output 要用）
@@ -57,8 +66,10 @@ pub struct Gpu {
     pub drm: Option<smithay::backend::drm::DrmDevice>,
     pub renderer: GlesRenderer,
     pub outputs: Vec<OutputInfo>,
-    /// true = fd 由 libseat（logind）交给我们；false = 自检模式下直接打开的
+    /// true = fd 由 libseat（logind）交给我们；false = 直接打开的
     pub via_session: bool,
+    /// 我们是不是这块卡的 DRM master（改状态的前提）
+    pub master: bool,
 }
 
 impl Gpu {
@@ -85,6 +96,10 @@ pub struct OutputInfo {
 /// 会话 + 设备集合。
 pub struct DrmManager {
     session: LibSeatSession,
+    /// **必须持有**：libseat 通过它投递 Enable/Disable（VT 切换）。
+    /// 第二阶段先只是拿着，第三阶段把它插进 event loop 处理 pause/resume。
+    #[allow(dead_code)]
+    notifier: smithay::backend::session::libseat::LibSeatSessionNotifier,
     udev: UdevBackend,
     devices: HashMap<u64, Gpu>,
 }
@@ -94,16 +109,16 @@ impl DrmManager {
     ///
     /// `allow_direct_open`：自检模式用。logind 会把 `TakeDevice` 拒掉（X 正占着设备），
     /// 这时退化成"直接打开一颗只读够用的 fd"——**只够查询**，接管输出时必须由会话交设备。
-    pub fn new(seat: &str, allow_direct_open: bool) -> Result<Self, String> {
-        let (session, _notifier) = LibSeatSession::new()
+    pub fn new(seat: &str, mode: OpenMode) -> Result<Self, String> {
+        let (session, notifier) = LibSeatSession::new()
             .map_err(|err| format!("libseat 会话创建失败（没有 logind？）：{err}"))?;
         let udev = UdevBackend::new(seat).map_err(|err| format!("udev 后端创建失败：{err}"))?;
 
-        let mut manager = DrmManager { session, udev, devices: HashMap::new() };
+        let mut manager = DrmManager { session, notifier, udev, devices: HashMap::new() };
         let paths: Vec<(u64, std::path::PathBuf)> =
             manager.udev.device_list().map(|(id, path)| (id, path.to_path_buf())).collect();
         for (id, path) in paths {
-            match manager.open_gpu(&path, allow_direct_open) {
+            match manager.open_gpu(&path, mode) {
                 Ok(gpu) => {
                     manager.devices.insert(id, gpu);
                 }
@@ -113,13 +128,18 @@ impl DrmManager {
         Ok(manager)
     }
 
-    fn open_gpu(&mut self, path: &std::path::Path, allow_direct_open: bool) -> Result<Gpu, String> {
+    fn open_gpu(&mut self, path: &std::path::Path, mode: OpenMode) -> Result<Gpu, String> {
+        let mut notes: Vec<String> = Vec::new();
+
+        // 1) 先走会话
         let mut via_session = true;
-        let fd: OwnedFd = match self.session.open(path, OFlags::RDWR | OFlags::CLOEXEC) {
+        let mut fd = match self.session.open(path, OFlags::RDWR | OFlags::CLOEXEC) {
             Ok(fd) => fd,
-            Err(err) if allow_direct_open => {
-                tracing::warn!(%err, "会话拒绝打开设备，自检退化为直接打开（仅够查询）");
-                via_session = false;
+            Err(err) => {
+                notes.push(format!("libseat open failed: {err}"));
+                if mode == OpenMode::Session {
+                    return Err(format!("会话打不开设备：{err}"));
+                }
                 std::fs::OpenOptions::new()
                     .read(true)
                     .write(true)
@@ -127,14 +147,42 @@ impl DrmManager {
                     .map(OwnedFd::from)
                     .map_err(|err| format!("直接打开也失败：{err}"))?
             }
-            Err(err) => return Err(format!("会话打不开设备：{err}")),
         };
 
-        // 读输出拓扑要在把 fd 交给 GBM 之前做（用一份 dup 的 fd）
-        let outputs = fd
-            .try_clone()
-            .map(|clone| read_outputs(&Card(clone)))
-            .unwrap_or_default();
+        // 2) 试着当 master（dup 的 fd 共享同一个 file description，所以拿到的就是这份 fd 的 master）
+        let mut master = match acquire_master(&fd) {
+            Ok(()) => true,
+            Err(err) => {
+                notes.push(format!("master on session fd failed: {err}"));
+                false
+            }
+        };
+
+        // 3) 拿不到 master 且允许回退 → 直接打开再试一次（ACL 允许：活动会话的用户有 rw）
+        if !master && mode == OpenMode::SessionThenDirect {
+            match std::fs::OpenOptions::new().read(true).write(true).open(path) {
+                Ok(file) => {
+                    let direct: OwnedFd = OwnedFd::from(file);
+                    match acquire_master(&direct) {
+                        Ok(()) => {
+                            fd = direct;
+                            via_session = false;
+                            master = true;
+                            notes.push("direct fd became master".into());
+                        }
+                        Err(err) => notes.push(format!("master on direct fd failed: {err}")),
+                    }
+                }
+                Err(err) => notes.push(format!("direct open failed: {err}")),
+            }
+        }
+
+        for note in &notes {
+            tracing::debug!(path = %path.display(), %note, "DRM 打开过程");
+        }
+
+        // 4) 读输出拓扑（用一份独立 fd，别动主 fd 的状态）
+        let outputs = fd.try_clone().map(|clone| read_outputs(&Card(clone))).unwrap_or_default();
 
         let fd = Arc::new(fd);
         let gbm =
@@ -142,15 +190,36 @@ impl DrmManager {
         // SAFETY: 主线程独占；gbm 与 display 都挂在这个 Gpu 里，display 先 drop
         let display = unsafe { EGLDisplay::new(gbm.clone()) }
             .map_err(|err| format!("EGLDisplay(GBM) 失败：{err}"))?;
-        let context = EGLContext::new(&display).map_err(|err| format!("EGLContext 失败：{err}"))?;
+        // **必须用 new_with_config**：`EGLContext::new` 选出的 config 可能没有
+        // EGL_WINDOW_BIT，后来建 window surface 会失败（EGL_BAD_CONFIG 0x3005），
+        // 而且 `pixel_format()` 会是 None（docs/22 §34 踩过）。
+        let gl_attributes = smithay::backend::egl::context::GlAttributes {
+            version: (3, 0),
+            profile: None,
+            debug: false,
+            vsync: false,
+        };
+        let context = EGLContext::new_with_config(
+            &display,
+            gl_attributes,
+            smithay::backend::egl::context::PixelFormatRequirements::_10_bit(),
+        )
+        .or_else(|_| {
+            EGLContext::new_with_config(
+                &display,
+                gl_attributes,
+                smithay::backend::egl::context::PixelFormatRequirements::_8_bit(),
+            )
+        })
+        .map_err(|err| format!("EGLContext 失败：{err}"))?;
         let renderer = unsafe { GlesRenderer::new(context) }
             .map_err(|err| format!("GlesRenderer 失败：{err}"))?;
 
         let node = DrmNode::from_path(path)
             .map_err(|err| format!("{} 不是 DRM 节点：{err}", path.display()))?;
 
-        // 只有会话授权时才建 DrmDevice：它会保存/恢复 CRTC 状态，drop 时需要 master 权限
-        let drm = if via_session {
+        // 5) DrmDevice（能改状态的那个）：只有 master 才建，否则它的 Drop 会报权限错误
+        let drm = if master {
             let drm_fd = DrmDeviceFd::new(DeviceFd::from(
                 fd.try_clone().map_err(|err| format!("dup 设备 fd 失败：{err}"))?,
             ));
@@ -165,7 +234,16 @@ impl DrmManager {
             None
         };
 
-        Ok(Gpu { node, path: Some(path.to_path_buf()), gbm, renderer, drm, outputs, via_session })
+        Ok(Gpu {
+            node,
+            path: Some(path.to_path_buf()),
+            gbm,
+            renderer,
+            drm,
+            outputs,
+            via_session,
+            master,
+        })
     }
 
     #[allow(dead_code)]
@@ -181,6 +259,18 @@ impl DrmManager {
     #[allow(dead_code)]
     pub fn udev(&self) -> &UdevBackend {
         &self.udev
+    }
+}
+
+/// 试着让这份 fd 成为 DRM master（dup 出来的 fd 共享同一个 file description，
+/// 所以成功之后原 fd 也就是 master 了）。
+fn acquire_master(fd: &OwnedFd) -> Result<(), String> {
+    match fd.try_clone() {
+        Ok(clone) => {
+            let card = Card(clone);
+            card.acquire_master_lock().map_err(|err| err.to_string())
+        }
+        Err(err) => Err(format!("dup 失败：{err}")),
     }
 }
 
@@ -249,7 +339,7 @@ fn current_crtc(
 pub fn takeover(seat: &str) -> Result<(), String> {
     println!("== DRM takeover test: modeset + page flip (needs its own VT) ==\n");
 
-    let mut manager = DrmManager::new(seat, false)?;
+    let mut manager = DrmManager::new(seat, OpenMode::SessionThenDirect)?;
     println!("OK   libseat session ready (seat = {seat})");
 
     // 找一块"有会话授权 + 有已连接输出"的 GPU
@@ -258,7 +348,7 @@ pub fn takeover(seat: &str) -> Result<(), String> {
     ids.sort_unstable();
     for id in ids {
         let Some(gpu) = manager.devices.get_mut(&id) else { continue };
-        if gpu.drm.is_none() {
+        if gpu.drm.is_none() || !gpu.master {
             continue;
         }
         let has_output = gpu
@@ -271,8 +361,27 @@ pub fn takeover(seat: &str) -> Result<(), String> {
         }
     }
     let Some(id) = picked else {
-        println!("FAIL no GPU with an active connected output (and session-granted fd)");
-        println!("     run this on your own VT: Ctrl+Alt+F3, log in, then run again");
+        println!("FAIL no GPU ready for takeover. Details:");
+        let mut ids: Vec<u64> = manager.devices.keys().copied().collect();
+        ids.sort_unstable();
+        for id in &ids {
+            let Some(gpu) = manager.devices.get(id) else { continue };
+            let connected =
+                gpu.outputs.iter().filter(|output| output.connected).count();
+            println!(
+                "  GPU {id}: via={} master={} drm_device={} connected_outputs={connected}",
+                if gpu.via_session { "libseat" } else { "direct" },
+                gpu.master,
+                gpu.drm.is_some()
+            );
+        }
+        if ids.is_empty() {
+            println!("  (no GPU could be opened at all)");
+        }
+        println!();
+        println!("  hint 1: run on your own VT (Ctrl+Alt+F3, log in) - not inside the desktop");
+        println!("  hint 2: do NOT use sudo - logind gives the device to the session, not to root");
+        println!("  hint 3: if master=false everywhere, X may still hold it; switch VT again");
         return Ok(());
     };
 
@@ -288,6 +397,11 @@ pub fn takeover(seat: &str) -> Result<(), String> {
     let mode = output.mode.ok_or("没有模式")?;
     let (width, height) = mode.size();
     println!(
+        "OK   device: {} fd, master={}",
+        if gpu.via_session { "libseat" } else { "direct" },
+        gpu.master
+    );
+    println!(
         "OK   output: {} crtc={crtc:?} mode={}x{}@{}",
         output.connector,
         width,
@@ -298,6 +412,11 @@ pub fn takeover(seat: &str) -> Result<(), String> {
     // 先把 DrmDevice 取出来（它和 gpu 的其他字段要同时可变借用），结束时放回去，
     // 好让它的 Drop 恢复 CRTC 状态
     let mut drm_device = gpu.drm.take().ok_or("GPU 没有 DrmDevice（会话没授权？）")?;
+    // DrmDeviceFd::new 已经试过拿 master；这里只报告我们看到的 pixel format 是否可用
+    println!(
+        "     renderer pixel format = {:?}",
+        gpu.renderer.egl_context().pixel_format().map(|format| format.color_bits)
+    );
     let surface = drm_device
         .create_surface(crtc, mode, &[output.connector_handle])
         .map_err(|err| format!("create_surface 失败：{err}"))?;
@@ -478,7 +597,7 @@ fn render_to_dmabuf(
 pub fn check(seat: &str) -> Result<(), String> {
     println!("== DRM backend self-check (read-only: no modeset, no page flip) ==\n");
 
-    let manager = DrmManager::new(seat, true)?;
+    let manager = DrmManager::new(seat, OpenMode::SessionThenDirect)?;
     println!("OK   libseat session ready (seat = {seat})");
 
     let mut gpus = 0;
@@ -494,8 +613,9 @@ pub fn check(seat: &str) -> Result<(), String> {
             gpu.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "?".into())
         );
         println!(
-            "  opened via {} · EGL/GLES ready · {} dmabuf formats",
-            if gpu.via_session { "libseat" } else { "direct fd (check mode)" },
+            "  opened via {} · master={} · EGL/GLES ready · {} dmabuf formats",
+            if gpu.via_session { "libseat" } else { "direct fd" },
+            gpu.master,
             gpu.dmabuf_format_count()
         );
         for output in &gpu.outputs {

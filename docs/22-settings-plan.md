@@ -1744,3 +1744,61 @@ FAIL no GPU with an active connected output (and session-granted fd)
   Enable/Disable 事件），回来时重新 `use_mode` 并整屏重绘。
 * **热插拔**：udev monitor fd 挂到 event loop。
 * **多输出 / 硬件光标 / DPMS**。
+
+---
+
+## 38. DRM 第二阶段：第一次上机的结果与修的两处
+
+第一次在 tty3 上跑 `--drm-takeover` 的结果：
+
+```
+WARN smithay::backend::drm::device::fd: Unable to become drm master, assuming unprivileged mode
+OK   output: HDMIA crtc=crtc::Handle(63) mode=3840x2160@60
+OK   DrmSurface created (plane::Handle(52))
+FAIL render to dmabuf: EGL context 没有 pixel format
+WARN Unable to clear state: Failed to commit on clear_state (Permission denied)
+ERROR Failed to restore previous state. Error: Permission denied
+```
+
+两个问题，一个是我这边的 bug，一个是环境/权限：
+
+### 38.1 已修：EGL context 没有 pixel format
+
+`open_gpu` 里用的是 `EGLContext::new(&display)`——它选出来的 config 可能**没有
+`EGL_WINDOW_BIT`**，于是：
+
+* `pixel_format()` 返回 `None` → 建 window surface 拿不到参数（直接报错）；
+* 就算绕过去，`eglCreateWindowSurface` 也会 `EGL_BAD_CONFIG`（§34 踩过同样的坑）。
+
+改成和 `drm-probe` 一致：`new_with_config(..., PixelFormatRequirements::_10_bit())`，
+失败退 `_8_bit()`。**同一个坑踩了两次，这次把它写进了代码注释。**
+
+### 38.2 待查：`Unable to become drm master`
+
+即使在自己的 VT 上（而且 `sudo` 也一样），`drmSetMaster` 仍然失败，
+随后 `DrmSurface` 的 clear/commit 全部 `Permission denied`，Drop 时的 restore 也失败。
+
+现在 `--drm-takeover` 不再盲目往下走，而是把每块 GPU 的状态打出来：
+
+```
+FAIL no GPU ready for takeover. Details:
+  GPU 57857: via=libseat master=false drm_device=false connected_outputs=1
+
+  hint 1: run on your own VT (Ctrl+Alt+F3, log in) - not inside the desktop
+  hint 2: do NOT use sudo - logind gives the device to the session, not to root
+  hint 3: if master=false everywhere, X may still hold it; switch VT again
+```
+
+并且 `open_gpu` 里现在会**自己先试一次 `drmSetMaster`**（用 dup 的 fd，成功即共享同一
+file description）：
+* 成功 → 建 `DrmDevice`，`master=true`，可以接管；
+* 失败 → 若允许回退，直接 `open()` 再试一次；都不行就记下原因（`tracing::debug`）。
+
+这样下次运行的输出就能区分"会话给的 fd 不被信任"和"整台机器上此刻没人能当 master"。
+
+### 38.3 经验
+
+* `DrmDevice` **只在 master 时创建**：它是唯一会保存/恢复 CRTC 状态的东西，
+  用非 master 的 fd 建它，Drop 时一定报 `Permission denied`（这次的两个 ERROR 就是它）。
+* 诊断信息要一次打全（fd 来源、master、drm_device、已连接输出数 + 三条 hint），
+  否则用户要往返好几次才能定位（这次就跑了两趟）。
