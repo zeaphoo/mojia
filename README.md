@@ -41,6 +41,7 @@
 | [docs/21-web-browser-plan.md](docs/21-web-browser-plan.md) | **浏览器（mojia-web）规划**：WebKitGTK 6.0 + `webkit6 0.6` 绑定（本机已端到端跑通）、横排标签 + 标签组 + 平铺分屏、core/engine/ui 分层、W0–W6 里程碑、风险与性能预算 |
 | [docs/20-file-manager-plan.md](docs/20-file-manager-plan.md) | **文件管理器（mojia-files）**：规划 + F0–F5 落地记录（gio 只在 core、Nautilus 46 实测对照、操作安全规则与“怎么安全地测”、桌面集成） |
 | [docs/22-settings-plan.md](docs/22-settings-plan.md) | **设置中心（mojia-settings）规划**：命名（settings 而不是 config/controls）、与 Shell/Quick Settings 的三面边界、两层真源（dconf vs 应用 TOML）、schema 清单、pane 清单与 S0–S4 里程碑；**磁盘/字体/输入法不再各自成小工具，都变成 pane** |
+| [docs/23-greeter-plan.md](docs/23-greeter-plan.md) | **登录管理器（mojia-greeter）**：Wayland 时代「DM」被拆成三段、为什么只写 greeter 而把认证/VT 交给 greetd、greetd 协议与坑、合成器 `--greeter` 模式、DRM/VT 交接、与锁屏的边界、G0–G5 |
 | [docs/ime/README.md](docs/ime/README.md) | **输入法子系统的完整文档**（引擎、词典、配置、两个前端、安装） |
 
 ## 当前状态
@@ -76,8 +77,8 @@
   `mojia-ime-settings`**——系统管框架，引擎管自己
 - **DRM 探针**：`cargo run -p mojia-comp --example egl-probe` / `--example drm-probe`
   在不拿 DRM master 的前提下验证 EGL/GLES、KMS 枚举、GBM 分配与渲染目标矩阵
-  （本机 NVIDIA 的结论：EGL 可用，但 EGLImage renderbuffer 不可用，
-  DRM 后端要走 gbm_surface——见 docs/22 §32/§33）
+  （本机 NVIDIA 的结论：EGL 可用、`gbm_surface` 渲染链路已跑通，
+  但 EGLImage renderbuffer 不可用——DRM 后端按 gbm_surface 写，见 docs/22 §32–§34）
 - **显示器**：`mojia-display` 只读 `/sys/class/drm` + 解析 EDID（厂商/型号/生产周/
   分辨率与刷新率），**不需要 DRM master**，所以不打扰正在跑的会话；夜灯由合成器叠一层暖色
 - **存储**：`mojia-udisks` 把 UDisks2 封装抽出来，顶栏磁盘菜单与设置中心共用；

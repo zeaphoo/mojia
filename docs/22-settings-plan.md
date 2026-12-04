@@ -1523,3 +1523,54 @@ gbm_surface_lock_front_buffer() ──▶ gbm::BufferObject ──▶ dmabuf ─
 | `examples/drm-probe` | GBM + GBM 平台 EGL、scanout 缓冲分配的格式/修饰符矩阵 | 否 |
 
 两个都能在**正在使用的桌面里**随便跑，不影响当前会话——这也是它们存在的意义。
+
+---
+
+## 34. DRM 第二步（续）：gbm_surface 路径跑通了
+
+§33 发现 smithay 的 `Bind<Dmabuf>`（EGLImage renderbuffer）在 NVIDIA 上不可用之后，
+探针里补了一条正解并验证成功：
+
+```
+cargo run -p mojia-comp --example drm-probe
+
+-- 1) gbm_surface → EGL window surface → dmabuf --
+  ✓ 整条链路成功：锁定的前缓冲 1920x1080 · 格式 AR24 · 修饰符 Invalid · 1 个平面
+    渲染目标是驱动自己给的 back buffer（真 GL 表面），不经过 EGLImage
+
+-- 2) 对照：smithay 的 Bind<Dmabuf>（EGLImage renderbuffer）--
+  ✗ AR24/AB24/XR24/XB24 × linear/implicit × 1080p/4K —— 9 个组合全失败（纹理导入都可以）
+  → 这条路在本机不可用，DRM 后端别用 Bind<Dmabuf>
+```
+
+### 34.1 这条链做了什么
+
+| 步骤 | API |
+|---|---|
+| 建 surface | `GbmDevice::create_surface(1920,1080, ARGB8888, RENDERING\|SCANOUT)` |
+| 建 EGL 表面 | 自己实现的 `EGLNativeSurface for gbm::Surface`（~20 行 unsafe） |
+| 渲染 | `renderer.bind(&mut egl_surface)` → `render` → `clear` → `finish/wait` |
+| 提交 | `EGLSurface::swap_buffers(None)` |
+| 取缓冲 | `gbm_surface_lock_front_buffer()` → `GbmBuffer::from_bo` → `export()` → dmabuf |
+
+### 34.2 两个必然踩到的坑（都留了注释）
+
+1. **config 必须支持 window surface**。`EGLContext::new(&display)` 用的是默认要求，
+   选出的 config 没有 `EGL_WINDOW_BIT`，`eglCreateWindowSurface` 直接报
+   **`EGL_BAD_CONFIG`（0x3005）**——第一次就是卡在这里，看起来像"驱动不支持 GBM"。
+   正解：`EGLContext::new_with_config(&display, gl_attrs, PixelFormatRequirements::_8_bit())`
+   （先 10bit 再退 8bit），和 smithay 的 winit 后端完全一致。
+2. **gbm_surface 必须和 EGLDisplay 用同一个 gbm device**。我一开始用两个
+   `GbmDevice`（各开一次 fd）分别建 display 和 surface，`eglCreateWindowSurface`
+   照样失败。顺序要反过来：先 `create_surface`（它自己持有 device 引用），
+   再把 `gbm` move 给 `EGLDisplay::new`。
+
+### 34.3 还剩什么
+
+| 步 | 内容 | 碰不碰显卡 |
+|---|---|---|
+| 3 | CRTC/plane 组合 + `drmSetMaster` + 一次页翻转（在自有 VT 上） | **碰** |
+| 4 | logind pause/resume（VT 切换、锁屏释放设备） | 碰 |
+| 5 | libinput 输入、热插拔、多输出、硬件光标、DPMS | 碰 |
+
+渲染路径已经验证，剩下的是"把 dmabuf 交给 KMS"和"会话/输入"的工程活。

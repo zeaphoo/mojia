@@ -59,7 +59,7 @@ popup grab 让"外面点一下只关菜单、不穿透"，Esc 由合成器兜底
 
 ### M4 · 真实会话 🔶 进行中（XWayland 已起步）
 - DRM/KMS + libinput + libseat 后端，logind 集成，多 GPU。
-- `mojia-session`（systemd user target）、`mojia-greeter`（greetd + gtk4-layer-shell）。
+- `mojia-session`（systemd user target）、`mojia-greeter`（greetd + gtk4-layer-shell，设计见 [23-greeter-plan.md](23-greeter-plan.md)）。
   ~~锁屏（`ext-session-lock-v1` + `gtk4-session-lock`）~~ → **改成自研**（见下）。
 - `mojia-settingsd`：主题/字体/缩放/夜间模式/快捷键注册。
 - `mojia-portal`：Appearance / Screenshot / ScreenCast / Lockdown。**没有它 Flatpak 应用基本不可用。**

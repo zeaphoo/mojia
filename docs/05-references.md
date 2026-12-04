@@ -75,7 +75,7 @@ Sudbury（ChromeOS）、wprs（Wayland 版 xpra）。
 | 我们的组件 | 对应参考 |
 |---|---|
 | `mojia-session` | `cosmic-session`（systemd user target、组件崩溃重启、环境变量、XWayland 启动） |
-| `mojia-greeter` | `cosmic-greeter`（greetd 协议客户端 + GTK4 界面） |
+| `mojia-greeter` | `cosmic-greeter`（greetd 协议客户端 + GTK4 界面）；另见 `tuigreet` / `agreety`（TUI，调协议时先拿它当对照组）。设计见 [23-greeter-plan.md](23-greeter-plan.md) |
 | `mojia-portal` | `xdg-desktop-portal-cosmic`（Appearance/Screenshot/ScreenCast 的 Rust 实现） |
 | `mojia-settingsd` | `cosmic-settings-daemon` |
 | `mojia-shell` 的通知/OSD | `cosmic-notifications` / `cosmic-osd`（注意：**它们是独立进程**，反向印证 DR-2） |
