@@ -2496,3 +2496,29 @@ MOJIA_POINTER_TRACE=1 scripts/drm-session.sh --command gnome-text-editor
    ```
 
    （`gtk4-demo` 在这台机器上不存在，以前完全静默。）
+
+---
+
+## 56. 定案：DRM 必须 `Flipped180`（这次的判断终于有依据）
+
+上机对照实验（其它条件都一样，只切换 `MOJIA_DRM_TRANSFORM`）：
+
+| 变换 | 画面 | 指针 | Dock 点击 |
+|---|---|---|---|
+| `normal` | **上下颠倒**（面板在下、Dock 在上） | 逻辑坐标正确（点 Dock 时 y≈2105 落在它的矩形里） | ✅ 能点（因为用户点的是"看到的 Dock"） |
+| `flipped` | 正常 | 与画面对齐 | 待确认（上一轮观察时帧还没修好，不可信） |
+
+结论：**`Flipped180` 是对的**。
+
+原因一句话：GL 帧缓冲原点在左下，KMS 扫描是自顶向下；`OutputDamageTracker` 会按
+output 的 transform 把场景翻过来画，`Flipped180` 正好抵消这件事。
+`Normal` 时"画出来的东西翻、指针坐标不翻"，于是用户看到的位置和逻辑坐标是反的
+——这正是"点 Dock 没反应、光标像在别的层"的真正来源。
+
+默认改为 `Flipped180`；`MOJIA_DRM_TRANSFORM=normal` 可以复现那个颠倒的画面。
+
+### 56.1 教训（写下来免得再犯）
+
+上一轮我把 `Flipped180` 当成"修复上下颠倒"改回去/改过来，但**当时帧根本没在刷新**
+（没有 frame callback、满屏 EBUSY），我是在一张过期画面上下的判断。
+从此以后：**先让帧稳定刷新，再调视觉参数**；否则任何"看起来对/不对"都不可信。

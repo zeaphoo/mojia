@@ -1347,9 +1347,15 @@ pub fn init(
     // 之前一轮改成 Flipped180，用户仍反馈"点 Dock 没反应、鼠标在别的层"，
     // 而日志显示点击的**逻辑坐标**正好落在 Dock 矩形上（y≈2105）——
     // 说明坐标是对的、画出来的东西可能是翻的。改成可切换，用一次运行定死。
+    // **实测结论**：DRM 后端必须 `Flipped180`。
+    //   - Normal：整幅画面上下颠倒（面板跑到下面、Dock 跑到上面），但指针坐标是对的
+    //     ——于是"看到的位置"和"点的位置"对不上；
+    //   - Flipped180：`OutputDamageTracker` 把场景翻过来画，正好抵消 GL 帧缓冲
+    //     "原点在左下"这件事，画面与指针就一致了。
+    // 想复现那个颠倒的画面：`MOJIA_DRM_TRANSFORM=normal`。
     let transform = match std::env::var("MOJIA_DRM_TRANSFORM").as_deref() {
-        Ok("flipped") => Transform::Flipped180,
-        _ => Transform::Normal,
+        Ok("normal") => Transform::Normal,
+        _ => Transform::Flipped180,
     };
     info!(?transform, "输出变换");
     output.change_current_state(
