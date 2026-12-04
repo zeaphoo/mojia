@@ -2403,3 +2403,58 @@ WARN 渲染帧失败 err=DRM access error: Page flip commit failed
 
 这同时也是"输入没反应"的最终解释：**事件链路一直是好的**（`键盘按键`/`指针按键`
 都在日志里），坏的是"画不出来"。
+
+---
+
+## 54. 三个现象的分别定位（不要混在一起猜）
+
+### 54.1 `gtk4-demo` 根本不存在
+
+```
+$ command -v gtk4-demo
+（没有输出）
+$ grep 启动客户端 ~/mojia-drm.log
+INFO mojia_comp: 启动客户端 cmd="gtk4-demo"
+```
+
+`--command` 只是 spawn 了 `sh -c gtk4-demo`，命令不存在时**我们不会报错**（这是缺陷）。
+这台机器上装的是 `gnome-text-editor` / `gnome-calculator` / `gnome-clocks`。
+下一版：spawn 后检查退出码并打日志。
+
+### 54.2 键盘事件这次一条都没有
+
+上一轮（12:54）有 `键盘按键 KeyCode(133)`（Super）与 `KeyCode(11/12/13/14)`（2/3/4/5），
+工作区切换也真的发生了（`切换工作区 from=0 to=1 / to=2 / to=3`）——
+也就是说**快捷键链路是通的**，只是"没画出新帧"让人以为没反应。
+但最新一轮（13:24）`键盘按键` **一条都没有**：键盘设备这次没被 libinput 打开/上报。
+这条要单独查（见 §54.4 的诊断）。
+
+### 54.3 指针：点击位置全在 y≈0，而 Dock 在 y=2104
+
+```
+命中测试 location=(3106.6,   0.0)
+命中测试 location=(2928.2,  17.6)
+命中测试 location=(3793.8,   0.0)
+命中测试 location=(   0.0,   1.4)
+命中测试 location=( 701.2, 301.6)
+命中测试 location=(1205.7, 643.3)
+```
+
+Dock 的逻辑矩形是 `(1848, 2104, 143, 48)`，而点击记录的 y 全部集中在 0–643。
+两种可能：**（a）指针 y 被翻转/缩放**，或**（b）用户点的其实是顶栏**（顶栏 3840×34 在 y=0）。
+无论哪种，"点 Dock 没反应"都可疑地一致——所以先做一件事：**把指针轨迹打出来**。
+
+`MOJIA_POINTER_TRACE=1` 时每 15 个移动事件打一条：
+
+```
+指针轨迹 delta_x=… delta_y=… logical=(x, y) screen_if_flipped=(x, H-y)
+```
+
+用户只要做三件事就能定性：把指针移到**右下角**停一下、移到**左上角**停一下、再点一次 Dock。
+右下的 `logical` 如果接近 (3840, 2160) → 坐标没翻；如果是 (3840, 0) → y 翻了。
+
+### 54.4 下一步的诊断命令
+
+```sh
+MOJIA_POINTER_TRACE=1 scripts/drm-session.sh --command gnome-text-editor
+```

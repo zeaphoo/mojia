@@ -296,6 +296,23 @@ impl Mojia {
         let serial = SERIAL_COUNTER.next_serial();
         self.last_pointer_location = location;
 
+        // 临时诊断（MOJIA_POINTER_TRACE=1）：打印 delta、逻辑坐标与"换算到屏幕"的坐标，
+        // 用来判定指针坐标和实际显示是否对得上（Flipped180 输出下 y 需要翻）。
+        if std::env::var_os("MOJIA_POINTER_TRACE").is_some() {
+            static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n.is_multiple_of(15) {
+                let screen_y = (output_geo.loc.y + output_geo.size.h) as f64 - location.y;
+                tracing::warn!(
+                    delta_x = delta.x,
+                    delta_y = delta.y,
+                    logical = ?(location.x, location.y),
+                    screen_if_flipped = ?(location.x, screen_y),
+                    "指针轨迹"
+                );
+            }
+        }
+
         if let Some(pointer) = self.seat.get_pointer() {
             let under = self.surface_under(location);
             pointer.relative_motion(
