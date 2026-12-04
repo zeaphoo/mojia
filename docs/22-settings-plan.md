@@ -1574,3 +1574,63 @@ cargo run -p mojia-comp --example drm-probe
 | 5 | libinput 输入、热插拔、多输出、硬件光标、DPMS | 碰 |
 
 渲染路径已经验证，剩下的是"把 dmabuf 交给 KMS"和"会话/输入"的工程活。
+
+---
+
+## 35. DRM 第 3 步：真正接管输出 + 页翻转（VT 上实测通过）
+
+在 tty3（自己的 VT）里跑 `cargo run -p mojia-comp --example drm-flip`，本机输出：
+
+```
+OK   DRM master acquired
+OK   output: connector HDMI -> crtc crtc::Handle(63) @ 3840x2160@60
+OK   two dumb buffers ready (3840x2160, XRGB8888)
+OK   framebuffers: red=framebuffer::Handle(151) green=framebuffer::Handle(152)
+OK   set_crtc done -> the screen should be RED now
+OK   page_flip -> GREEN
+OK   page_flip -> RED
+OK   CRTC turned off, display handed back
+```
+
+屏幕上依次看到 **红 → 绿 → 红**。这是整条链路第一次全部打通：
+
+| 环节 | 结果 |
+|---|---|
+| 在自有 VT 上成为 DRM master（X 被 logind revoke） | ✓ |
+| 读 CRTC / encoder / connector 拓扑 | ✓（`crtc::Handle(63)` + `encoder::Handle(128)`） |
+| dumb buffer + `add_framebuffer` | ✓（3840×2160 XRGB8888） |
+| `set_crtc` 真正设模式（整屏上色） | ✓ |
+| `page_flip` 翻到另一块 fb | ✓ 两次 |
+| 收尾：关 CRTC + 释放 master | ✓ |
+
+### 35.1 已知的"黑屏一段时间"，以及为什么
+
+跑完后 tty3 会**黑一会儿**，按 `Ctrl+Alt+F2` 再回来（或者切走再切回）就恢复。
+原因有两层，都必须由**真后端**解决，而不是探针：
+
+1. `fb` 是 **per-client** 的：X 之前建的 framebuffer 属于 X 的 fd，我们看不到也用不了
+   （3a 里 `资源：… 0 framebuffer` 就是这个意思），所以"退出时把 X 的画面还回去"做不到。
+2. 控制台（fbcon）的恢复需要把 VT 切回 **KD_TEXT** 模式，这个 ioctl 要
+   `CAP_SYS_TTY_CONFIG`。正确做法不是自己去 ioctl，而是用 **libseat（logind）**：
+   `TakeControl` / `pause` / `resume` 由 logind 帮我们做 VT 模式切换和主设备交接。
+
+所以 3b 的收尾只是"关掉 CRTC 走人"，属于探针的诚实折中；真后端用 libseat 就不需要手切 VT。
+
+### 35.2 下一步：真后端（不再是探针）
+
+| 块 | 内容 | 依赖已就绪 |
+|---|---|---|
+| 会话 | `LibSeatSession`（`backend_session_libseat`）：TakeControl、pause/resume、VT 切换 | 否，需加 feature + udev |
+| 枚举 | `UdevBackend` + `DrmDevice` 热插拔 | 否，需加 feature |
+| 输出 | connector/CRTC/plane 选择 + `use_mode` + 我们验证过的 gbm_surface 渲染路径 | **是**（§33/§34） |
+| 帧循环 | `DrmEventSource` 等 vblank 驱动，而不是 sleep | 否 |
+| 输入 | libinput 逐设备 → Seat | 否 |
+
+顺便：现在有了 master，**夜灯的 gamma LUT 也能做了**（`drmModeCrtcSetGamma`），
+可以把 §30 的"叠加一层暖色"近似换成真正的逐通道 gamma——`color` 面板也就能落地。
+
+### 35.3 探针的两条规矩（踩出来的）
+
+1. **控制台只输出 ASCII**：tty3 的字体没有中文字形，中文全是 `?????`。
+2. **探针不改状态超过几秒**：`set_crtc` / `page_flip` 之后立刻收尾，
+   失败恢复路径永远是 `Ctrl+Alt+F2`（VT 切换由内核处理，不依赖我们的进程）。
