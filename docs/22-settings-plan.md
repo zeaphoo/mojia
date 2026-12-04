@@ -2522,3 +2522,51 @@ output 的 transform 把场景翻过来画，`Flipped180` 正好抵消这件事�
 上一轮我把 `Flipped180` 当成"修复上下颠倒"改回去/改过来，但**当时帧根本没在刷新**
 （没有 frame callback、满屏 EBUSY），我是在一张过期画面上下的判断。
 从此以后：**先让帧稳定刷新，再调视觉参数**；否则任何"看起来对/不对"都不可信。
+
+---
+
+## 57. 不再让用户描述屏幕：帧快照 + 两层会话修复
+
+这一轮做了一件早该做的事：**自己看帧**。
+
+### 57.1 帧快照（`MOJIA_SNAPSHOT`）
+
+`backend::snapshot_frame` 把整屏（含光标、夜灯）画进离屏纹理并写成 **PPM**（零依赖，
+`python3 -c`/ImageMagick 都能转 PNG）。两个后端共用同一份代码，所以快到"改完就能验"。
+
+- `MOJIA_SNAPSHOT=<目录>`：开启
+- `MOJIA_SNAPSHOT_FRAMES=90,150,...`：抓固定帧号（默认）
+- `MOJIA_SNAPSHOT_EVERY=250`：**环形缓冲** `snap-0..3.ppm`，每 250 帧覆盖一格
+  —— 这样"任何时刻退出，盘上都是最近几秒"，不用掐着点抓
+- `MOJIA_POINTER_AT=x,y`：把光标钉到某个逻辑坐标（每秒一次、共 8 秒）。
+  这台机器没有 xdotool，而合成器的指针位置只有输入事件能改。
+
+**踩到的坑**：第一版用 `OutputDamageTracker` 渲染离屏帧，结果整张图只有 clear 色
+——tracker 会问每个元素"上次提交以来有什么脏区"，光标那种内存缓冲在**新建的**
+tracker 眼里答"没有脏区"，于是什么都不画。改成直接 `frame.clear` + 逐元素
+`element.draw(..., damage=整块矩形, ...)`，并在 `finish()` 后 `wait()`，
+快照就对了。
+
+**验证结果**（nested 后端，无头）：面板在顶部、计算器窗口居中、Dock 在底部，
+**光标压在 Dock 图标之上**（z 序正确）。截图见 `/tmp/snap3/zoom.png`。
+
+### 57.2 "点 Dock 有反应但没有窗口"——没有会话总线
+
+VT 上只登录 shell 时没有 `DBUS_SESSION_BUS_ADDRESS`，GTK 程序一启动就
+`Cannot autolaunch D-Bus without X11 $DISPLAY` 然后退出。真 GNOME 会话里这条是
+session 提供的。`scripts/drm-session.sh` 现在：
+
+- 没有总线就 `exec dbus-run-session -- "$0" "$@"` 自己起一个；
+- 补 `XDG_RUNTIME_DIR`；
+- 启动时打印总线地址（没有就明说"程序会启动失败"）。
+
+### 57.3 Shell 的日志也要进同一个文件
+
+以前只有合成器写 `MOJIA_LOG_FILE`，`mojia-shell` 写 stderr —— 而 VT 上的 stderr
+被 fbcon 搅乱，等于没有。于是"点 Dock 没窗口"这种**完全发生在 Shell 侧**的失败
+一个字都看不到。现在 Shell 也追加写同一个文件，并且：
+- `MOJIA_DEBUG` 里没提 `mojia_shell` 时自动补 `mojia_shell=info`；
+- `desktop_entry::launch` 会等子进程退出，非 0 就
+  `WARN 应用启动后立刻退出（有会话总线吗？）`。
+
+`--command` 同理（`WARN 客户端已退出（非 0）——命令是否存在？`）。

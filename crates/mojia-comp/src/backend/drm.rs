@@ -948,6 +948,30 @@ struct DrmRuntime {
 }
 
 impl DrmRuntime {
+    /// 快照（实现在 `backend::snapshot_frame`，nested 后端共用同一份）。
+    fn snapshot(
+        &mut self,
+        state: &mut crate::state::Mojia,
+        path: &std::path::Path,
+    ) -> Result<(), String> {
+        // SAFETY: 主线程独占这个 context
+        unsafe {
+            self.renderer
+                .egl_context()
+                .make_current_with_surface(&self.source.egl_surface)
+                .map_err(|err| format!("make_current 失败：{err}"))?;
+        }
+        crate::backend::snapshot_frame(
+            &mut self.renderer,
+            state,
+            &self.output,
+            (i32::from(self.size.0), i32::from(self.size.1)),
+            path,
+        )
+    }
+}
+
+impl DrmRuntime {
     /// 渲染一帧并把它翻上屏。
     fn render(&mut self, state: &mut crate::state::Mojia) -> Result<(), String> {
         use smithay::{
@@ -961,6 +985,13 @@ impl DrmRuntime {
         // 会话被挂起（VT 切走）时什么都不画
         if self.source.is_paused() {
             return Ok(());
+        }
+        // 快照（`MOJIA_DRM_SNAPSHOT`）：自己看帧，别让用户描述屏幕
+        if let Some(path) = crate::backend::snapshot_path(self.frames) {
+            match self.snapshot(state, &path) {
+                Ok(()) => tracing::info!(path = %path.display(), "快照已保存"),
+                Err(err) => tracing::warn!(%err, "快照失败"),
+            }
         }
         // **一次只能有一个 in-flight flip**：上一次的 vblank 还没来就再提交，
         // KMS 会直接返回 EBUSY（实测日志里刷满 "Device or resource busy"，

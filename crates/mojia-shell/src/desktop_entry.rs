@@ -41,7 +41,18 @@ impl DesktopEntry {
 
         let command = strip_field_codes(exec);
         debug!(command, id = %self.id, "启动应用");
-        Command::new("sh").arg("-c").arg(command).spawn()?;
+        let mut child = Command::new("sh").arg("-c").arg(&command).spawn()?;
+        // 应用一启动就死掉（最常见：没有会话总线，GTK 报
+        // `Cannot autolaunch D-Bus without X11 $DISPLAY` 然后退出）时，
+        // 以前屏幕上只是"点了没反应"，日志里一个字都没有。
+        let id = self.id.clone();
+        std::thread::spawn(move || match child.wait() {
+            Ok(status) if !status.success() => {
+                warn!(%id, %status, command, "应用启动后立刻退出（有会话总线吗？）")
+            }
+            Ok(_) => debug!(%id, command, "应用已退出"),
+            Err(err) => warn!(%id, %err, "等待应用退出失败"),
+        });
         Ok(())
     }
 }

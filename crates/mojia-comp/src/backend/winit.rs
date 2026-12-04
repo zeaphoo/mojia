@@ -309,6 +309,7 @@ pub fn init(
 
     let mut damage_tracker = OutputDamageTracker::from_output(&output);
     let output_for_events = output.clone();
+    let mut frame_count: u64 = 0;
 
     event_loop.handle().insert_source(winit_source, move |event, _, state| {
         match event {
@@ -342,6 +343,35 @@ pub fn init(
                 }
                 state.needs_redraw = false;
                 tracing::trace!("开始渲染一帧");
+
+                // 帧快照（`MOJIA_SNAPSHOT=<目录>`）：无头跑也能把帧落盘，
+                // 判断"光标画没画、盖在谁上面、窗口在哪"不用再靠肉眼描述。
+                frame_count += 1;
+                if let Some(path) = crate::backend::snapshot_path(frame_count) {
+                    let size = backend.borrow().window_size();
+                    let snap_size = (size.w, size.h);
+                    let snap = {
+                        let mut backend_ref = backend.borrow_mut();
+                        let bound = backend_ref.bind();
+                        match bound {
+                            Ok((renderer, framebuffer)) => {
+                                drop(framebuffer);
+                                crate::backend::snapshot_frame(
+                                    renderer,
+                                    state,
+                                    &output_for_events,
+                                    snap_size,
+                                    &path,
+                                )
+                            }
+                            Err(err) => Err(format!("绑定渲染器失败：{err}")),
+                        }
+                    };
+                    match snap {
+                        Ok(()) => tracing::info!(path = %path.display(), "快照已保存"),
+                        Err(err) => tracing::warn!(%err, "快照失败"),
+                    }
+                }
 
                 let size = backend.borrow().window_size();
                 let scale = Scale::from(output_for_events.current_scale().fractional_scale());

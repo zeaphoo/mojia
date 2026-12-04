@@ -12,18 +12,37 @@
 # 环境变量：
 #   MOJIA_DRM_WATCHDOG  看门狗秒数（默认 60，0 关闭）
 #   MOJIA_DEBUG         日志过滤（默认 mojia_comp=debug,warn）
+#   MOJIA_DRM_SNAPSHOT  设成目录就每隔一阵把整屏存成 PPM（自己看帧，不靠肉眼描述）
 set -e
 cd "$(dirname "$0")/.."
+
+# ---- 会话总线 ----
+#
+# 这一条是"点 Dock 图标启动了、但没有窗口"的根因：VT 上只登录 shell 时没有
+# DBUS_SESSION_BUS_ADDRESS，GTK 程序一启动就 `Cannot autolaunch D-Bus without X11
+# $DISPLAY` 然后退出，屏幕上当然什么都没有。真 GNOME 会话里这条是 session 提供的。
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-run-session >/dev/null 2>&1; then
+    echo "没有会话总线，用 dbus-run-session 起一个"
+    exec dbus-run-session -- "$0" "$@"
+fi
+
+# XDG_RUNTIME_DIR：Wayland socket 和总线都在这里
+if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -d "/run/user/$(id -u)" ]; then
+    XDG_RUNTIME_DIR="/run/user/$(id -u)"
+    export XDG_RUNTIME_DIR
+fi
 
 BIN=./target/debug/mojia-comp
 [ -x "$BIN" ] || { echo "先 cargo build -p mojia-comp" >&2; exit 1; }
 
 : "${MOJIA_DRM_WATCHDOG:=60}"
 : "${MOJIA_DEBUG:=mojia_comp=debug,warn}"
-export MOJIA_DRM_WATCHDOG MOJIA_DEBUG
+MOJIA_LOG_FILE="${MOJIA_LOG_FILE:-$HOME/mojia-drm.log}"
+export MOJIA_DRM_WATCHDOG MOJIA_DEBUG MOJIA_LOG_FILE
 
 echo "看门狗：${MOJIA_DRM_WATCHDOG}s（到点自动退出，控制台恢复）"
-echo "日志：~/mojia-drm.log"
+echo "日志：${MOJIA_LOG_FILE:-~/mojia-drm.log}"
+echo "总线：${DBUS_SESSION_BUS_ADDRESS:-（没有！程序会启动失败）}"
 echo "退出：等看门狗，或在别的 VT 上 pkill -f 'mojia-comp --drm'"
 echo
 

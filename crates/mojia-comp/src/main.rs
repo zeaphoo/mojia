@@ -116,6 +116,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .insert_source(tick_rx, |event, _, state: &mut Mojia| {
             if let smithay::reexports::calloop::channel::Event::Msg(()) = event {
                 state.check_idle();
+                state.debug_pointer_tick();
             }
         })?;
 
@@ -133,7 +134,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     state.publish_state();
 
     let socket = state.socket_name.to_string_lossy().to_string();
-    info!(socket = %socket, "mojia-comp 已启动（nested 后端）");
+    info!(
+        socket = %socket,
+        backend = if args.drm { "drm" } else { "nested" },
+        "mojia-comp 已启动"
+    );
     eprintln!();
     eprintln!("  mojia-comp 已启动，Wayland socket: {socket}");
     if let Some(control) = state.control.as_ref() {

@@ -261,6 +261,47 @@ impl Mojia {
     }
 
     /// 相对位移（libinput）：累加到当前指针位置，再走和绝对位移一样的流程。
+    /// 调试：`MOJIA_POINTER_AT=x,y` 把光标钉到一个逻辑坐标（每次 tick 一次）。
+    ///
+    /// 为什么需要它：在无头/嵌套环境里验证"光标画在谁上面"，得先把光标挪到 Dock
+    /// 上方；这台机器没有 xdotool，而合成器自己的指针位置只有输入事件能改。
+    pub fn debug_pointer_tick(&mut self) {
+        let Ok(spec) = std::env::var("MOJIA_POINTER_AT") else {
+            return;
+        };
+        self.pointer_debug_ticks = self.pointer_debug_ticks.saturating_add(1);
+        // 前 8 秒一直钉住（期间可能重排/缩放），之后不再打扰真实输入
+        if self.pointer_debug_ticks > 8 {
+            return;
+        }
+        let coords: Vec<f64> = spec
+            .split(',')
+            .filter_map(|part| part.trim().parse::<f64>().ok())
+            .collect();
+        if coords.len() != 2 {
+            return;
+        }
+        let location = smithay::utils::Point::<f64, smithay::utils::Logical>::from((
+            coords[0], coords[1],
+        ));
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let under = self.surface_under(location);
+        let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+        pointer.motion(
+            self,
+            under,
+            &smithay::input::pointer::MotionEvent {
+                location,
+                serial,
+                time: 0,
+            },
+        );
+        pointer.frame(self);
+        self.mark_dirty();
+    }
+
     fn on_pointer_motion_relative(&mut self, delta: smithay::utils::Point<f64, Logical>, time: u32) {
         let Some(output) = self.space.outputs().next().cloned() else {
             return;

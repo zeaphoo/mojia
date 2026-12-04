@@ -105,6 +105,8 @@ impl ModKey {
 /// 由它去触发一次重绘（见 backend/mod.rs 的 `BackendHandle`）。
 pub struct Mojia {
     pub start_time: Instant,
+    /// 调试用：`MOJIA_POINTER_AT` 已经钉了几次（见 `debug_pointer_tick`）
+    pub pointer_debug_ticks: u32,
     pub socket_name: OsString,
     pub display_handle: DisplayHandle,
 
@@ -361,6 +363,7 @@ impl Mojia {
 
         Self {
             start_time,
+            pointer_debug_ticks: 0,
             display_handle: dh,
             space,
             loop_signal,

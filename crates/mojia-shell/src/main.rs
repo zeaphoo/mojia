@@ -36,8 +36,32 @@ use client::{Client, ShellMessage};
 const STYLE: &str = include_str!("style.css");
 
 fn main() {
-    let filter = std::env::var("MOJIA_DEBUG").unwrap_or_else(|_| "mojia_shell=info,warn".into());
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    // 日志：合成器用 `--drm` 起我们时，控制台会被 fbcon 搅乱，谁也看不见 stderr。
+    // 所以 Shell 也要支持写同一个日志文件（`MOJIA_LOG_FILE`，合成器负责创建）。
+    // 以前只有合成器写文件，于是"点 Dock 没窗口"这类 Shell 侧失败完全静默。
+    let mut filter = std::env::var("MOJIA_DEBUG").unwrap_or_else(|_| "mojia_shell=info,warn".into());
+    if !filter.contains("mojia_shell") {
+        filter.push_str(",mojia_shell=info");
+    }
+    let file = std::env::var_os("MOJIA_LOG_FILE")
+        .map(std::path::PathBuf::from)
+        .and_then(|path| {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .ok()
+        });
+    match file {
+        Some(file) => {
+            let file = std::sync::Mutex::new(file);
+            tracing_subscriber::fmt()
+                .with_env_filter(filter)
+                .with_writer(file)
+                .init();
+        }
+        None => tracing_subscriber::fmt().with_env_filter(filter).init(),
+    }
 
     let socket = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "mojia-0".into());
     let control = client::control_path(&socket);
