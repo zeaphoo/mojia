@@ -1297,9 +1297,12 @@ pub fn init(
         },
     );
     let _global = output.create_global::<crate::state::Mojia>(&state.display_handle);
+    // 和 winit 后端一样用 Flipped180：GL 的帧缓冲原点在**左下**，而 KMS 扫描的是
+    // 自顶向下的像素。声明 Flipped180 之后，`OutputDamageTracker` 渲染时会把场景
+    // 上下翻过来画，最终上屏就是正的（第一次跑成这样：Dock 出来了但整个桌面上下颠倒）。
     output.change_current_state(
         Some(output_mode),
-        Some(Transform::Normal),
+        Some(Transform::Flipped180),
         Some(OutputScale::Fractional(1.0)),
         Some((0, 0).into()),
     );
