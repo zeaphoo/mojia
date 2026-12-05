@@ -379,3 +379,40 @@ Mesa 拿到 nvidia 的 gbm device，报 `DRI2: ... incompatible backend`。
 顺手加了 `explain_egl_failure()`：EGL 初始化失败时自动对比
 `/sys/module/nvidia/version` 和 `libnvidia-glcore.so.*`，不一致就直接在日志里
 给出这个结论和解决办法 —— 免得下次又在 gbm/EGL 用法上白找一圈。
+
+### 11.1 重启之后又是另一种失败：nouveau 抢走显卡
+
+```
+NVRM: GPU 0000:01:00.0 is already bound to nouveau.
+NVRM: The NVIDIA probe routine was not called for 1 device(s).
+nvidia-smi → couldn't communicate with the NVIDIA driver
+lsmod: nouveau 81 用户；/sys/bus/pci/devices/0000:01:00.0/driver -> nouveau
+```
+
+驱动升级 → 重启 → `nouveau` 先绑定 GPU，nvidia 模块虽然 load 成功（DKMS 已装好、
+签名也在）但探测不到设备。**这台机器的两种"驱动问题"其实是同一件事的两面**：
+
+| 时机 | 现象 | 根因 |
+|---|---|---|
+| 升级后不重启 | 新进程 EGL 全崩（BAD_ALLOC → 退回 Mesa） | 内核旧模块 + 磁盘新库 |
+| 升级后重启 | nvidia-smi 失败、nvidia EGL 不可用 | nouveau 先抢到 GPU |
+
+处理（永久，需要 sudo + 重启一次）：
+
+```sh
+printf 'blacklist nouveau\noptions nouveau modeset=0\n' | sudo tee /etc/modprobe.d/blacklist-nouveau.conf
+sudo update-initramfs -u
+sudo reboot
+```
+
+止血（别让无人值守升级再把驱动换掉）：`sudo apt-mark hold nvidia-driver-580-open nvidia-dkms-580 libnvidia-gl-580`
+
+**注意**：nouveau（Mesa）自己是有 EGL/GBM 的 —— `mojia-comp --drm-check` 现在会打印
+
+```
+OK   opened via libseat · master=true · EGL/GLES ready · 159 dmabuf formats
+GPU driver: nouveau
+```
+
+也就是说 nvidia 没修好之前，合成器照样能跑（只是没有 nvidia 专有栈的性能）。
+`--drm-check` 的 `GPU driver:` 那一行就是为了一眼看清现在是谁在驱动显卡。

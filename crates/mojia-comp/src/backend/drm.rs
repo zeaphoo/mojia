@@ -912,6 +912,12 @@ pub fn check(seat: &str) -> Result<(), String> {
     if connected == 0 {
         println!("WARN no connected output - is a monitor plugged in?");
     }
+    // 现在哪块驱动占着显卡：nouveau 占着的话 nvidia 的 EGL/GPU 都用不了
+    for driver in ["nvidia", "nouveau", "amdgpu", "i915"] {
+        if gpu_bound_to(driver) {
+            println!("GPU driver: {driver}");
+        }
+    }
     println!("Note: crtc=- is expected without DRM master.");
     println!("Next step: mojia-comp --drm-takeover (on your own VT) to modeset + page flip.");
     Ok(())
@@ -924,7 +930,36 @@ pub fn check(seat: &str) -> Result<(), String> {
 /// 于是新进程的 `eglQueryDevicesEXT` 报 `BAD_ALLOC`，glvnd 退回 Mesa，Mesa 又报
 /// `DRI2: gbm device using incorrect/incompatible backend`。这三条错误放在一起
 /// 极难看出根因，所以这里直接读版本对一遍。
+/// GPU 是不是被别的驱动（nouveau）占着？
+///
+/// 现场见过：驱动升级后重启，`nouveau` 先把显卡抢走，nvidia 模块虽然加载成功但
+/// 探测不到设备（`NVRM: GPU ... is already bound to nouveau`），于是 `nvidia-smi`
+/// 和 nvidia 的 EGL 全都不可用。
+fn gpu_bound_to(driver: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir("/sys/bus/pci/devices") else {
+        return false;
+    };
+    entries
+        .filter_map(|entry| entry.ok())
+        .any(|entry| {
+            let path = entry.path().join("driver");
+            std::fs::read_link(&path)
+                .map(|target| target.ends_with(driver))
+                .unwrap_or(false)
+                && entry.path().join("drm").exists()
+        })
+}
+
 fn explain_egl_failure() {
+    if gpu_bound_to("nouveau") {
+        tracing::error!(
+            "EGL 初始化失败：**GPU 被 nouveau 占用**了（nvidia 模块抢不到设备，\
+             所以 nvidia-smi 也会报 couldn't communicate with the NVIDIA driver）。\
+             处理：blacklist nouveau（/etc/modprobe.d/blacklist-nouveau.conf 里写 \
+             `blacklist nouveau` + `options nouveau modeset=0`）→ \
+             sudo update-initramfs -u → 重启。"
+        );
+    }
     let running = std::fs::read_to_string("/sys/module/nvidia/version")
         .ok()
         .map(|value| value.trim().to_string());
