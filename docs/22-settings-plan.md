@@ -3209,3 +3209,55 @@ Dock 会随快照重建子控件，重建出来的按钮又收到一次 enter �
 （popover 挂在要销毁的 cell 上），否则重建之后鼠标还停在同一图标却再也不出预览。
 
 实测：悬停一次 → `抓图: 1  截图完成: 1  失败: 0`。
+
+---
+
+## 72. DRM 后端：输出可以拔插了（`Option<DrmOutput>` + udev 事件源）
+
+以前 `DrmRuntime` 把"这台机器"和"这个输出"的字段混在一起（`surface`/`source`/
+`size`/`damage`/`held`/`pending_flip`…），后果是**显示器一拔就没法恢复**：
+
+- 拔线：合成器继续往一个已经不存在的 CRTC 提交 → `EBUSY` 刷屏，屏幕停在最后一帧
+- 插回来：没有任何代码去重新 modeset，只能重启合成器
+
+改动：
+
+1. **`struct DrmOutput`**：把一个输出的全部状态收进去（surface / frame source /
+   Output / size / damage tracker / held 帧资源 / pending_flip / 统计）。
+   `DrmRuntime.output: Option<DrmOutput>` —— 没有输出就是一个明确的 `None`，
+   而不是一堆"半死"字段。
+2. **`attach_output()` / `detach_output()` / `refresh_outputs()`**
+   - `attach_output`：`create_surface` → 建 `Output` + 挂到 `space` → `FrameSource`
+     → damage tracker。首次启动和热插拔**走同一段代码**（否则两条路会悄悄分叉）
+   - `detach_output`：`space.unmap_output` + drop 掉整个 `DrmOutput`
+   - `refresh_outputs`：和 `read_outputs()`（sysfs，经 `control_fd`）对账 ——
+     当前输出的 connector 不在了就摘，没有输出就挑一个已连接的接上
+3. **udev 变成事件源**：以前 `UdevBackend` 只在启动时用来找 GPU 路径，
+   现在 `insert_source(udev, ...)`，`Added/Changed/Removed` 都触发一次对账。
+4. vblank 回调按 **crtc** 找对应输出（`out.surface.crtc() != crtc` 就忽略），
+   避免把别人的 in-flight 标记清掉。
+5. `FrameSource::new` 的签名从 `&mut Gpu` 改成 `(&mut GlesRenderer, &GbmDevice)` ——
+   热插拔的时候没有 `Gpu` 那个临时结构可用。
+
+### 72.1 为什么还不是"两块屏扩展桌面"
+
+窗口管理（`mojia-wm`）还是**单输出模型**：`work_area()` 取第一个输出、窗口的
+`rect` 是全局逻辑坐标、工作区没有"属于哪个输出"的概念。真多输出要先设计
+"窗口属于哪个输出 + 每个输出一套工作区"，那是另一个话题。
+
+所以现在插上第二个显示器会**镜像**到同一个位置（同一个 `space` 位置叠加显示），
+不会出现"窗口掉进看不见的区域"这种更糟的情况。等 WM 支持多输出，这里的
+`position` 一行就能改成 `(primary.width, 0)` 排开。
+
+### 72.2 怎么验证
+
+**这部分可以在真机上验**（不像多输出需要两块屏）：拔掉 HDMI 线再插回去，日志里应该看到
+
+```
+热插拔：当前没有可用输出（等显示器插上）      ← 拔掉
+输出已接管并映射到 space connector=HDMIA 3840x2160  ← 插回
+热插拔：接上新输出
+```
+
+`scripts/tty3-check.sh` 跑一次之后 grep `热插拔|输出已接管|输出已摘除` 就能看出这条链路
+有没有跑起来（我把看门狗调到 60 秒，够拔插一次）。

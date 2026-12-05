@@ -599,7 +599,7 @@ pub fn takeover(seat: &str) -> Result<(), String> {
     ];
 
     // 整个测试共用一块 surface（见 FrameSource 的注释）
-    let mut source = match FrameSource::new(gpu, (width, height)) {
+    let mut source = match FrameSource::new(&mut gpu.renderer, &gpu.gbm, (width, height)) {
         Ok(source) => source,
         Err(err) => {
             log.line(format!("FAIL create frame source: {err}"));
@@ -744,7 +744,11 @@ impl FrameSource {
 }
 
 impl FrameSource {
-    fn new(gpu: &mut Gpu, (width, height): (u16, u16)) -> Result<Self, String> {
+    fn new(
+        renderer: &mut GlesRenderer,
+        gbm: &GbmDevice<Arc<OwnedFd>>,
+        (width, height): (u16, u16),
+    ) -> Result<Self, String> {
         use smithay::backend::egl::{
             ffi, native::EGLNativeSurface, EGLError,
         };
@@ -772,7 +776,7 @@ impl FrameSource {
         }
 
         let surface = Arc::new(
-            gpu.gbm
+            gbm
                 .create_surface::<()>(
                     u32::from(width),
                     u32::from(height),
@@ -782,7 +786,7 @@ impl FrameSource {
                 .map_err(|err| format!("创建 gbm_surface 失败：{err}"))?,
         );
 
-        let egl_context = gpu.renderer.egl_context();
+        let egl_context = renderer.egl_context();
         let pixel_format = egl_context.pixel_format().ok_or("EGL context 没有 pixel format")?;
         let config = egl_context.config_id();
         let egl_surface = unsafe {
@@ -1106,34 +1110,61 @@ impl GammaController {
     }
 }
 
-/// 一个正在被合成的输出。
-struct DrmRuntime {
-    renderer: GlesRenderer,
-    gbm: GbmDevice<Arc<OwnedFd>>,
-    drm: smithay::backend::drm::DrmDevice,
+/// 一个**正在被合成**的输出（一个 connector + 一个 CRTC + 一块 gbm_surface）。
+///
+/// 拆出来是为了热插拔：显示器拔掉时把整个 `DrmOutput` drop 掉即可，
+/// 不用在半死不活的状态里逐个字段复位。
+struct DrmOutput {
     surface: smithay::backend::drm::DrmSurface,
     source: FrameSource,
     output: smithay::output::Output,
+    /// connector 名（`HDMI-A-1`），拔插时用它和 sysfs 对账
+    connector: String,
     size: (u16, u16),
     damage: smithay::backend::renderer::damage::OutputDamageTracker,
     /// 是否已经做过 modeset（之后一律 page_flip）
     flipped: bool,
-    /// 已提交的帧数（每 60 帧打一条 info，方便判断"帧循环有没有在跑"）
+    /// 已提交的帧数（每 60 帧打一条 info）
     frames: u64,
-    /// 上一批 60 帧的耗时/伤害面积累计，用来算平均值
-    stats: FrameStats,
-    /// damage 跟踪用的 buffer age（0 = 每帧整屏重绘）
-    damage_age: usize,
-    /// 渲染尝试次数（含被 `pending_flip` 挡掉的）：快照用它算帧号，
-    /// 否则同一个 `frames` 会被抓两次（日志里 `frame-90` 出现两遍）
+    /// 渲染尝试次数（含被 `pending_flip` 挡掉的）：快照用它算帧号
     renders: u64,
-    /// 上一次页翻转还没完成（KMS 一次只能有一个 in-flight flip，
-    /// 抢着提交会 `Device or resource busy`）
+    /// 每 60 帧汇总一次的性能数字
+    stats: FrameStats,
+    /// 上一次页翻转还没完成（KMS 一次只能有一个 in-flight flip）
     pending_flip: bool,
-    /// 上一次报错的时间（同一类错误 2 秒内只打一次）
-    last_error_at: std::time::Instant,
     /// 上一个 vblank 事件的时刻
     last_vblank: Option<std::time::Instant>,
+    /// 上一次翻转用到的资源（必须活到下一次提交，见字段注释里的踩坑记录）
+    held: Option<(
+        smithay::backend::drm::gbm::GbmFramebuffer,
+        GbmBuffer,
+        smithay::backend::allocator::dmabuf::Dmabuf,
+    )>,
+}
+
+impl DrmOutput {
+    fn size_i32(&self) -> (i32, i32) {
+        (i32::from(self.size.0), i32::from(self.size.1))
+    }
+}
+
+/// 合成器本体（一台 GPU 一个）。
+///
+/// 目前同一时刻只用**一个**输出：我们的窗口管理（`mojia-wm`）还是单输出模型
+/// （`work_area()` 取第一个输出），多输出要先设计"窗口属于哪个输出"。
+/// 但结构上已经是 `Option<DrmOutput>` —— 拔掉显示器就是 `None`，
+/// 插回来再建一个，而不是让整个合成器卡死。
+struct DrmRuntime {
+    renderer: GlesRenderer,
+    gbm: GbmDevice<Arc<OwnedFd>>,
+    drm: smithay::backend::drm::DrmDevice,
+    /// 只用来读 connector 列表（热插拔对账）
+    control_fd: Arc<OwnedFd>,
+    output: Option<DrmOutput>,
+    /// damage 跟踪用的 buffer age（0 = 每帧整屏重绘）
+    damage_age: usize,
+    /// 上一次报错的时间（同一类错误 2 秒内只打一次）
+    last_error_at: std::time::Instant,
     /// 夜灯的 gamma 通道（None = 拿不到，退回"叠加暖色"的近似）
     gamma: Option<GammaController>,
     /// 上一帧画了多少个光标元素（0 = 光标没画出来）
@@ -1142,29 +1173,161 @@ struct DrmRuntime {
     rendered_windows: std::collections::HashSet<u64>,
     /// 上一次做"窗口自检"的帧号
     last_window_audit: u64,
-    /// 上一次翻转用到的资源（framebuffer / 缓冲 / dmabuf）。
-    ///
-    /// **必须活到下一次翻转提交**：KMS 的页翻转是异步的，提交之后立刻销毁
-    /// framebuffer 会让 CRTC 指向一个已销毁的 fb —— 表现就是"第一帧正常、后面全黑"
-    /// （实测踩到的就是这个）。
-    held: Option<(
-        smithay::backend::drm::gbm::GbmFramebuffer,
-        GbmBuffer,
-        smithay::backend::allocator::dmabuf::Dmabuf,
-    )>,
+    /// 帧计数（跨输出，只用于"窗口自检"和快照节流）
+    frames_total: u64,
 }
 
 impl DrmRuntime {
-    /// 窗口自检：每 10 秒报一次"哪些窗口还没在屏幕上出现过"，并附上判定所需的字段。
+    /// 建一个输出（modeset + 一块 gbm_surface + 一个 Wayland output）。
+    ///
+    /// 热插拔和首次启动走**同一段代码** —— 不然"插上来的显示器"和"开机就有的
+    /// 显示器"行为会分叉，而且热插拔那条路永远没人测。
+    fn attach_output(
+        &mut self,
+        state: &mut crate::state::Mojia,
+        info: &OutputInfo,
+        paused: std::rc::Rc<std::cell::Cell<bool>>,
+    ) -> Result<(), String> {
+        use smithay::output::{
+            Mode as OutputMode, Output, PhysicalProperties, Scale as OutputScale, Subpixel,
+        };
+
+        let crtc = info.crtc_handle.ok_or("没有 CRTC")?;
+        let mode = info.mode.ok_or("没有模式")?;
+        let (width, height) = mode.size();
+
+        let surface = self
+            .drm
+            .create_surface(crtc, mode, &[info.connector_handle])
+            .map_err(|err| format!("create_surface 失败：{err}"))?;
+
+        // 输出放在 `space` 的哪里：目前只支持一个输出，插上第二个会**镜像**到
+        // 同一个位置（(0,0)）—— 叠加显示同一幅画面。真正的"扩展桌面"要等
+        // 窗口管理支持多输出（见 `DrmRuntime` 的注释）。
+        let position = (0, 0);
+
+        let output_mode = OutputMode {
+            size: smithay::utils::Size::from((i32::from(width), i32::from(height))),
+            refresh: i32::try_from(mode.vrefresh() * 1000).unwrap_or(60_000),
+        };
+        let output = Output::new(
+            format!("mojia-drm-{}", info.connector),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Mojia".into(),
+                model: info.connector.clone(),
+            },
+        );
+        output.create_global::<crate::state::Mojia>(&state.display_handle);
+        // **实测结论**：DRM 后端必须 `Flipped180`（Normal 会上下颠倒，见 §56）。
+        let transform = match std::env::var("MOJIA_DRM_TRANSFORM").as_deref() {
+            Ok("normal") => smithay::utils::Transform::Normal,
+            _ => smithay::utils::Transform::Flipped180,
+        };
+        output.change_current_state(
+            Some(output_mode),
+            Some(transform),
+            Some(OutputScale::Fractional(1.0)),
+            Some(position.into()),
+        );
+        output.set_preferred(output_mode);
+        state.space.map_output(&output, position);
+
+        let mut source = FrameSource::new(&mut self.renderer, &self.gbm, (width, height))?;
+        source.set_paused(paused);
+        let damage =
+            smithay::backend::renderer::damage::OutputDamageTracker::from_output(&output);
+
+        info!(
+            connector = %info.connector,
+            width,
+            height,
+            refresh = mode.vrefresh(),
+            "输出已接管并映射到 space"
+        );
+
+        self.output = Some(DrmOutput {
+            surface,
+            source,
+            output,
+            connector: info.connector.clone(),
+            size: (width, height),
+            damage,
+            flipped: false,
+            frames: 0,
+            renders: 0,
+            stats: FrameStats::default(),
+            pending_flip: false,
+            last_vblank: None,
+            held: None,
+        });
+        Ok(())
+    }
+
+    /// 把当前输出摘掉（显示器拔了 / VT 不再给我们这个 CRTC）。
+    fn detach_output(&mut self, state: &mut crate::state::Mojia, why: &str) {
+        let Some(out) = self.output.take() else { return };
+        warn!(
+            connector = %out.connector,
+            reason = why,
+            "输出已摘除"
+        );
+        state.space.unmap_output(&out.output);
+        state.mark_dirty();
+    }
+
+    /// 和 sysfs 对账：当前输出还在不在？没有输出时要不要接一个新的上来？
+    ///
+    /// 触发点：udev 的 `Changed`（插拔线）/ `Added`（GPU 上电）事件。
+    fn refresh_outputs(
+        &mut self,
+        state: &mut crate::state::Mojia,
+        paused: std::rc::Rc<std::cell::Cell<bool>>,
+    ) {
+        let fd = self.control_fd.try_clone().map(Card);
+        let Ok(card) = fd else {
+            warn!("热插拔对账：dup fd 失败");
+            return;
+        };
+        let connectors = read_outputs(&card);
+
+        // 1) 现在的输出还在不在？
+        if let Some(out) = self.output.as_ref() {
+            let alive = connectors.iter().any(|info| {
+                info.connector == out.connector && info.connected && info.mode.is_some()
+            });
+            if !alive {
+                self.detach_output(state, "connector 断开");
+            }
+        }
+
+        // 2) 没有输出就挑一个接上
+        if self.output.is_none() {
+            let candidate = connectors
+                .iter()
+                .find(|info| info.connected && info.crtc_handle.is_some() && info.mode.is_some())
+                .cloned();
+            match candidate {
+                Some(info) => match self.attach_output(state, &info, paused) {
+                    Ok(()) => info!(connector = %info.connector, "热插拔：接上新输出"),
+                    Err(err) => tracing::error!(connector = %info.connector, %err, "热插拔：接管输出失败"),
+                },
+                None => info!("热插拔：当前没有可用输出（等显示器插上）"),
+            }
+        }
+    }
+
+    /// 窗口自检：每 10 秒报一次"哪些窗口还没出现在屏幕上"，并附上判定所需的字段。
     ///
     /// 为什么需要：DRM 上出现过"客户端连着、wm 里也有窗口，但屏幕上只有一个点"。
     /// 从外面看不出来是没 buffer、没 configure，还是被工作区逻辑 unmap 掉了——
     /// 这三种情况在这一条日志里可以直接区分。
     fn audit_windows(&mut self, state: &mut crate::state::Mojia) {
-        if self.last_window_audit != 0 && self.frames - self.last_window_audit < 600 {
+        if self.last_window_audit != 0 && self.frames_total - self.last_window_audit < 600 {
             return;
         }
-        self.last_window_audit = self.frames;
+        self.last_window_audit = self.frames_total;
         tracing::debug!(
             space_elements = state.space.elements().count(),
             wm_windows = state.windows.len(),
@@ -1232,11 +1395,14 @@ impl DrmRuntime {
     /// 离屏渲染（创建纹理 / 上传 / 读回）都要求 current context 是我们自己的 ——
     /// 上一帧 `finish()` 的 cleanup 会切成 surfaceless（§42/§43）。
     fn prepare_capture_context(&mut self) -> Result<(), String> {
+        let Some(out) = self.output.as_ref() else {
+            return Err("没有输出（显示器拔了？）".into());
+        };
         // SAFETY: 主线程独占这个 context
         unsafe {
             self.renderer
                 .egl_context()
-                .make_current_with_surface(&self.source.egl_surface)
+                .make_current_with_surface(&out.source.egl_surface)
                 .map_err(|err| format!("make_current 失败：{err}"))?;
         }
         Ok(())
@@ -1248,13 +1414,12 @@ impl DrmRuntime {
         path: &std::path::Path,
     ) -> Result<(), String> {
         self.prepare_capture_context()?;
-        crate::backend::snapshot_frame(
-            &mut self.renderer,
-            state,
-            &self.output,
-            (i32::from(self.size.0), i32::from(self.size.1)),
-            path,
-        )
+        let Some(out) = self.output.as_ref() else {
+            return Err("没有输出（显示器拔了？）".into());
+        };
+        let output = out.output.clone();
+        let size = out.size_i32();
+        crate::backend::snapshot_frame(&mut self.renderer, state, &output, size, path)
     }
 }
 
@@ -1270,9 +1435,17 @@ impl DrmRuntime {
         };
 
         // 会话被挂起（VT 切走）时什么都不画
-        if self.source.is_paused() {
+        if self
+            .output
+            .as_ref()
+            .map(|out| out.source.is_paused())
+            .unwrap_or(true)
+        {
             return Ok(());
         }
+        self.frames_total += 1;
+        // 窗口自检（周期性）放在拿 `out` 之前：它要 &mut self，和 out 的借用冲突
+        self.audit_windows(state);
         // 夜灯 gamma：只在色温变化时写一次 ioctl（`applied` 去重）
         if state.gamma_dirty {
             state.gamma_dirty = false;
@@ -1300,7 +1473,7 @@ impl DrmRuntime {
         let animating = state.tick_animations(std::time::Instant::now());
 
         // 快照：自己看帧，别让用户描述屏幕
-        if let Some(path) = crate::backend::snapshot_path(self.renders) {
+        if let Some(path) = crate::backend::snapshot_path(self.frames_total) {
             match self.snapshot(state, &path) {
                 Ok(()) => tracing::info!(path = %path.display(), "快照已保存"),
                 Err(err) => tracing::warn!(%err, "快照失败"),
@@ -1309,12 +1482,15 @@ impl DrmRuntime {
         // **一次只能有一个 in-flight flip**：上一次的 vblank 还没来就再提交，
         // KMS 会直接返回 EBUSY（实测日志里刷满 "Device or resource busy"，
         // 屏幕停在旧帧上——看起来就是"点了没反应、窗口不出现"）。
-        if self.pending_flip {
+        let Some(out) = self.output.as_mut() else {
+            return Ok(());
+        };
+        if out.pending_flip {
             return Ok(());
         }
-        self.renders += 1;
+        out.renders += 1;
 
-        let output = self.output.clone();
+        let output = out.output.clone();
         let output_geo = state
             .space
             .output_geometry(&output)
@@ -1342,7 +1518,7 @@ impl DrmRuntime {
         unsafe {
             self.renderer
                 .egl_context()
-                .make_current_with_surface(&self.source.egl_surface)
+                .make_current_with_surface(&out.source.egl_surface)
                 .map_err(|err| format!("make_current 失败：{err}"))?;
         }
 
@@ -1389,7 +1565,7 @@ impl DrmRuntime {
             }
             // 这个数字不为 0 就说明 `id_of` 在 space 的窗口上匹配失败
             // （自检会把明明已经画出来的窗口误报成"从未出现"）
-            if unknown > 0 && self.renders.is_multiple_of(300) {
+            if unknown > 0 && out.renders.is_multiple_of(300) {
                 tracing::warn!(unknown, "space 里有窗口在 wm 里找不到 id");
             }
         }
@@ -1399,24 +1575,24 @@ impl DrmRuntime {
         {
             let mut target = self
                 .renderer
-                .bind(&mut self.source.egl_surface)
+                .bind(&mut out.source.egl_surface)
                 .map_err(|err| format!("绑定 EGL 表面失败：{err}"))?;
             // damage 跟踪：`age` = "这块 buffer 上一次被写是几帧前"。
             // gbm_surface 默认双缓冲，所以 2 是最保守的正确值；
             // age=0 表示"内容未知，整屏重画"——4K 上单帧 ~30ms，鼠标一动就掉帧。
             // 每 60 帧强制一次全画，避免任何累积误差变成永久残影。
-            let age = if self.renders.is_multiple_of(60) {
+            let age = if out.renders.is_multiple_of(60) {
                 0
             } else {
                 self.damage_age
             };
-            let result = self
+            let result = out
                 .damage
                 .render_output(&mut self.renderer, &mut target, age, &elements, CLEAR_COLOR)
                 .map_err(|err| format!("渲染失败：{err}"))?;
             if let Some(damage) = result.damage {
                 for rect in damage {
-                    self.stats.damage_area +=
+                    out.stats.damage_area +=
                         i64::from(rect.size.w.max(0)) * i64::from(rect.size.h.max(0));
                 }
             }
@@ -1431,16 +1607,16 @@ impl DrmRuntime {
         unsafe {
             self.renderer
                 .egl_context()
-                .make_current_with_surface(&self.source.egl_surface)
+                .make_current_with_surface(&out.source.egl_surface)
                 .map_err(|err| format!("swap 前 make_current 失败：{err}"))?;
         }
-        self.source
+        out.source
             .egl_surface
             .swap_buffers(None)
             .map_err(|err| format!("swap_buffers 失败：{err}"))?;
 
         // SAFETY: 刚 swap 过，同一时刻只有一块前缓冲被 lock
-        let bo = unsafe { self.source.surface.lock_front_buffer() }
+        let bo = unsafe { out.source.surface.lock_front_buffer() }
             .map_err(|err| format!("lock_front_buffer 失败：{err}"))?;
         let buffer = GbmBuffer::from_bo(bo, true);
         let dmabuf = buffer.export().map_err(|err| format!("导出 dmabuf 失败：{err}"))?;
@@ -1456,9 +1632,9 @@ impl DrmRuntime {
         let swap_us = t_swap.elapsed().as_micros();
         let t_flip = std::time::Instant::now();
 
-        let (width, height) = self.size;
+        let (width, height) = out.size;
         let plane = smithay::backend::drm::PlaneState {
-            handle: self.surface.plane(),
+            handle: out.surface.plane(),
             config: Some(smithay::backend::drm::PlaneConfig {
                 src: Rectangle::from_size(Size::<f64, smithay::utils::Buffer>::from((
                     f64::from(width),
@@ -1475,15 +1651,15 @@ impl DrmRuntime {
             }),
         };
 
-        let result = if self.flipped {
-            self.surface.page_flip([plane], true)
+        let result = if out.flipped {
+            out.surface.page_flip([plane], true)
         } else {
-            self.surface.commit([plane], true)
+            out.surface.commit([plane], true)
         };
         result.map_err(|err| format!("提交帧失败：{err}"))?;
 
         // 新的一帧已经提交，这时才能安全释放上一帧的资源（见 `held` 的注释）
-        let previous = self.held.replace((framebuffer, buffer, dmabuf));
+        let previous = out.held.replace((framebuffer, buffer, dmabuf));
         drop(previous);
         // 给客户端发 frame callback：**不发给客户端，它们就只在首次映射时画一帧**。
         // 少了这一步的表现是：Dock/面板内容不更新、新窗口（gtk4-demo）永远不显示。
@@ -1521,31 +1697,31 @@ impl DrmRuntime {
         // 性能累计（每 60 帧输出一次平均值）
         {
             let now = std::time::Instant::now();
-            if let Some(last) = self.stats.last_commit {
-                self.stats.interval_ms += now.duration_since(last).as_millis();
+            if let Some(last) = out.stats.last_commit {
+                out.stats.interval_ms += now.duration_since(last).as_millis();
             }
-            self.stats.last_commit = Some(now);
-            self.stats.render_us += render_us;
-            self.stats.swap_us += swap_us;
-            self.stats.flip_us += flip_us;
-            self.stats.frames += 1;
-            if self.stats.frames >= 60 {
-                let n = self.stats.frames as u128;
-                let total_px = i64::from(width) * i64::from(height) * self.stats.frames as i64;
+            out.stats.last_commit = Some(now);
+            out.stats.render_us += render_us;
+            out.stats.swap_us += swap_us;
+            out.stats.flip_us += flip_us;
+            out.stats.frames += 1;
+            if out.stats.frames >= 60 {
+                let n = out.stats.frames as u128;
+                let total_px = i64::from(width) * i64::from(height) * out.stats.frames as i64;
                 tracing::info!(
-                    interval_ms = self.stats.interval_ms / n,
-                    render_us = self.stats.render_us / n,
-                    swap_us = self.stats.swap_us / n,
-                    flip_us = self.stats.flip_us / n,
+                    interval_ms = out.stats.interval_ms / n,
+                    render_us = out.stats.render_us / n,
+                    swap_us = out.stats.swap_us / n,
+                    flip_us = out.stats.flip_us / n,
                     damage_percent =
-                        (self.stats.damage_area as f64 / total_px as f64 * 100.0).round(),
+                        (out.stats.damage_area as f64 / total_px as f64 * 100.0).round(),
                     age = self.damage_age,
-                    vblank_ms = self.stats.vblank_ms.checked_div(self.stats.vblanks as u128).unwrap_or(0),
-                    vblanks = self.stats.vblanks,
+                    vblank_ms = out.stats.vblank_ms.checked_div(out.stats.vblanks as u128).unwrap_or(0),
+                    vblanks = out.stats.vblanks,
                     "帧耗时（60 帧平均）"
                 );
-                self.stats = FrameStats {
-                    last_commit: self.stats.last_commit,
+                out.stats = FrameStats {
+                    last_commit: out.stats.last_commit,
                     ..FrameStats::default()
                 };
             }
@@ -1555,30 +1731,29 @@ impl DrmRuntime {
             state.mark_dirty();
         }
 
-        self.pending_flip = true;
-        self.frames += 1;
-        if self.flipped {
-            if self.frames.is_multiple_of(60) {
+        out.pending_flip = true;
+        out.frames += 1;
+        if out.flipped {
+            if out.frames.is_multiple_of(60) {
                 let pointer = state
                     .seat
                     .get_pointer()
                     .map(|pointer| pointer.current_location())
                     .unwrap_or_default();
                 tracing::info!(
-                    frames = self.frames,
-                    renders = self.renders,
+                    frames = out.frames,
+                    renders = out.renders,
                     width,
                     height,
                     cursor_elements = self.last_cursor_elements,
                     pointer = ?(pointer.x, pointer.y),
                     "帧循环在跑"
                 );
-                self.audit_windows(state);
             }
         } else {
             tracing::info!(width, height, "第一帧已上屏（modeset）");
         }
-        self.flipped = true;
+        out.flipped = true;
         state.needs_redraw = false;
         Ok(())
     }
@@ -1656,9 +1831,10 @@ impl crate::backend::BackendHandle for DrmHandle {
             .try_borrow_mut()
             .map_err(|_| "渲染器正忙（稍后重试）".to_string())?;
         runtime.prepare_capture_context()?;
-        // 先把借用需要的字段拷出来（`renderer` 要被可变借用）
-        let output = runtime.output.clone();
-        let size = (i32::from(runtime.size.0), i32::from(runtime.size.1));
+        let (output, size) = match runtime.output.as_ref() {
+            Some(out) => (out.output.clone(), out.size_i32()),
+            None => return Err("没有输出（显示器拔了？）".into()),
+        };
         let renderer = &mut runtime.renderer;
         crate::backend::capture_region_frame(renderer, state, &output, size, region)
     }
@@ -1674,8 +1850,10 @@ impl crate::backend::BackendHandle for DrmHandle {
             .try_borrow_mut()
             .map_err(|_| "渲染器正忙（稍后重试）".to_string())?;
         runtime.prepare_capture_context()?;
-        let output = runtime.output.clone();
-        let size = (i32::from(runtime.size.0), i32::from(runtime.size.1));
+        let (output, size) = match runtime.output.as_ref() {
+            Some(out) => (out.output.clone(), out.size_i32()),
+            None => return Err("没有输出（显示器拔了？）".into()),
+        };
         let renderer = &mut runtime.renderer;
         crate::backend::capture_into_dmabuf(renderer, state, &output, size, dmabuf)
     }
@@ -1728,6 +1906,8 @@ pub fn init(
     let paused = std::rc::Rc::new(std::cell::Cell::new(false));
     let paused_for_page_flip = paused.clone();
     let paused_for_events = paused.clone();
+    // 热插拔也要能读这个标志（新建的输出要跟着会话的暂停状态走）
+    let paused_for_hotplug_cell = paused.clone();
     // runtime 在设备打开之后才建好；会话事件里通过这个槽位触发一次重绘
     let runtime_slot: std::rc::Rc<
         std::cell::RefCell<Option<std::rc::Rc<std::cell::RefCell<DrmRuntime>>>>,
@@ -1808,6 +1988,10 @@ pub fn init(
     let (mut drm_device, drm_notifier) =
         DrmDevice::new(drm_fd, false).map_err(|err| format!("DrmDevice 失败：{err}"))?;
 
+    let fd_for_control = Arc::new(
+        fd.try_clone()
+            .map_err(|err| format!("dup fd 失败（热插拔对账要用）：{err}"))?,
+    );
     let fd = Arc::new(fd);
     let gbm = GbmDevice::new(fd.clone()).map_err(|err| format!("GbmDevice 失败：{err}"))?;
     // SAFETY: 主线程独占；gbm 活得比 display 久
@@ -1915,7 +2099,7 @@ pub fn init(
         master,
         notes: Vec::new(),
     };
-    let mut source = FrameSource::new(&mut gpu_shim, (width, height))?;
+    let mut source = FrameSource::new(&mut gpu_shim.renderer, &gpu_shim.gbm, (width, height))?;
     source.set_paused(paused_for_page_flip);
     let damage = smithay::backend::renderer::damage::OutputDamageTracker::from_output(&output);
     crate::backend::log_snapshot_config();
@@ -1938,14 +2122,23 @@ pub fn init(
         renderer: gpu_shim.renderer,
         gbm,
         drm: drm_device,
-        surface,
-        source,
-        output: output.clone(),
-        size: (width, height),
-        damage,
-        flipped: false,
-        frames: 0,
-        stats: FrameStats::default(),
+        control_fd: fd_for_control,
+        // 首次接管：直接装好（热插拔走 `attach_output`，两条路共用同一段代码）
+        output: Some(DrmOutput {
+            surface,
+            source,
+            output: output.clone(),
+            connector: target.connector.clone(),
+            size: (width, height),
+            damage,
+            flipped: false,
+            frames: 0,
+            renders: 0,
+            stats: FrameStats::default(),
+            pending_flip: false,
+            last_vblank: None,
+            held: None,
+        }),
         // 默认 **0**（每帧整屏重画）。`age=N` 的语义是"这块 buffer 上一次被写是
         // N 帧前"，而我们用的是 gbm_surface 自己的 buffer 池，NVIDIA 的 EGL 会
         // 分配不止 2 块——写死 2 会漏画，屏幕上就是**光标拖影**（实测过）。
@@ -1954,15 +2147,12 @@ pub fn init(
             .ok()
             .and_then(|value| value.trim().parse().ok())
             .unwrap_or(0),
-        renders: 0,
-        pending_flip: false,
         last_error_at: std::time::Instant::now(),
-        last_vblank: None,
         gamma,
         last_cursor_elements: 0,
         rendered_windows: std::collections::HashSet::new(),
         last_window_audit: 0,
-        held: None,
+        frames_total: 0,
     }));
 
     info!("DrmHandle 已挂到 state.backend");
@@ -1995,7 +2185,12 @@ pub fn init(
             if let Ok(mut runtime) = for_frames_timer.try_borrow_mut() {
                 // **上一次页翻转还没回来就别抢着画**：这时不消费脏标记，
                 // 等 vblank 到了下一 tick 再画。
-                if runtime.pending_flip {
+                if runtime
+                    .output
+                    .as_ref()
+                    .map(|out| out.pending_flip)
+                    .unwrap_or(false)
+                {
                     return again;
                 }
                 // **必须消费掉脏标记**。以前漏了这一行，`needs_redraw` 永远是 true
@@ -2027,19 +2222,28 @@ pub fn init(
         .insert_source(drm_notifier, move |event, _, state| {
             use smithay::backend::drm::DrmEvent;
             match event {
-                DrmEvent::VBlank(_) => {
-                    // 上一帧真的上屏了：允许下一帧提交
+                DrmEvent::VBlank(crtc) => {
+                    // 上一帧真的上屏了：允许下一帧提交（按 crtc 找到对应输出）
                     let Ok(mut runtime) = for_vblank.try_borrow_mut() else {
                         return;
                     };
-                    runtime.pending_flip = false;
                     {
                         let now = std::time::Instant::now();
-                        if let Some(last) = runtime.last_vblank {
-                            runtime.stats.vblank_ms += now.duration_since(last).as_millis();
-                            runtime.stats.vblanks += 1;
+                        if let Some(out) = runtime.output.as_mut() {
+                            if out.surface.crtc() != crtc {
+                                // 不是我们正在用的那个 CRTC（比如刚拔掉的输出）：
+                                // 忽略，别去清别人的 in-flight 标记
+                                return;
+                            }
+                            out.pending_flip = false;
+                            if let Some(last) = out.last_vblank {
+                                out.stats.vblank_ms += now.duration_since(last).as_millis();
+                                out.stats.vblanks += 1;
+                            }
+                            out.last_vblank = Some(now);
+                        } else {
+                            return;
                         }
-                        runtime.last_vblank = Some(now);
                     }
                     if !state.needs_redraw {
                         return;
@@ -2059,6 +2263,35 @@ pub fn init(
             }
         })
         .map_err(|err| format!("插入 DRM 事件源失败：{err}"))?;
+
+    // ---- 9.5) 热插拔：udev 的 connector 变化 ----
+    //
+    // 以前 `UdevBackend` 只在启动时用来找 GPU 路径，插拔显示器**完全没人管**：
+    // 拔掉线 → 屏幕停在最后一帧，合成器继续往一个不存在的 CRTC 提交（EBUSY 刷屏）；
+    // 插回来 → 也不会重新 modeset。现在把 udev 当事件源接进来：任何变化都去
+    // 和 sysfs 对一遍账（`refresh_outputs`），该摘的摘、该接的接。
+    {
+        let for_hotplug = runtime.clone();
+        let paused_for_hotplug = paused_for_hotplug_cell.clone();
+        let udev = UdevBackend::new(&seat).map_err(|err| format!("udev 后端创建失败：{err}"))?;
+        event_loop
+            .handle()
+            .insert_source(udev, move |event, _, state: &mut crate::state::Mojia| {
+                use smithay::backend::udev::UdevEvent;
+                let interesting = matches!(
+                    event,
+                    UdevEvent::Changed { .. } | UdevEvent::Added { .. } | UdevEvent::Removed { .. }
+                );
+                if !interesting {
+                    return;
+                }
+                tracing::debug!(?event, "udev: DRM 设备变化，开始对账");
+                if let Ok(mut runtime) = for_hotplug.try_borrow_mut() {
+                    runtime.refresh_outputs(state, paused_for_hotplug.clone());
+                }
+            })
+            .map_err(|err| format!("插入 udev 事件源失败：{err}"))?;
+    }
 
     // 填槽位（resume 时要用）
     *runtime_slot.borrow_mut() = Some(runtime.clone());
