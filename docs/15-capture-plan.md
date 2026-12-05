@@ -416,3 +416,32 @@ GPU driver: nouveau
 
 也就是说 nvidia 没修好之前，合成器照样能跑（只是没有 nvidia 专有栈的性能）。
 `--drm-check` 的 `GPU driver:` 那一行就是为了一眼看清现在是谁在驱动显卡。
+
+### 11.2 一条命令跑完 tty3 自检：`scripts/tty3-check.sh`
+
+VT 上打字难受、也复制不了，所以把整条链路压进一个脚本（屏幕输出**只有 ASCII**，
+VT 字体没有中文字形）：
+
+```sh
+# 在 Ctrl+Alt+F3 的文本 VT 上，普通用户登录后：
+cd ~/workspace/mojia && scripts/tty3-check.sh
+```
+
+四步：
+
+1. **驱动自检**：跑 `--drm-check`，打印 `GPU driver:` / `EGL/GLES ready` /
+   `dmabuf formats`；如果 libseat 没有活动会话（也就是你在图形会话里误跑），
+   **直接停在这里**，不去占屏
+2. **二进制**：三个可执行文件是否都在（缺了会提示先去图形会话里 build）
+3. **起会话 + 自检**：`MOJIA_CAPTURE_SELFTEST=<APP> scripts/go-drm.sh --command <CMD>`，
+   看门狗 60 秒后自动退出，不需要按键
+4. **结论**：从日志里挑出 selftest 段，打印
+
+```
+  toplevel + shm   : OK
+  toplevel + dmabuf: OK | SKIPPED (no dmabuf device in this session) | FAILED
+```
+
+   再把原始细节的**非 ASCII 字符剔掉**后附在后面（VT 上能读）。
+
+可调：`APP=org.gnome.Calculator`（截哪个应用）、`CMD=gnome-calculator`（起哪个程序）。
