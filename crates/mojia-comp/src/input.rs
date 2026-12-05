@@ -409,6 +409,8 @@ impl Mojia {
     /// - `absolute > 0` 且同时有 `relative`：有两个设备在用不同方式报坐标，会互相拽
     /// - `max_delta` 很大（> 200）：有一次巨大的跳变（"乱飘"）
     pub fn pointer_stats_tick(&mut self) {
+        // cursor session 的位置/热点（每秒聚合一次就够了：这是"录屏带光标"那种用途）
+        crate::handlers::image_copy_capture::update_cursor_sessions(self);
         let stats = std::mem::take(&mut self.pointer_stats);
         if stats.relative == 0 && stats.absolute == 0 {
             return;

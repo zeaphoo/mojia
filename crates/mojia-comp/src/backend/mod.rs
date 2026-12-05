@@ -34,6 +34,13 @@ pub trait BackendHandle {
         target: (i32, i32),
     ) -> Result<CaptureFrame, String>;
 
+    /// 把**光标图像**渲染并读回成像素（cursor session 用）。
+    fn capture_cursor(
+        &self,
+        state: &mut crate::state::Mojia,
+        size: (i32, i32),
+    ) -> Result<CaptureFrame, String>;
+
     /// 把**单个窗口**渲染进客户端给的 dmabuf（`ext-image-copy-capture` 用）。
     fn capture_window_to_dmabuf(
         &self,
@@ -407,6 +414,78 @@ pub(crate) fn capture_window_frame(
     let size = (target.0.max(1), target.1.max(1));
     let region = smithay::utils::Rectangle::<i32, Logical>::from_size(Size::from(size));
     read_texture_region(renderer, &texture, size, region, Scale::from(1.0))
+}
+
+/// 渲染**光标图像**并读回成像素（`ext-image-copy-capture` 的 cursor session 用）。
+///
+/// 背景清成全透明：光标图像是带 alpha 的贴图，客户端会把它叠在自己画的光标上。
+pub(crate) fn capture_cursor_frame(
+    renderer: &mut GlesRenderer,
+    state: &mut crate::state::Mojia,
+    size: (i32, i32),
+) -> Result<CaptureFrame, String> {
+    use smithay::{
+        backend::{
+            allocator::Fourcc,
+            renderer::{
+                element::{AsRenderElements, Element, RenderElement},
+                gles::GlesTexture,
+                Bind, Frame, Offscreen, Renderer,
+            },
+        },
+        utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
+    };
+
+    let scale = Scale::from(1.0);
+    let size = (size.0.max(1), size.1.max(1));
+    let elements: Vec<crate::draws::CustomRenderElements<GlesRenderer>> = state
+        .pointer_element
+        .render_elements(renderer, Point::<i32, Physical>::from((0, 0)), scale, 1.0);
+    if elements.is_empty() {
+        return Err("光标没有图像（主题没加载？）".into());
+    }
+
+    let mut texture = <GlesRenderer as Offscreen<GlesTexture>>::create_buffer(
+        renderer,
+        Fourcc::Abgr8888,
+        Size::<i32, Buffer>::from(size),
+    )
+    .map_err(|err| format!("创建离屏纹理失败：{err}"))?;
+
+    {
+        let physical_size = Size::<i32, Physical>::from(size);
+        let mut framebuffer = renderer
+            .bind(&mut texture)
+            .map_err(|err| format!("绑定离屏纹理失败：{err}"))?;
+        let mut frame = renderer
+            .render(&mut framebuffer, physical_size, Transform::Normal)
+            .map_err(|err| format!("创建帧失败：{err}"))?;
+        // 全透明：光标图像是贴图，不能有底色
+        frame
+            .clear(
+                smithay::backend::renderer::Color32F::new(0.0, 0.0, 0.0, 0.0),
+                &[Rectangle::from_size(physical_size)],
+            )
+            .map_err(|err| format!("清屏失败：{err}"))?;
+        for element in elements.iter().rev() {
+            let geometry = element.geometry(scale);
+            if geometry.size.w <= 0 || geometry.size.h <= 0 {
+                continue;
+            }
+            let damage = [Rectangle::from_size(geometry.size)];
+            element
+                .draw(&mut frame, element.src(), geometry, &damage, &[])
+                .map_err(|err| format!("画光标失败：{err}"))?;
+        }
+        frame
+            .finish()
+            .map_err(|err| format!("提交帧失败：{err}"))?
+            .wait()
+            .map_err(|err| format!("等待渲染完成失败：{err}"))?;
+    }
+
+    let region = Rectangle::<i32, Logical>::from_size(Size::from(size));
+    read_texture_region(renderer, &texture, size, region, scale)
 }
 
 /// 把一块纹理整张贴进客户端给的 dmabuf。

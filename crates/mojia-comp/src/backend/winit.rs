@@ -59,6 +59,25 @@ impl BackendHandle for WinitHandle {
         }
     }
 
+    fn capture_cursor(
+        &self,
+        state: &mut Mojia,
+        size: (i32, i32),
+    ) -> Result<crate::backend::CaptureFrame, String> {
+        let mut backend_ref = self
+            .0
+            .try_borrow_mut()
+            .map_err(|_| "渲染器正忙".to_string())?;
+        let bound = backend_ref.bind();
+        match bound {
+            Ok((renderer, framebuffer)) => {
+                drop(framebuffer);
+                crate::backend::capture_cursor_frame(renderer, state, size)
+            }
+            Err(err) => Err(format!("绑定渲染器失败：{err}")),
+        }
+    }
+
     fn capture_window(
         &self,
         state: &mut Mojia,

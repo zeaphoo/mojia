@@ -191,6 +191,12 @@ pub struct Mojia {
     /// 用这些格式分配 dmabuf，我们才导得进来。
     pub capture_dmabuf_device: Option<u64>,
     pub capture_dmabuf_formats: Vec<smithay::backend::allocator::Format>,
+    /// 还在监听的 cursor session（`ext-image-copy-capture` 的 cursor 部分）：
+    /// (捕获来源, session)。指针移动时给它们发 position/hotspot。
+    pub cursor_sessions: Vec<(
+        crate::handlers::image_copy_capture::SourceKind,
+        smithay::reexports::wayland_protocols::ext::image_copy_capture::v1::server::ext_image_copy_capture_cursor_session_v1::ExtImageCopyCaptureCursorSessionV1,
+    )>,
     /// 夜灯是否走**真 gamma LUT**（DRM 后端且成功拿到 CRTC 时才是 true）。
     ///
     /// 为 true 时 `scene` 不再叠加暖色 —— 否则等于同一件事做两遍，
@@ -446,6 +452,7 @@ impl Mojia {
             idle_timeout: None,
             night_light: 0,
             foreign_toplevel_list: None,
+            cursor_sessions: Vec::new(),
             capture_dmabuf_device: None,
             capture_dmabuf_formats: Vec::new(),
             capture_sessions: Vec::new(),

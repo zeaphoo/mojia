@@ -512,3 +512,30 @@ $ ./target/debug/mojia-capture-test --dmabuf-probe 0x34325241 0x0
 ```
 
 dmabuf 目标通了 —— 合成器把窗口直接画进了客户端的 GPU 缓冲。
+
+### 11.5 cursor session + 伤害增量（顺手补的两块）
+
+**cursor session**（`create_pointer_cursor_session` → `get_capture_session`）现在
+真的实现了，不再回 `post_error(unsupported)`：
+
+- session 的 constraints 尺寸 = **光标位图大小**（`PointerElement::physical_size()`），
+  只广播 shm（一张 24×24 的图不值得为零拷贝搞一套 dmabuf 约束）
+- 帧内容 = 把光标元素渲到离屏纹理（背景清成**全透明**），读回 ARGB8888 —— 客户端
+  拿到的是一张带 alpha 的贴图，可以叠在自己画的光标上
+- `enter` / `leave` / `position` / `hotspot`：创建时按当前指针位置初始化，
+  之后每秒聚合更新一次（`input::pointer_stats_tick` → `update_cursor_sessions`）；
+  指针出了捕获区域就发 `leave`；客户端 `destroy` 时从列表里摘掉
+- 源已经失效（窗口关了/输出拔了）→ 新 session 直接 `stopped()`
+
+**伤害增量**（DRM）：
+
+```rust
+// 以前：age 靠猜（写死 2 → NVIDIA 上拖影；退回 0 → 每帧整屏重绘）
+// 现在：直接问 EGL
+let age = out.source.egl_surface.buffer_age().unwrap_or(0);
+```
+
+`eglQuerySurface(EGL_BUFFER_AGE_EXT)` 给的是这块 buffer 的真实年龄，拿去喂
+`OutputDamageTracker`。**必须在 `renderer.bind(egl_surface)` 之前问**（bind 拿走
+可变借用）。60 帧统计里 `age_avg=` 就是这一批帧的实际平均年龄 —— 大于 0 说明
+伤害跟踪在生效（不再是整屏重绘）。

@@ -43,6 +43,9 @@ use smithay::{
                 ext_image_copy_capture_frame_v1::{
                     ExtImageCopyCaptureFrameV1, FailureReason, Request as FrameRequest,
                 },
+                ext_image_copy_capture_cursor_session_v1::{
+                    ExtImageCopyCaptureCursorSessionV1, Request as CursorSessionRequest,
+                },
                 ext_image_copy_capture_manager_v1::{
                     ExtImageCopyCaptureManagerV1, Request as ManagerRequest,
                 },
@@ -73,8 +76,22 @@ pub enum SourceKind {
     Toplevel(String),
 }
 
+/// 一个 session 截什么
+#[derive(Debug, Clone)]
+pub enum SessionSource {
+    /// 输出或窗口的图像
+    Image(SourceKind),
+    /// 光标图像（`create_pointer_cursor_session`）；尺寸是光标位图大小
+    Cursor,
+}
+
 /// session 的 user data
 pub struct SessionData {
+    pub source: SessionSource,
+}
+
+/// cursor session 的 user data
+pub struct CursorSessionData {
     pub source: SourceKind,
 }
 
@@ -83,7 +100,7 @@ pub struct SessionData {
 /// `attach_buffer` 之后再 `capture()`，中间要保存客户端给的 buffer ——
 /// `Dispatch` 只给我们 `&FrameData`，所以用 `RefCell`。
 pub struct FrameData {
-    pub source: SourceKind,
+    pub source: SessionSource,
     pub buffer: Mutex<Option<WlBuffer>>,
 }
 
@@ -221,15 +238,40 @@ impl Dispatch<ExtImageCopyCaptureManagerV1, ()> for Mojia {
                     resource.post_error(1u32, "source has no data".to_string());
                     return;
                 };
-                let new_session = init.init(session, SessionData { source: kind.clone() });
-                send_constraints(state, &new_session, &kind);
+                let new_session = init.init(
+                    session,
+                    SessionData {
+                        source: SessionSource::Image(kind.clone()),
+                    },
+                );
+                send_constraints(state, &new_session, &SessionSource::Image(kind.clone()));
                 if let Some(identifier) = session_identifier(&kind) {
                     state.capture_sessions.push((identifier, new_session));
                 }
             }
-            ManagerRequest::CreatePointerCursorSession { .. } => {
-                // 光标已经画进图里了，不提供独立的光标 source
-                resource.post_error(2u32, "cursor sessions are not supported".to_string());
+            ManagerRequest::CreatePointerCursorSession { session, source, .. } => {
+                let Some(kind) = source.data::<SourceKind>().cloned() else {
+                    resource.post_error(1u32, "source has no data".to_string());
+                    return;
+                };
+                let new_session = init.init(
+                    session,
+                    CursorSessionData {
+                        source: kind.clone(),
+                    },
+                );
+                // 光标进/出捕获区域 + 位置/热点：创建时按当前状态初始化，
+                // 之后每次指针移动（每秒聚合一次）再更新
+                match cursor_position_in_source(state, &kind) {
+                    Some((x, y)) => {
+                        new_session.enter();
+                        new_session.position(x, y);
+                        let hotspot = state.pointer_element.hotspot();
+                        new_session.hotspot(hotspot.x, hotspot.y);
+                    }
+                    None => new_session.leave(),
+                }
+                state.cursor_sessions.push((kind, new_session));
             }
             ManagerRequest::Destroy => {}
             _ => {}
@@ -247,7 +289,22 @@ fn session_identifier(kind: &SourceKind) -> Option<String> {
 /// 把 constraints（尺寸 + 支持的格式 + done）发给 session。
 ///
 /// 会话期间允许重发：窗口被客户端改了尺寸时，我们会在截图失败的同时发一份新的。
-fn send_constraints(state: &Mojia, session: &ExtImageCopyCaptureSessionV1, kind: &SourceKind) {
+fn send_constraints(
+    state: &Mojia,
+    session: &ExtImageCopyCaptureSessionV1,
+    source: &SessionSource,
+) {
+    let kind = match source {
+        SessionSource::Image(kind) => kind,
+        SessionSource::Cursor => {
+            // 光标 session 只要一张小图：尺寸 = 光标位图
+            let (w, h) = state.pointer_element.physical_size();
+            session.buffer_size(w.max(1) as u32, h.max(1) as u32);
+            session.shm_format(wl_shm::Format::Argb8888);
+            session.done();
+            return;
+        }
+    };
     let size = match kind {
         SourceKind::Output(output) => output
             .current_mode()
@@ -288,6 +345,47 @@ fn send_constraints(state: &Mojia, session: &ExtImageCopyCaptureSessionV1, kind:
         }
     }
     session.done();
+}
+
+impl Dispatch<ExtImageCopyCaptureCursorSessionV1, CursorSessionData> for Mojia {
+    fn request(
+        state: &mut Self,
+        _client: &Client,
+        resource: &ExtImageCopyCaptureCursorSessionV1,
+        request: CursorSessionRequest,
+        data: &CursorSessionData,
+        _dh: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            CursorSessionRequest::GetCaptureSession { session } => {
+                // 源已经失效（窗口关了/输出拔了）：给一个空 session，客户端会看到
+                // `stopped`（size=1x1），比直接崩协议好
+                let alive = match data.source {
+                    SourceKind::Output(ref output) => state.space.outputs().any(|o| o == output),
+                    SourceKind::Toplevel(ref identifier) => {
+                        state.window_by_foreign_identifier(identifier).is_some()
+                    }
+                };
+                let new_session = init.init(
+                    session,
+                    SessionData {
+                        source: SessionSource::Cursor,
+                    },
+                );
+                if !alive {
+                    new_session.stopped();
+                }
+            }
+            CursorSessionRequest::Destroy => {
+                // 客户端撤了：别再给它发 position/hotspot
+                state
+                    .cursor_sessions
+                    .retain(|(_, known)| known != resource);
+            }
+            _ => {}
+        }
+    }
 }
 
 impl Dispatch<ExtImageCopyCaptureSessionV1, SessionData> for Mojia {
@@ -352,6 +450,81 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, FrameData> for Mojia {
     }
 }
 
+/// 光标 session 的一帧：渲染光标图像 → 拷进客户端 shm buffer。
+///
+/// 只支持 shm（一张 24×24 的图不值得为零拷贝搞一套 dmabuf 约束）。
+fn capture_cursor_into_frame(
+    state: &mut Mojia,
+    frame: &ExtImageCopyCaptureFrameV1,
+    buffer: &WlBuffer,
+) {
+    use smithay::wayland::shm;
+
+    let info = shm::with_buffer_contents(buffer, |_ptr, _len, data| {
+        (data.width, data.height, data.format)
+    });
+    let Ok((width, height, format)) = info else {
+        frame.failed(FailureReason::Unknown);
+        return;
+    };
+    if format != wl_shm::Format::Argb8888 && format != wl_shm::Format::Xrgb8888 {
+        frame.failed(FailureReason::Unknown);
+        return;
+    }
+
+    let Some(backend) = state.backend.clone() else {
+        frame.failed(FailureReason::Unknown);
+        return;
+    };
+    let capture = match backend.capture_cursor(state, (width, height)) {
+        Ok(capture) => capture,
+        Err(err) => {
+            tracing::debug!(%err, "cursor session：渲染光标失败");
+            frame.failed(FailureReason::Unknown);
+            return;
+        }
+    };
+
+    if capture.width != width || capture.height != height {
+        tracing::debug!(
+            want = ?(width, height),
+            got = ?(capture.width, capture.height),
+            "cursor session：buffer 尺寸不匹配"
+        );
+        frame.failed(FailureReason::BufferConstraints);
+        return;
+    }
+
+    let copied = shm::with_buffer_contents_mut(buffer, |ptr, len, data| {
+        let row_bytes = (capture.width as usize) * 4;
+        let dst_stride = data.stride as usize;
+        if dst_stride < row_bytes || len < dst_stride * capture.height as usize {
+            return false;
+        }
+        for row in 0..capture.height as usize {
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    capture.pixels.as_ptr().add(row * capture.stride as usize),
+                    ptr.add(row * dst_stride),
+                    row_bytes,
+                );
+            }
+        }
+        true
+    });
+
+    match copied {
+        Ok(true) => {
+            frame.transform(
+                smithay::reexports::wayland_server::protocol::wl_output::Transform::Normal,
+            );
+            frame.damage(0, 0, width, height);
+            frame.ready();
+        }
+        _ => frame.failed(FailureReason::Unknown),
+    }
+}
+
 /// dmabuf 目标：直接渲染进去，然后 transform / damage / ready。
 fn capture_into_dmabuf_frame(
     state: &mut Mojia,
@@ -403,13 +576,60 @@ fn capture_into_dmabuf_frame(
     }
 }
 
+/// 光标热点相对 source 左上角的位置（cursor session 的 `position` 事件用）。
+fn cursor_position_in_source(state: &Mojia, source: &SourceKind) -> Option<(i32, i32)> {
+    let pointer = state.seat.get_pointer()?;
+    let location = pointer.current_location();
+
+    // 捕获区域的全局矩形（逻辑坐标）
+    let area = match source {
+        SourceKind::Output(output) => state.space.output_geometry(output)?,
+        SourceKind::Toplevel(identifier) => {
+            let window = state.window_by_foreign_identifier(identifier)?;
+            let loc = state.space.element_location(&window)?;
+            let size = window.geometry().size;
+            Rectangle::<i32, Logical>::new(loc, Size::from((size.w.max(1), size.h.max(1))))
+        }
+    };
+
+    let x = location.x - f64::from(area.loc.x);
+    let y = location.y - f64::from(area.loc.y);
+    if x < 0.0 || y < 0.0 || x > f64::from(area.size.w) || y > f64::from(area.size.h) {
+        return None;
+    }
+    Some((x as i32, y as i32))
+}
+
+/// 指针动了：把 cursor session 的 `position` / `hotspot` 刷新一遍（每秒聚合）。
+pub fn update_cursor_sessions(state: &mut Mojia) {
+    if state.cursor_sessions.is_empty() {
+        return;
+    }
+    let hotspot = state.pointer_element.hotspot();
+    let mut alive = Vec::with_capacity(state.cursor_sessions.len());
+    for (kind, session) in std::mem::take(&mut state.cursor_sessions) {
+        match cursor_position_in_source(state, &kind) {
+            Some((x, y)) => {
+                session.position(x, y);
+                session.hotspot(hotspot.x, hotspot.y);
+            }
+            None => session.leave(),
+        }
+        alive.push((kind, session));
+    }
+    state.cursor_sessions = alive;
+}
+
 /// 渲染 → 拷进客户端 buffer → transform / damage / ready。
 fn capture_into_frame(
     state: &mut Mojia,
     frame: &ExtImageCopyCaptureFrameV1,
-    source: &SourceKind,
+    source: &SessionSource,
     buffer: &WlBuffer,
 ) {
+    let SessionSource::Image(source) = source else {
+        return capture_cursor_into_frame(state, frame, buffer);
+    };
     use smithay::wayland::shm;
 
     // dmabuf 路径：省掉"读回 + memcpy"，客户端直接拿到纹理
