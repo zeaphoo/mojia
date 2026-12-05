@@ -244,6 +244,7 @@ impl Mojia {
         use smithay::reexports::input::AccelProfile;
 
         let mut applied = 0usize;
+        let mut names: Vec<String> = Vec::new();
         for device in &self.input_devices {
             // libinput 没有单独的 "Touchpad" capability：触摸屏也有 Touch。
             // 判据用**支持 tap 的手指数量**（触摸板 1~5，触摸屏 0）。
@@ -276,6 +277,7 @@ impl Mojia {
                 let _ = device.config_tap_set_enabled(settings.tap_to_click);
             }
 
+            names.push(device.name().to_string());
             tracing::debug!(
                 device = %device.name(),
                 touchpad = is_touchpad,
@@ -289,6 +291,7 @@ impl Mojia {
         }
         tracing::info!(
             devices = applied,
+            names = ?names,
             mouse = ?(self.pointer_settings.speed, self.pointer_settings.accel_profile.as_str()),
             touchpad = ?(self.touchpad_settings.speed, self.touchpad_settings.accel_profile.as_str()),
             "指针设置下发完成"

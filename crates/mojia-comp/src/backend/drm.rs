@@ -1018,6 +1018,8 @@ struct FrameStats {
     damage_area: i64,
     /// 两帧之间的时间（从上一帧提交算起）
     interval_ms: u128,
+    /// 这一批帧的 buffer age 合计（`age=0` 的帧也算 0）
+    age_total: u128,
     last_commit: Option<std::time::Instant>,
     frames: u64,
     /// vblank 事件间隔（看"帧率上不去"是不是等 vblank 等的）
@@ -1570,6 +1572,23 @@ impl DrmRuntime {
             }
         }
 
+        // damage 跟踪的 `age` = "这块 buffer 上一次被写是几帧前"：
+        // 0 表示内容未知（整屏重画），N 表示可以复用 N 帧前的内容。
+        //
+        // 以前这里是"猜"：写死 2（假设双缓冲）结果在 NVIDIA 上出现光标拖影
+        // （它分配了不止 2 块 buffer），于是又退回 0 = 每帧整屏重绘。
+        // 现在直接问 EGL：`eglQuerySurface(EGL_BUFFER_AGE_EXT)` 给出的就是真实
+        // 年龄；拿不到（驱动不支持）或要求强制全画时才用 0（保守但正确）。
+        // 注意：**必须在 bind 之前问**（bind 会拿走 egl_surface 的可变借用）。
+        let mut age = match out.source.egl_surface.buffer_age() {
+            Some(age) if age > 0 => age as usize,
+            _ => 0,
+        };
+        if self.damage_age > 0 && !out.renders.is_multiple_of(60) {
+            // 调试用：`MOJIA_DAMAGE_AGE=N` 强制指定年龄（排查伤害问题时用）
+            age = self.damage_age;
+        }
+
         let t_render = std::time::Instant::now();
         // context 已经在上面切好了（元素创建之前），这里直接绑定
         {
@@ -1577,15 +1596,6 @@ impl DrmRuntime {
                 .renderer
                 .bind(&mut out.source.egl_surface)
                 .map_err(|err| format!("绑定 EGL 表面失败：{err}"))?;
-            // damage 跟踪：`age` = "这块 buffer 上一次被写是几帧前"。
-            // gbm_surface 默认双缓冲，所以 2 是最保守的正确值；
-            // age=0 表示"内容未知，整屏重画"——4K 上单帧 ~30ms，鼠标一动就掉帧。
-            // 每 60 帧强制一次全画，避免任何累积误差变成永久残影。
-            let age = if out.renders.is_multiple_of(60) {
-                0
-            } else {
-                self.damage_age
-            };
             let result = out
                 .damage
                 .render_output(&mut self.renderer, &mut target, age, &elements, CLEAR_COLOR)
@@ -1701,6 +1711,7 @@ impl DrmRuntime {
                 out.stats.interval_ms += now.duration_since(last).as_millis();
             }
             out.stats.last_commit = Some(now);
+            out.stats.age_total += age as u128;
             out.stats.render_us += render_us;
             out.stats.swap_us += swap_us;
             out.stats.flip_us += flip_us;
@@ -1715,7 +1726,7 @@ impl DrmRuntime {
                     flip_us = out.stats.flip_us / n,
                     damage_percent =
                         (out.stats.damage_area as f64 / total_px as f64 * 100.0).round(),
-                    age = self.damage_age,
+                    age_avg = out.stats.age_total / n,
                     vblank_ms = out.stats.vblank_ms.checked_div(out.stats.vblanks as u128).unwrap_or(0),
                     vblanks = out.stats.vblanks,
                     "帧耗时（60 帧平均）"
@@ -2315,6 +2326,39 @@ pub fn init(
         let mut context = Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));
         // 这个 API 的 Err 是 `()`（libinput 的 udev_assign_seat 只返回 -1）
         context.udev_assign_seat(&seat).map_err(|()| "libinput 分配 seat 失败".to_string())?;
+
+        // **先把"已经在座上的设备"枚举出来**，别指望 `DeviceAdded` 事件。
+        //
+        // 踩过：真机上跑起来日志里只有 `指针设置下发完成 devices=0` ——
+        // 也就是说鼠标速度/自然滚动这些设置**一个设备都没应用**。原因是
+        // `udev_assign_seat` 之后的初始设备事件要等事件源第一次 dispatch 才出来，
+        // 而 Shell 可能在那之前就把设置发过来了；更糟的是某些版本/时序下这批
+        // 初始 DeviceAdded 事件根本不会以我们期望的顺序出现。
+        // 这里自己 dispatch 一次、把 Device 事件吃掉：确定性地拿到设备列表。
+        let mut enumerated = 0usize;
+        if let Err(err) = context.dispatch() {
+            warn!(%err, "libinput 初始 dispatch 失败");
+        }
+        loop {
+            let mut events = Vec::new();
+            for event in context.by_ref() {
+                events.push(event);
+            }
+            if events.is_empty() {
+                break;
+            }
+            for event in events {
+                if let smithay::reexports::input::Event::Device(
+                    smithay::reexports::input::event::DeviceEvent::Added(event),
+                ) = event
+                {
+                    use smithay::reexports::input::event::EventTrait as _;
+                    state.note_input_device(event.device());
+                    enumerated += 1;
+                }
+            }
+        }
+        info!(devices = enumerated, "libinput 初始设备枚举");
         event_loop
             .handle()
             .insert_source(
