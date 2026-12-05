@@ -9,6 +9,7 @@
 //! ```
 
 mod icc;
+mod outputs;
 
 use std::{
     os::unix::io::AsFd,
@@ -54,6 +55,22 @@ fn main() {
             .and_then(|value| value.strip_prefix("0x").and_then(|hex| u64::from_str_radix(hex, 16).ok()))
             .unwrap_or(0);
         icc::probe_dmabuf(fourcc, modifier, 360, 492);
+        return;
+    }
+
+    // `--outputs`：列输出（`wlr-output-management`），可选 `--set-mode` 真的改一次
+    if args.iter().any(|arg| arg == "--outputs") {
+        let value = |name: &str| {
+            args.iter()
+                .position(|arg| arg == name)
+                .and_then(|index| args.get(index + 1))
+                .cloned()
+        };
+        outputs::run(outputs::Request {
+            mode: value("--set-mode"),
+            transform: value("--set-transform"),
+            scale: value("--set-scale").and_then(|value| value.parse().ok()),
+        });
         return;
     }
 

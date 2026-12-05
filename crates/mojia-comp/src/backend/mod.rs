@@ -66,6 +66,84 @@ pub trait BackendHandle {
         region: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
         dmabuf: &Dmabuf,
     ) -> Result<(), String>;
+
+    /// 应用一批输出配置改动（分辨率/刷新率/位置/变换/缩放/开关）。
+    ///
+    /// 能改到什么程度是后端的责任：DRM 能真的重新 modeset（`DrmSurface::use_mode`），
+    /// 嵌套后端只能改逻辑参数（分辨率由宿主窗口决定）。
+    fn apply_output_changes(
+        &self,
+        state: &mut crate::state::Mojia,
+        changes: &[OutputChange],
+    ) -> Result<(), String>;
+}
+
+/// 一条输出配置改动（来自 `wlr-output-management`，之后也来自设置中心）。
+///
+/// `mode: None` 表示"关掉这个输出"；其余字段 `None` 表示"保持不变"。
+#[derive(Debug, Clone)]
+pub struct OutputChange {
+    /// 输出名（`Output::name()`，例如 `mojia-drm-HDMI-A-1`）
+    pub output_name: String,
+    pub enabled: bool,
+    pub mode: Option<smithay::output::Mode>,
+    pub position: Option<(i32, i32)>,
+    pub transform: Option<smithay::utils::Transform>,
+    pub scale: Option<f64>,
+}
+
+impl crate::state::Mojia {
+    /// 校验一批改动（`test` 请求用：**只检查、不落地**）。
+    pub fn validate_output_changes(&mut self, changes: &[OutputChange]) -> Result<(), String> {
+        if changes.is_empty() {
+            return Err("这份配置里没有任何输出".into());
+        }
+        // 关掉最后一个输出 = 黑屏且无法用键盘救回来（敲 wlr-randr 的客户端就在
+        // 那块屏上）。这里直接拒绝，而不是让用户重启。
+        let total = self.space.outputs().count();
+        let off = changes.iter().filter(|change| !change.enabled).count();
+        if off >= total {
+            return Err("不能关掉最后一个输出（这会黑屏且无法用键盘恢复）".to_string());
+        }
+        // 模式必须真的存在：客户端可能拿一个不属于这个头的 Mode 塞过来
+        for change in changes {
+            let Some(output) = self
+                .space
+                .outputs()
+                .find(|output| output.name() == change.output_name)
+                .cloned()
+            else {
+                return Err(format!("没有这个输出：{}", change.output_name));
+            };
+            if let Some(mode) = change.mode {
+                if mode.size.w <= 0 || mode.size.h <= 0 {
+                    return Err(format!("模式尺寸非法：{}x{}", mode.size.w, mode.size.h));
+                }
+                let known = output.modes().iter().any(|item| item.size == mode.size);
+                if !known {
+                    return Err(format!(
+                        "{} 没有 {}x{} 这个模式",
+                        change.output_name, mode.size.w, mode.size.h
+                    ));
+                }
+            }
+            if let Some(scale) = change.scale {
+                if !(scale.is_finite() && scale > 0.0) {
+                    return Err(format!("缩放非法：{scale}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 真正应用一批改动。
+    pub fn apply_output_changes(&mut self, changes: &[OutputChange]) -> Result<(), String> {
+        self.validate_output_changes(changes)?;
+        let Some(backend) = self.backend.clone() else {
+            return Err("没有后端（还没初始化）".into());
+        };
+        backend.apply_output_changes(self, changes)
+    }
 }
 
 

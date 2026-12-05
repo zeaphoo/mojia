@@ -155,6 +155,9 @@ pub struct OutputInfo {
     pub crtc_handle: Option<crtc::Handle>,
     /// 首选模式（DRM `Mode`，含刷新率）
     pub mode: Option<Mode>,
+    /// 连接器报告的**全部**模式（`wlr-output-management` 要把它们列给客户端，
+    /// 改分辨率时还得拿回内核的 `Mode` 才能真的 modeset）
+    pub all_modes: Vec<Mode>,
     pub connector: String,
     pub connected: bool,
     pub crtc: Option<String>,
@@ -459,6 +462,7 @@ fn read_outputs(card: &Card) -> Vec<OutputInfo> {
             connector_handle: handle,
             crtc_handle: current_crtc_handle(card, info.current_encoder()),
             mode: info.modes().first().copied(),
+            all_modes: info.modes().to_vec(),
             connector: format!("{:?}", info.interface()),
             connected: info.state() == ConnectorState::Connected,
             crtc,
@@ -1177,6 +1181,8 @@ struct DrmRuntime {
     last_window_audit: u64,
     /// 帧计数（跨输出，只用于"窗口自检"和快照节流）
     frames_total: u64,
+    /// 会话挂起标记（VT 切走）。改分辨率时要重建 `FrameSource`，得把它接回去
+    paused: Option<std::rc::Rc<std::cell::Cell<bool>>>,
 }
 
 impl DrmRuntime {
@@ -1233,10 +1239,21 @@ impl DrmRuntime {
             Some(OutputScale::Fractional(1.0)),
             Some(position.into()),
         );
+        // 连接器报告的**所有**模式都挂上去：`wlr-output-management` 要把它们列给
+        // 客户端（`wlr-randr` 打出来的就是这张表），改分辨率时再从里面挑一个。
+        for kms in &info.all_modes {
+            let (mode_w, mode_h) = kms.size();
+            output.add_mode(OutputMode {
+                size: (i32::from(mode_w), i32::from(mode_h)).into(),
+                refresh: i32::try_from(kms.vrefresh() * 1000).unwrap_or(60_000),
+            });
+        }
         output.set_preferred(output_mode);
         state.space.map_output(&output, position);
 
         let mut source = FrameSource::new(&mut self.renderer, &self.gbm, (width, height))?;
+        // 存一份挂起标记：改分辨率时 `FrameSource` 要重建，得把它接回去
+        self.paused = Some(paused.clone());
         source.set_paused(paused);
         let damage =
             smithay::backend::renderer::damage::OutputDamageTracker::from_output(&output);
@@ -1318,6 +1335,10 @@ impl DrmRuntime {
                 None => info!("热插拔：当前没有可用输出（等显示器插上）"),
             }
         }
+
+        // 绑定着 wlr-output-management 的客户端（wdisplays / 设置中心）要跟着变：
+        // 拔掉的头发 `finished`，新插上的建头，然后发新 serial
+        crate::handlers::output_management::sync_managers(state);
     }
 
     /// 窗口自检：每 10 秒报一次"哪些窗口还没出现在屏幕上"，并附上判定所需的字段。
@@ -1422,6 +1443,149 @@ impl DrmRuntime {
         let output = out.output.clone();
         let size = out.size_i32();
         crate::backend::snapshot_frame(&mut self.renderer, state, &output, size, path)
+    }
+
+    /// 应用一批输出配置改动（`wlr-output-management` 的 `apply`）。
+    ///
+    /// 这里是我们**唯一**会真的动 KMS 模式的地方：
+    ///
+    /// - 分辨率/刷新率：`DrmSurface::use_mode` + 重建 `FrameSource`（gbm_surface 的
+    ///   尺寸是建的时候定的，换模式必须换一块）+ 重建 `OutputDamageTracker`
+    /// - 位置/变换/缩放：只改 `Output` 的元数据 + `space.map_output`，
+    ///   下一个 `commit_pending` 生效
+    ///
+    /// 为什么把 `out` 从 `self.output` 里**取出来再放回去**：改模式要同时用
+    /// `self.renderer`（可变）和 `out`（可变），留在 `Option` 里就没法同时借。
+    /// 出错也必须放回去 —— 否则一次失败就把输出弄丢了。
+    fn apply_output_changes(
+        &mut self,
+        state: &mut crate::state::Mojia,
+        changes: &[crate::backend::OutputChange],
+    ) -> Result<(), String> {
+        let card = self
+            .control_fd
+            .try_clone()
+            .map(Card)
+            .map_err(|err| format!("dup fd 失败：{err}"))?;
+        let connectors = read_outputs(&card);
+
+        let Some(mut out) = self.output.take() else {
+            return Err("没有输出（显示器拔了？）".into());
+        };
+        let result = self.apply_to_output(state, &mut out, changes, &connectors);
+        // 无论成败都装回去：输出丢了就什么都没了
+        self.output = Some(out);
+        result
+    }
+
+    fn apply_to_output(
+        &mut self,
+        state: &mut crate::state::Mojia,
+        out: &mut DrmOutput,
+        changes: &[crate::backend::OutputChange],
+        connectors: &[OutputInfo],
+    ) -> Result<(), String> {
+        use smithay::output::{Mode as OutputMode, Scale as OutputScale};
+
+        for change in changes {
+            if change.output_name != out.output.name() {
+                // 单输出模型：别的名字的改动落不了地，明确报错而不是假装成功
+                return Err(format!(
+                    "这个后端现在只驱动一个输出，改不了 {}",
+                    change.output_name
+                ));
+            }
+            if !change.enabled {
+                return Err("拒绝关掉唯一的输出（会黑屏且无法用键盘恢复）".into());
+            }
+            let connector = out.connector.clone();
+            let info = connectors
+                .iter()
+                .find(|item| item.connector == connector)
+                .ok_or_else(|| format!("sysfs 里找不到连接器 {connector}"))?;
+
+            // 1) 分辨率 / 刷新率：真 modeset
+            if let Some(requested) = change.mode {
+                let kms = info
+                    .all_modes
+                    .iter()
+                    .copied()
+                    .find(|kms| {
+                        let (w, h) = kms.size();
+                        i32::from(w) == requested.size.w
+                            && i32::from(h) == requested.size.h
+                            && (requested.refresh <= 0
+                                || i32::try_from(kms.vrefresh() * 1000).ok()
+                                    == Some(requested.refresh))
+                    })
+                    .ok_or_else(|| {
+                        format!(
+                            "{}x{}@{} 不在 {connector} 的模式列表里",
+                            requested.size.w, requested.size.h, requested.refresh
+                        )
+                    })?;
+                if kms != out.surface.current_mode() {
+                    out.surface
+                        .use_mode(kms)
+                        .map_err(|err| format!("use_mode 失败：{err}"))?;
+                    let (width, height) = kms.size();
+                    let mode = OutputMode {
+                        size: (i32::from(width), i32::from(height)).into(),
+                        refresh: i32::try_from(kms.vrefresh() * 1000).unwrap_or(60_000),
+                    };
+                    out.output.change_current_state(Some(mode), None, None, None);
+                    out.size = (width, height);
+                    let mut source =
+                        FrameSource::new(&mut self.renderer, &self.gbm, (width, height))?;
+                    if let Some(flag) = self.paused.clone() {
+                        source.set_paused(flag);
+                    }
+                    out.source = source;
+                    out.damage =
+                        smithay::backend::renderer::damage::OutputDamageTracker::from_output(
+                            &out.output,
+                        );
+                    // 新尺寸 = 新 buffer 池，上一帧持有的那些都得放掉
+                    out.flipped = false;
+                    out.pending_flip = false;
+                    out.held = None;
+                    self.rendered_windows.clear();
+                    info!(
+                        connector = %connector,
+                        width,
+                        height,
+                        refresh = kms.vrefresh(),
+                        "输出模式已切换（use_mode + 重建 gbm_surface）"
+                    );
+                }
+            }
+
+            // 2) 位置 / 变换 / 缩放
+            if change.position.is_some() || change.transform.is_some() || change.scale.is_some() {
+                let location = out.output.current_location();
+                let position = change.position.unwrap_or((location.x, location.y));
+                let transform = change.transform.unwrap_or_else(|| out.output.current_transform());
+                let scale = change
+                    .scale
+                    .map(OutputScale::Fractional)
+                    .unwrap_or_else(|| out.output.current_scale());
+                out.output.change_current_state(
+                    None,
+                    Some(transform),
+                    Some(scale),
+                    Some(position.into()),
+                );
+                out.damage = smithay::backend::renderer::damage::OutputDamageTracker::from_output(
+                    &out.output,
+                );
+                state.space.map_output(&out.output, position);
+            }
+        }
+
+        // 工作区（面板/Dock 的独占区）和窗口吸附都跟着新几何走
+        state.refresh_work_area();
+        state.mark_dirty();
+        Ok(())
     }
 }
 
@@ -1882,6 +2046,23 @@ impl crate::backend::BackendHandle for DrmHandle {
         let renderer = &mut runtime.renderer;
         crate::backend::capture_into_dmabuf(renderer, state, &output, size, dmabuf)
     }
+
+    fn apply_output_changes(
+        &self,
+        state: &mut crate::state::Mojia,
+        changes: &[crate::backend::OutputChange],
+    ) -> Result<(), String> {
+        // 配置来自 wayland 请求（不在渲染中间），借用基本一定成功；
+        // 万一正在渲染就明确回报"稍后重试"，而不是悄悄不生效。
+        let mut runtime = self
+            .runtime
+            .try_borrow_mut()
+            .map_err(|_| "渲染器正忙（稍后重试）".to_string())?;
+        runtime.apply_output_changes(state, changes)?;
+        // 热插拔/改分辨率之后，绑定着 wlr-output-management 的客户端要看到新状态
+        crate::handlers::output_management::sync_managers(state);
+        Ok(())
+    }
 }
 
 /// `mojia-comp --drm`：用 DRM/KMS 起一个真正的会话。
@@ -2086,6 +2267,14 @@ pub fn init(
         Some(OutputScale::Fractional(1.0)),
         Some((0, 0).into()),
     );
+    // 所有模式都挂上（和 `attach_output` 里那段一致：`wlr-randr` 打的就是这张表）
+    for kms in &target.all_modes {
+        let (mode_w, mode_h) = kms.size();
+        output.add_mode(OutputMode {
+            size: (i32::from(mode_w), i32::from(mode_h)).into(),
+            refresh: i32::try_from(kms.vrefresh() * 1000).unwrap_or(60_000),
+        });
+    }
     output.set_preferred(output_mode);
     state.space.map_output(&output, (0, 0));
 
@@ -2125,7 +2314,7 @@ pub fn init(
         notes: Vec::new(),
     };
     let mut source = FrameSource::new(&mut gpu_shim.renderer, &gpu_shim.gbm, (width, height))?;
-    source.set_paused(paused_for_page_flip);
+    source.set_paused(paused_for_page_flip.clone());
     let damage = smithay::backend::renderer::damage::OutputDamageTracker::from_output(&output);
     crate::backend::log_snapshot_config();
 
@@ -2178,6 +2367,7 @@ pub fn init(
         rendered_windows: std::collections::HashSet::new(),
         last_window_audit: 0,
         frames_total: 0,
+        paused: Some(paused_for_page_flip),
     }));
 
     info!("DrmHandle 已挂到 state.backend");

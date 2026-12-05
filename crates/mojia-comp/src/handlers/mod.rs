@@ -4,6 +4,7 @@ pub(crate) mod text_input;
 pub(crate) mod screencopy;
 mod dmabuf;
 pub(crate) mod image_copy_capture;
+pub(crate) mod output_management;
 mod layer_shell;
 mod xdg_shell;
 mod xwayland;

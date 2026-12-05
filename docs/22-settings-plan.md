@@ -3325,3 +3325,90 @@ INFO mojia_comp::input: 指针设置下发完成 devices=12 names=["Compx DAREU 
   portal；`net usershare add` 实测 `You do not have permission`（用户不在
   sambashare 组，`/var/lib/samba/usershares` 是 0700 root）
 - `online-accounts`（S4）：按用户要求先不做
+
+---
+
+## 74. `wlr-output-management`：终于有了"能真改分辨率"的写接口
+
+### 74.1 为什么之前这一页只能读
+
+`display` 页之前是纯只读，理由写在代码注释里：**没有写通道**。分辨率/刷新率/
+旋转/缩放这四件事在 Wayland 上没有 `wl_output` 请求可用，只有
+`zwlr_output_manager_v1`（wlroots 生态的事实标准，`wlr-randr`、`wdisplays`、
+`kanshi`、`nwg-displays` 都用它）。
+
+### 74.2 落地了什么
+
+四个接口全部实现（`crates/mojia-comp/src/handlers/output_management.rs`）：
+
+| 接口 | 做法 |
+|---|---|
+| `zwlr_output_manager_v1` | 建 global（v4）；绑定后立刻广播全部头 + `done(serial)` |
+| `zwlr_output_head_v1` | 名字/描述/物理尺寸/make/model/位置/变换/缩放/当前模式；`adaptive_sync` 如实报 `Disabled`（我们没接 VRR） |
+| `zwlr_output_mode_v1` | DRM 后端把连接器报告的**全部** KMS 模式都挂到 `Output` 上（`Output::add_mode`），客户端才能列出所有分辨率 |
+| `zwlr_output_configuration_v1` | `test` 只校验、`apply` 才落地；成功后重新广播状态 + 新 serial |
+
+`apply` 在 DRM 后端是**真的重新 modeset**：
+
+```
+DrmSurface::use_mode(kms_mode)          ← 内核真换模式
+FrameSource::new(size)                  ← gbm_surface 尺寸是建的时候定的，必须换一块
+OutputDamageTracker::from_output(...)   ← 几何变了，伤害跟踪要重建
+Output::change_current_state(...) + space.map_output(...)
+```
+
+三条约定（都是踩过/会踩的坑）：
+
+1. **serial 单调递增**。客户端把 `create_configuration(serial)` 里带的 serial 和最新的比，
+   不等就说明它在看过期状态 → 必须 `cancelled`。不递增的话 `wdisplays` 会拿旧值
+   覆盖别人刚改好的东西，表现为"改完立刻弹回去"。
+2. **`test` 不能改任何东西**（只校验 + 回 `succeeded`/`failed`）。
+3. **不允许关掉最后一个输出**。只有一块屏时 `wlr-randr --output X --off` 会黑屏，
+   而且**没法用键盘救回来**（敲命令的客户端就在那块黑屏上）。直接 `failed`。
+
+捆绑的另一个修复：`OutputInfo` 多了 `all_modes`，首次接管（bootstrap）和
+`attach_output` 两条路都把全部模式挂上去 —— 这两条路之前只有首选模式。
+
+### 74.3 验证工具：`mojia-capture-test --outputs`
+
+本机没装 `wlr-randr`，所以自己写了个最小客户端（`crates/mojia-capture-test/src/outputs.rs`，
+ASCII only，会跑在 VT 上）：
+
+```
+WAYLAND_DISPLAY=mojia-0 ./target/debug/mojia-capture-test --outputs
+WAYLAND_DISPLAY=mojia-0 ./target/debug/mojia-capture-test --outputs --set-scale 2
+WAYLAND_DISPLAY=mojia-0 ./target/debug/mojia-capture-test --outputs --set-transform 90
+WAYLAND_DISPLAY=mojia-0 ./target/debug/mojia-capture-test --outputs --set-mode 1920x1080@60
+```
+
+嵌套会话实测（xvfb）：
+
+```
+serial = 1
+[0] mojia-0 (Mojia - Nested - mojia-0) phys 0x0mm enabled=true pos=(0, 0) transform=flipped180 scale=1.00
+    current: 1280x800@60.000Hz
+    mode: 1280x800@60.000Hz (preferred)
+-> set_scale 2
+test: OK
+apply: OK
+after: mojia-0 current 1280x800@60.000Hz transform=flipped180 scale=2.00     ← serial 也涨了
+...
+-> set_custom_mode 999x999@0
+test: FAILED                                                                 ← 不存在的模式，校验拦住
+```
+
+**客户端踩的坑**：`blocking_dispatch()` 在没有事件时**永久阻塞**，写在旁边的
+deadline 永远轮不到检查 —— 探针第一次跑就挂死了。wayland-client 0.31 没有同步版
+`poll_dispatch`，所以自己 `poll(2)` socket，可读了再 `blocking_dispatch`。
+
+### 74.4 还没接的：设置中心里的那几个控件
+
+写通道已经通了，但"用户在设置中心点一下"这条链路还没接完，需要：
+
+1. catalog 新增 `display.resolution` / `display.transform` / `display.scale`
+   （`AppliedBy::Comp + Shell`，不给摆设开关）
+2. Shell 监听这三个键 → 控制面 `Request::SetOutputConfig`
+3. 合成器把连接器名（`HDMI-A-1`）对到 `Output`（`mojia-drm-HDMI-A-1`）后
+   调同一份 `Mojia::apply_output_changes`（**和协议那条路共用**，不写第二份）
+
+接之前这一页继续只读 —— 点了没反应比没有更糟。

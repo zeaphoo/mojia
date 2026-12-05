@@ -197,6 +197,8 @@ pub struct Mojia {
         crate::handlers::image_copy_capture::SourceKind,
         smithay::reexports::wayland_protocols::ext::image_copy_capture::v1::server::ext_image_copy_capture_cursor_session_v1::ExtImageCopyCaptureCursorSessionV1,
     )>,
+    /// `wlr-output-management` 的全局状态（serial + 已绑定的客户端）
+    pub output_management: crate::handlers::output_management::OutputManagementState,
     /// 夜灯是否走**真 gamma LUT**（DRM 后端且成功拿到 CRTC 时才是 true）。
     ///
     /// 为 true 时 `scene` 不再叠加暖色 —— 否则等于同一件事做两遍，
@@ -453,6 +455,7 @@ impl Mojia {
             night_light: 0,
             foreign_toplevel_list: None,
             cursor_sessions: Vec::new(),
+            output_management: Default::default(),
             capture_dmabuf_device: None,
             capture_dmabuf_formats: Vec::new(),
             capture_sessions: Vec::new(),

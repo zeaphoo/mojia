@@ -147,6 +147,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     handlers::image_copy_capture::init_toplevel_list(&mut state);
     handlers::image_copy_capture::init(&state.display_handle);
 
+    // ---- 输出管理（wlr-output-management）：给个能真改分辨率的写接口 ----
+    handlers::output_management::init(&state.display_handle);
+
     // ---- 日常协议：idle / 指针约束 / 快捷键抑制 / 主选区 / 激活 / 装饰 ----
     handlers::protocols::init(&mut state, event_loop.handle());
 

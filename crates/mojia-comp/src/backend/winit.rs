@@ -164,6 +164,43 @@ impl BackendHandle for WinitHandle {
         }
     }
 
+    fn apply_output_changes(
+        &self,
+        state: &mut Mojia,
+        changes: &[crate::backend::OutputChange],
+    ) -> Result<(), String> {
+        // 嵌套后端：输出的像素尺寸由**宿主窗口**决定，我们没有 modeset 的余地。
+        // 明确拒绝改分辨率（而不是接受了却不生效），变换/缩放/位置照做。
+        if changes.iter().any(|change| change.mode.is_some()) {
+            return Err("嵌套后端不支持改分辨率（窗口大小由宿主决定）".into());
+        }
+        for change in changes {
+            let Some(output) = state
+                .space
+                .outputs()
+                .find(|output| output.name() == change.output_name)
+                .cloned()
+            else {
+                return Err(format!("没有这个输出：{}", change.output_name));
+            };
+            if !change.enabled {
+                return Err("拒绝关掉唯一的输出".into());
+            }
+            let location = output.current_location();
+            let position = change.position.unwrap_or((location.x, location.y));
+            let transform = change.transform.unwrap_or_else(|| output.current_transform());
+            let scale = change
+                .scale
+                .map(OutputScale::Fractional)
+                .unwrap_or_else(|| output.current_scale());
+            output.change_current_state(None, Some(transform), Some(scale), Some(position.into()));
+            state.space.map_output(&output, position);
+        }
+        state.refresh_work_area();
+        state.mark_dirty();
+        Ok(())
+    }
+
     fn import_dmabuf(&self, dmabuf: &Dmabuf, notifier: ImportNotifier) {
         match self.0.try_borrow_mut() {
             Ok(mut backend) => {
