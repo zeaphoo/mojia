@@ -1137,11 +1137,11 @@ impl DrmRuntime {
     }
 
     /// 快照（实现在 `backend::snapshot_frame`，nested 后端共用同一份）。
-    fn snapshot(
-        &mut self,
-        state: &mut crate::state::Mojia,
-        path: &std::path::Path,
-    ) -> Result<(), String> {
+    /// 截图/快照之前：把 EGL context 切到我们这块 surface。
+    ///
+    /// 离屏渲染（创建纹理 / 上传 / 读回）都要求 current context 是我们自己的 ——
+    /// 上一帧 `finish()` 的 cleanup 会切成 surfaceless（§42/§43）。
+    fn prepare_capture_context(&mut self) -> Result<(), String> {
         // SAFETY: 主线程独占这个 context
         unsafe {
             self.renderer
@@ -1149,6 +1149,15 @@ impl DrmRuntime {
                 .make_current_with_surface(&self.source.egl_surface)
                 .map_err(|err| format!("make_current 失败：{err}"))?;
         }
+        Ok(())
+    }
+
+    fn snapshot(
+        &mut self,
+        state: &mut crate::state::Mojia,
+        path: &std::path::Path,
+    ) -> Result<(), String> {
+        self.prepare_capture_context()?;
         crate::backend::snapshot_frame(
             &mut self.renderer,
             state,
@@ -1518,19 +1527,37 @@ impl crate::backend::BackendHandle for DrmHandle {
 
     fn capture_region(
         &self,
-        _state: &mut crate::state::Mojia,
-        _region: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
+        state: &mut crate::state::Mojia,
+        region: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
     ) -> Result<crate::backend::CaptureFrame, String> {
-        Err("DRM 后端暂不支持截图（先把桌面跑起来）".into())
+        // 渲染器在 RefCell 里：渲染进行中拿不到，这时只能回 failed 让客户端重试
+        let mut runtime = self
+            .runtime
+            .try_borrow_mut()
+            .map_err(|_| "渲染器正忙（稍后重试）".to_string())?;
+        runtime.prepare_capture_context()?;
+        // 先把借用需要的字段拷出来（`renderer` 要被可变借用）
+        let output = runtime.output.clone();
+        let size = (i32::from(runtime.size.0), i32::from(runtime.size.1));
+        let renderer = &mut runtime.renderer;
+        crate::backend::capture_region_frame(renderer, state, &output, size, region)
     }
 
     fn capture_region_to_dmabuf(
         &self,
-        _state: &mut crate::state::Mojia,
+        state: &mut crate::state::Mojia,
         _region: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
-        _dmabuf: &smithay::backend::allocator::dmabuf::Dmabuf,
+        dmabuf: &smithay::backend::allocator::dmabuf::Dmabuf,
     ) -> Result<(), String> {
-        Err("DRM 后端暂不支持截图（先把桌面跑起来）".into())
+        let mut runtime = self
+            .runtime
+            .try_borrow_mut()
+            .map_err(|_| "渲染器正忙（稍后重试）".to_string())?;
+        runtime.prepare_capture_context()?;
+        let output = runtime.output.clone();
+        let size = (i32::from(runtime.size.0), i32::from(runtime.size.1));
+        let renderer = &mut runtime.renderer;
+        crate::backend::capture_into_dmabuf(renderer, state, &output, size, dmabuf)
     }
 }
 

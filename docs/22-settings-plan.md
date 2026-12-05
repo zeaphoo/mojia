@@ -3165,3 +3165,47 @@ problems: 空（没有窗口未绘制、没有 Shell 卡住、没有慢帧）
 测试：`mojia-settings-core` 62 通过（含"每个键必须属于真实 section"、
 "ready 面板清单"两个兜底），`mojia-wm` gamma 4 个纯函数测试（中性温度不生成 LUT、
 增益归一化、单调性、暖色下 b<g<r）。
+
+---
+
+## 71. DRM 后端截图（`wlr-screencopy`）——从"点了必失败"到真的出图
+
+之前 DRM 后端的 `capture_region` 直接 `Err("DRM 后端暂不支持截图")`：Dock 的悬停
+缩略图、概览预览全都在靠它，所以那两个功能在 DRM 会话里等于没有。
+
+### 71.1 一条渲染路径，快照和截图共用
+
+新增 `backend::render_scene_into_texture()`：把整个输出（含光标、夜灯）画进一块
+离屏纹理。快照（PPM）和截图（像素）都从它出发，顺序/变换/光标只有一处实现。
+
+再往上：
+- `capture_region_frame(region)`：读回某个逻辑区域，**y 从底边量**
+  （GL 纹理原点在左下，只按"从上往下"的 y 去取会拿到画面另一头，踩过）；
+- `capture_into_dmabuf(dmabuf)`：先渲到纹理再整张贴进客户端 dmabuf
+  （多一次全屏 blit，换来"不用把渲染逻辑写两遍"）；
+- `snapshot_frame` / `render_snapshot`（PPM）也改成基于同一函数。
+
+DRM 侧只需要 `prepare_capture_context()`（把 EGL context 切到自己的 gbm surface，
+上一帧 `finish()` 会切成 surfaceless，§42/§43），然后 `try_borrow_mut` 拿渲染器。
+渲染进行中借用会失败 —— 这时回 `failed` 让客户端重试，不阻塞帧循环。
+
+### 71.2 怎么验证（不靠肉眼）
+
+`MOJIA_CAPTURE_DUMP=<目录>` 把截图拿到的像素原样存成 PPM。验证方法是**逐字节比对**：
+
+```
+capture_region(310, 200, 360, 504)  ==  full_frame.crop((310, 200, 670, 704))
+完全相同
+```
+
+即"截图 = 整屏快照的同一块"，区域数学、y 翻转、变换全对。同时 Shell 侧日志
+从"抓缩略图失败"变成 `显示缩略图预览 visible=true`。
+
+### 71.3 顺手：悬停预览每秒重抓一次
+
+Dock 会随快照重建子控件，重建出来的按钮又收到一次 enter 事件 —— 于是"鼠标停在
+图标上"会**每秒重新截图一次**（日志里 1 秒一条）。加了 `preview_shown` 记住
+"正在预览谁"，同一图标不重复抓；`rebuild` 开始时先 `stop_preview()`
+（popover 挂在要销毁的 cell 上），否则重建之后鼠标还停在同一图标却再也不出预览。
+
+实测：悬停一次 → `抓图: 1  截图完成: 1  失败: 0`。

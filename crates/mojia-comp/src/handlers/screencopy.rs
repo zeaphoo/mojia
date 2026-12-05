@@ -265,6 +265,28 @@ fn capture_into(
         Ok(())
     });
 
+    // `MOJIA_CAPTURE_DUMP=<目录>`：把拿到的像素原样存成 PPM。
+    // 截图"成功"但内容是黑的/错位的，光看日志看不出来，落盘才看得见。
+    if let Ok(dir) = std::env::var("MOJIA_CAPTURE_DUMP") {
+        static COUNTER: std::sync::atomic::AtomicUsize =
+            std::sync::atomic::AtomicUsize::new(0);
+        let index = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::path::Path::new(&dir).join(format!("capture-{index}.ppm"));
+        let mut out = Vec::with_capacity(capture.pixels.len() / 4 * 3 + 32);
+        out.extend_from_slice(
+            format!("P6\n{} {}\n255\n", capture.width, capture.height).as_bytes(),
+        );
+        for pixel in capture.pixels.chunks_exact(4) {
+            // ARGB8888（小端 B,G,R,A）
+            out.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
+        }
+        let _ = std::fs::create_dir_all(dir);
+        match std::fs::write(&path, &out) {
+            Ok(()) => debug!(path = %path.display(), "截图已落盘"),
+            Err(err) => warn!(%err, "截图落盘失败"),
+        }
+    }
+
     match result {
         Ok(Ok(())) => {
             // YInvert 位不置：我们的像素已经是"从上到下"的正常顺序

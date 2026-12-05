@@ -29,6 +29,13 @@ pub struct Dock {
     capture: std::sync::mpsc::Sender<crate::thumbnail::CaptureRequest>,
     /// 悬停代次：鼠标移开/换图标后，旧的截图结果要丢掉
     preview_generation: std::cell::Cell<u64>,
+    /// 当前正在预览的图标名。
+    ///
+    /// Dock 会随快照重建子控件（`Dock::update`），重建出来的新按钮又收到一次
+    /// enter 事件 —— 于是"鼠标停在图标上"会**每秒重新截图一次**
+    /// （日志里 1 秒一条"开始抓悬停缩略图"）。这里记住已经预览的是谁，
+    /// 同一个图标不重复抓。
+    preview_shown: RefCell<Option<String>>,
     items: gtk::Box,
     client: Client,
     latest: Rc<RefCell<Snapshot>>,
@@ -71,6 +78,7 @@ impl Dock {
             preview: RefCell::new(None),
             capture,
             preview_generation: std::cell::Cell::new(0),
+            preview_shown: RefCell::new(None),
             items,
             client,
             latest: Rc::new(RefCell::new(Snapshot::default())),
@@ -134,6 +142,9 @@ impl Dock {
         let pinned = self.settings.pinned();
         tracing::debug!(windows = snapshot.windows.len(), pinned = pinned.len(), "重建 Dock");
 
+        // 预览 popover 挂在下面某个 cell 上：cell 要销毁了，先收掉预览，
+        // 并清掉"正在预览谁"（否则重建之后鼠标还停在同一图标上，却再也不出预览）
+        self.stop_preview();
         while let Some(child) = self.items.first_child() {
             self.items.remove(&child);
         }
@@ -480,6 +491,10 @@ impl Dock {
     }
 
     fn schedule_preview(&self, cell: &gtk::Box, name: &str, windows: &[u64]) {
+        // 已经在预览这个图标了（Dock 重建导致重复 enter）：不重复抓图
+        if self.preview_shown.borrow().as_deref() == Some(name) {
+            return;
+        }
         tracing::debug!(name, ?windows, "开始抓悬停缩略图");
         let generation = self.preview_generation.get() + 1;
         self.preview_generation.set(generation);
@@ -596,12 +611,15 @@ impl Dock {
         popover.set_child(Some(&content));
         popover.set_parent(cell);
         popover.popup();
+        // 记下"正在预览谁"（`schedule_preview` 用它防止重复抓图）
+        *self.preview_shown.borrow_mut() = Some(name.to_string());
         tracing::debug!(visible = popover.is_visible(), "显示缩略图预览");
 
         *self.preview.borrow_mut() = Some(Preview { popover });
     }
 
     fn stop_preview(&self) {
+        *self.preview_shown.borrow_mut() = None;
         self.preview_generation.set(self.preview_generation.get() + 1);
         // 先取出再销毁：popdown 也会触发事件，持有借用会重入
         let preview = self.preview.borrow_mut().take();

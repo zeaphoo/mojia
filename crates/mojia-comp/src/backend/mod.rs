@@ -7,6 +7,9 @@
 pub mod drm;
 pub mod winit;
 
+/// 全后端只有一个 GLES 渲染器；函数签名里写全路径太长，这里给个短名字。
+use smithay::backend::renderer::gles::GlesRenderer;
+
 use smithay::{
     backend::allocator::dmabuf::Dmabuf,
     wayland::dmabuf::ImportNotifier,
@@ -98,21 +101,7 @@ pub(crate) fn snapshot_path(frame: u64) -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(dir).join(format!("frame-{frame}.ppm")))
 }
 
-/// 把整屏（含光标、夜灯）画进离屏纹理并写文件。
-///
-/// 和正常渲染走**同一套元素列表**，所以看到的就是屏幕上的样子。
-/// 调用方负责保证 EGL context 当前（DRM 要先 `make_current_with_surface`）。
-pub(crate) fn snapshot_frame(
-    renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
-    state: &mut crate::state::Mojia,
-    output: &smithay::output::Output,
-    size: (i32, i32),
-    path: &std::path::Path,
-) -> Result<(), String> {
-    render_snapshot(renderer, state, output, size, path, SnapshotMode::Manual)
-}
-
-/// 快照用哪条绘制路径。
+/// 快照 / 截图用哪条绘制路径。
 ///
 /// `Manual` 自己按顺序画；`DamageTracker` 走和真实屏幕完全相同的 `render_output`。
 /// 两张一比对就知道"屏幕真正画出来的"和"我们以为画出来的"是否一致
@@ -123,29 +112,37 @@ pub(crate) enum SnapshotMode {
     DamageTracker,
 }
 
-pub(crate) fn render_snapshot(
-    renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
+/// 把整个输出（含光标、夜灯）画进一块离屏纹理。
+///
+/// 快照和截图共用这一条路径 —— 它比 `OutputDamageTracker` 更可控：不依赖
+/// "元素自上次提交以来的脏区"（新建的 tracker 会认为内存缓冲"没有脏区"，
+/// 于是什么都不画，踩过）。
+///
+/// 调用方负责保证 EGL context 当前（DRM 要先 `make_current_with_surface`）。
+pub(crate) fn render_scene_into_texture(
+    renderer: &mut GlesRenderer,
     state: &mut crate::state::Mojia,
     output: &smithay::output::Output,
     size: (i32, i32),
-    path: &std::path::Path,
     mode: SnapshotMode,
-) -> Result<(), String> {
+) -> Result<smithay::backend::renderer::gles::GlesTexture, String> {
     use smithay::{
         backend::{
             allocator::Fourcc,
             renderer::{
-                element::AsRenderElements, gles::GlesTexture, Bind, ExportMem, Offscreen,
+                element::AsRenderElements, gles::GlesTexture, Bind, Offscreen,
             },
         },
         utils::{Buffer, Rectangle, Scale, Size},
     };
 
+    const CLEAR: [f32; 4] = [0.055, 0.059, 0.078, 1.0];
+
     let output_geo = state
         .space
         .output_geometry(output)
         .ok_or_else(|| "输出没有几何".to_string())?;
-    let scale = Scale::from(1.0);
+    let scale = Scale::from(output.current_scale().fractional_scale().max(1.0));
     let now = std::time::Instant::now();
 
     let cursor_pos = state
@@ -156,9 +153,7 @@ pub(crate) fn render_snapshot(
     let cursor_location =
         (cursor_pos.to_physical(scale) - state.pointer_element.hotspot().to_f64()).to_i32_round();
 
-    let mut custom: Vec<crate::draws::CustomRenderElements<
-        smithay::backend::renderer::gles::GlesRenderer,
-    >> = Vec::new();
+    let mut custom: Vec<crate::draws::CustomRenderElements<GlesRenderer>> = Vec::new();
     custom.extend(state.pointer_element.render_elements(
         renderer,
         cursor_location,
@@ -176,13 +171,14 @@ pub(crate) fn render_snapshot(
         custom,
     );
 
-    let mut texture = <smithay::backend::renderer::gles::GlesRenderer as Offscreen<
-        GlesTexture,
-    >>::create_buffer(renderer, Fourcc::Abgr8888, Size::<i32, Buffer>::from(size))
+    let mut texture = <GlesRenderer as Offscreen<GlesTexture>>::create_buffer(
+        renderer,
+        Fourcc::Abgr8888,
+        Size::<i32, Buffer>::from(size),
+    )
     .map_err(|err| format!("创建离屏纹理失败：{err}"))?;
 
     if mode == SnapshotMode::DamageTracker {
-        use smithay::backend::renderer::Bind;
         let mut framebuffer = renderer
             .bind(&mut texture)
             .map_err(|err| format!("绑定离屏纹理失败：{err}"))?;
@@ -194,7 +190,7 @@ pub(crate) fn render_snapshot(
                 &mut framebuffer,
                 0,
                 &elements,
-                smithay::backend::renderer::Color32F::new(0.055, 0.059, 0.078, 1.0),
+                smithay::backend::renderer::Color32F::new(CLEAR[0], CLEAR[1], CLEAR[2], CLEAR[3]),
             )
             .map_err(|err| format!("渲染到离屏纹理失败：{err}"))?;
     } else {
@@ -207,14 +203,14 @@ pub(crate) fn render_snapshot(
         let mut framebuffer = renderer
             .bind(&mut texture)
             .map_err(|err| format!("绑定离屏纹理失败：{err}"))?;
-        let logical_size = Size::<i32, smithay::utils::Physical>::from(size);
+        let physical_size = Size::<i32, smithay::utils::Physical>::from(size);
         let mut frame = renderer
-            .render(&mut framebuffer, logical_size, transform)
+            .render(&mut framebuffer, physical_size, transform)
             .map_err(|err| format!("创建帧失败：{err}"))?;
         frame
             .clear(
-                smithay::backend::renderer::Color32F::new(0.055, 0.059, 0.078, 1.0),
-                &[Rectangle::from_size(logical_size)],
+                smithay::backend::renderer::Color32F::new(CLEAR[0], CLEAR[1], CLEAR[2], CLEAR[3]),
+                &[Rectangle::from_size(physical_size)],
             )
             .map_err(|err| format!("清屏失败：{err}"))?;
         // `scene_elements` 返回前到后，手写绘制得从后往前画
@@ -236,6 +232,149 @@ pub(crate) fn render_snapshot(
             .map_err(|err| format!("等待渲染完成失败：{err}"))?;
     }
 
+    Ok(texture)
+}
+
+/// 把纹理里的一块区域读回成"左上角是第一行"的 ARGB8888。
+///
+/// **y 要从底边量**：GL 纹理原点在左下，`copy_texture` 也按纹理坐标（自下而上）
+/// 解释区域；只按"从上往下"的 y 去取，会取到画面另一头（踩过：窗口缩略图拿到的
+/// 是一块空背景 + 一条边框线）。
+fn read_texture_region(
+    renderer: &mut GlesRenderer,
+    texture: &smithay::backend::renderer::gles::GlesTexture,
+    size: (i32, i32),
+    region: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
+    scale: smithay::utils::Scale<f64>,
+) -> Result<CaptureFrame, String> {
+    use smithay::{
+        backend::{allocator::Fourcc, renderer::ExportMem},
+        utils::{Buffer, Rectangle},
+    };
+
+    let width_px = ((f64::from(region.size.w)) * scale.x).round().max(1.0) as i32;
+    let height_px = ((f64::from(region.size.h)) * scale.y).round().max(1.0) as i32;
+    let x_px = (f64::from(region.loc.x) * scale.x).round() as i32;
+    let y_top = (f64::from(region.loc.y) * scale.y).round() as i32;
+    let y_px = size.1 - (y_top + height_px);
+
+    let physical = Rectangle::<i32, Buffer>::new(
+        (x_px, y_px).into(),
+        (width_px, height_px).into(),
+    );
+    let mapping = renderer
+        .copy_texture(texture, physical, Fourcc::Argb8888)
+        .map_err(|err| format!("读回像素失败：{err}"))?;
+    let source = renderer
+        .map_texture(&mapping)
+        .map_err(|err| format!("映射像素失败：{err}"))?;
+
+    let row_bytes = (physical.size.w as usize) * 4;
+    let height = physical.size.h as usize;
+    let mut pixels = vec![0u8; row_bytes * height];
+    for y in 0..height {
+        let src_row = height - 1 - y;
+        let start = src_row * row_bytes;
+        if start + row_bytes > source.len() {
+            break;
+        }
+        let dst = y * row_bytes;
+        pixels[dst..dst + row_bytes].copy_from_slice(&source[start..start + row_bytes]);
+    }
+
+    Ok(CaptureFrame {
+        stride: physical.size.w * 4,
+        width: physical.size.w,
+        height: physical.size.h,
+        pixels,
+    })
+}
+
+/// 渲染整个输出的某个逻辑区域并读回成像素（`wlr-screencopy` 用）。
+pub(crate) fn capture_region_frame(
+    renderer: &mut GlesRenderer,
+    state: &mut crate::state::Mojia,
+    output: &smithay::output::Output,
+    size: (i32, i32),
+    region: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
+) -> Result<CaptureFrame, String> {
+    let texture = render_scene_into_texture(renderer, state, output, size, SnapshotMode::Manual)?;
+    let scale = smithay::utils::Scale::from(output.current_scale().fractional_scale().max(1.0));
+    read_texture_region(renderer, &texture, size, region, scale)
+}
+
+/// 把整个输出渲染进客户端给的 dmabuf（省掉"读回 + memcpy"）。
+///
+/// 做法是"先渲到离屏纹理，再把纹理整张贴进 dmabuf"：比直接往 dmabuf 上画多一次
+/// 全屏 blit，但能复用同一条已验证的渲染路径（顺序、变换、光标都不会两处不一致）。
+pub(crate) fn capture_into_dmabuf(
+    renderer: &mut GlesRenderer,
+    state: &mut crate::state::Mojia,
+    output: &smithay::output::Output,
+    size: (i32, i32),
+    dmabuf: &Dmabuf,
+) -> Result<(), String> {
+    use smithay::{
+        backend::{
+            allocator::Buffer as _,
+            renderer::{Bind, Frame, Renderer, Texture},
+        },
+        utils::{Buffer, Physical, Rectangle, Size, Transform},
+    };
+
+    let texture = render_scene_into_texture(renderer, state, output, size, SnapshotMode::Manual)?;
+
+    // 目标尺寸用客户端缓冲自己的尺寸（它可能只想要一小块，但 wlr-screencopy 里
+    // 我们总量是整屏，按缓冲尺寸铺满即可）
+    let dst_size =
+        Size::<i32, Physical>::from((dmabuf.width() as i32, dmabuf.height() as i32));
+
+    let mut target = dmabuf.clone();
+    let mut framebuffer = renderer
+        .bind(&mut target)
+        .map_err(|err| format!("绑定 dmabuf 失败：{err}"))?;
+    let mut frame = renderer
+        .render(&mut framebuffer, dst_size, Transform::Normal)
+        .map_err(|err| format!("创建帧失败：{err}"))?;
+    let src = Rectangle::<f64, Buffer>::from_size(texture.size().to_f64());
+    let dst = Rectangle::<i32, Physical>::from_size(dst_size);
+    frame
+        .render_texture_from_to(&texture, src, dst, &[dst], &[], Transform::Normal, 1.0, None, &[])
+        .map_err(|err| format!("把纹理画进 dmabuf 失败：{err}"))?;
+    frame
+        .finish()
+        .map_err(|err| format!("提交帧失败：{err}"))?
+        .wait()
+        .map_err(|err| format!("等待渲染完成失败：{err}"))?;
+    Ok(())
+}
+
+/// 把整屏（含光标、夜灯）画进离屏纹理并写文件。
+pub(crate) fn snapshot_frame(
+    renderer: &mut GlesRenderer,
+    state: &mut crate::state::Mojia,
+    output: &smithay::output::Output,
+    size: (i32, i32),
+    path: &std::path::Path,
+) -> Result<(), String> {
+    render_snapshot(renderer, state, output, size, path, SnapshotMode::Manual)
+}
+
+pub(crate) fn render_snapshot(
+    renderer: &mut GlesRenderer,
+    state: &mut crate::state::Mojia,
+    output: &smithay::output::Output,
+    size: (i32, i32),
+    path: &std::path::Path,
+    mode: SnapshotMode,
+) -> Result<(), String> {
+    use smithay::{
+        backend::{allocator::Fourcc, renderer::ExportMem},
+        utils::{Buffer, Rectangle},
+    };
+
+    let texture = render_scene_into_texture(renderer, state, output, size, mode)?;
+
     let physical = Rectangle::<i32, Buffer>::new((0, 0).into(), size.into());
     let mapping = renderer
         .copy_texture(&texture, physical, Fourcc::Argb8888)
@@ -244,7 +383,7 @@ pub(crate) fn render_snapshot(
         .map_texture(&mapping)
         .map_err(|err| format!("映射像素失败：{err}"))?;
 
-    // 转成"左上角是第一行"（GL 纹理原点在左下，和截图同一个坑）
+    // 转成"左上角是第一行"（GL 纹理原点在左下）
     let width = physical.size.w as usize;
     let height = physical.size.h as usize;
     let row_bytes = width * 4;
