@@ -7,7 +7,7 @@
 use mojia_geom::{Point as MjPoint, Rect as MjRect};
 use mojia_wm::{detach_rect, detect_zone, Managed, SnapZone, WindowId, WindowKind};
 use smithay::{desktop::Window, utils::IsAlive};
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::{convert, ipc, state::Mojia};
 
@@ -415,6 +415,74 @@ impl Mojia {
         if self.workspaces.active() != before {
             // 夹紧导致当前工作区变化时要重算可见性
             self.apply_workspace_visibility();
+        }
+    }
+
+    /// 渲染某个窗口的缩略图并推给 Shell（`Request::WindowThumbnail`）。
+    ///
+    /// 渲染的是该窗口自己的元素树 —— 不含其它窗口、不含 Dock/面板/预览浮层。
+    /// 等比缩到 `max_w`×`max_h` 以内（**只缩不放**：小窗口不放大，不然糊）。
+    fn send_window_thumbnail(&mut self, id: WindowId, max_w: i32, max_h: i32) {
+        let Some(window) = self.window_of(id) else {
+            warn!(id, "缩略图：窗口不存在");
+            return;
+        };
+        let Some(backend) = self.backend.clone() else {
+            warn!("缩略图：没有后端");
+            return;
+        };
+
+        let client = window.geometry().size;
+        let (client_w, client_h) = (client.w.max(1), client.h.max(1));
+        let header = if crate::decorations::needs_decoration(self, &window) {
+            crate::decorations::HEADER_HEIGHT
+        } else {
+            0
+        };
+        let full_h = client_h + header;
+
+        let (max_w, max_h) = (max_w.max(1), max_h.max(1));
+        let factor = (f64::from(max_w) / f64::from(client_w))
+            .min(f64::from(max_h) / f64::from(full_h))
+            .min(1.0);
+        let target_w = ((f64::from(client_w) * factor).round() as i32).max(1);
+        let target_h = ((f64::from(full_h) * factor).round() as i32).max(1);
+
+        match backend.capture_window(self, &window, (target_w, target_h)) {
+            Ok(frame) => {
+                use base64::Engine as _;
+                // 像素是 ARGB8888（小端 B,G,R,A）→ RGBA，再 base64
+                let mut rgba = Vec::with_capacity(frame.pixels.len());
+                for pixel in frame.pixels.chunks_exact(4) {
+                    rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 0xff]);
+                }
+                // `MOJIA_CAPTURE_DUMP=<目录>`：把缩略图落盘，用来确认"截到的到底是窗口
+                // 本身还是屏幕区域"（这类问题光看日志看不出来）
+                if let Ok(dir) = std::env::var("MOJIA_CAPTURE_DUMP") {
+                    let path = std::path::Path::new(&dir).join(format!("window-{id}.ppm"));
+                    let mut out = Vec::with_capacity(frame.pixels.len() / 4 * 3 + 32);
+                    out.extend_from_slice(
+                        format!("P6\n{} {}\n255\n", frame.width, frame.height).as_bytes(),
+                    );
+                    for pixel in frame.pixels.chunks_exact(4) {
+                        out.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
+                    }
+                    let _ = std::fs::create_dir_all(dir);
+                    let _ = std::fs::write(&path, &out);
+                    tracing::debug!(path = %path.display(), "缩略图已落盘");
+                }
+                let rgba = base64::engine::general_purpose::STANDARD.encode(&rgba);
+                if let Some(control) = self.control.as_ref() {
+                    control.send(ipc::ServerMessage::Thumbnail {
+                        id,
+                        width: frame.width,
+                        height: frame.height,
+                        rgba,
+                    });
+                    tracing::debug!(id, width = frame.width, height = frame.height, "缩略图已发送");
+                }
+            }
+            Err(err) => warn!(id, %err, "缩略图渲染失败"),
         }
     }
 
@@ -847,6 +915,9 @@ impl Mojia {
                 // 色温是纯视觉状态：必须显式要求重绘，否则要等到下一次输入才变
                 self.mark_dirty();
                 self.publish_state();
+            }
+            ipc::Request::WindowThumbnail { id, width, height } => {
+                self.send_window_thumbnail(id, width, height);
             }
             ipc::Request::SetPointerSettings { mouse, touchpad } => {
                 self.pointer_settings = mouse;

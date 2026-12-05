@@ -156,7 +156,8 @@ fn main() {
         let notification_store = notifications::NotificationStore::new();
         notification_store.install_settings();
         // 缩略图工作线程：Dock 悬停预览和 Alt-Tab 共用一条 Wayland 连接
-        let capture = thumbnail::spawn_worker(socket.clone());
+        // 缩略图走控制面（要"窗口自己"的图，不是屏幕区域）
+        let capture = thumbnail::spawn_worker(control.clone());
 
         let panel = panel::Panel::new(app, shell_client.clone(), notification_store.clone());
         let dock = dock::Dock::new(app, shell_client.clone(), capture.clone());

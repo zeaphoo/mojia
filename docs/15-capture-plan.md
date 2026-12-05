@@ -199,3 +199,44 @@ let y_px = texture_height - (region_top_y_px + region_height_px);
 3. 有了"渲染到指定 buffer"这块，就可以照方案 A 实现
    `ext-image-copy-capture` 的 **per-window source** → Dock 悬停预览拿到的就是
    纯窗口纹理（**不受遮挡影响**，现在被别的窗口盖住会连遮挡一起截进来）
+
+---
+
+## 8. 修正：缩略图不能用"截屏幕区域"（这次真的改了）
+
+第 6.5 节那套（Shell 用 `wlr-screencopy` 截"窗口所在的屏幕矩形"）在有窗口互相
+遮挡时是错的：截到的是**屏幕上那块区域**，遮挡它的窗口、Dock、面板、
+甚至正在显示的预览浮层自己都会被截进去（实测：预览里套着上一张预览）。
+
+### 8.1 现在怎么做的（临时私有通道）
+
+- 合成器侧：`scene::window_thumbnail_elements()` → `backend::capture_window_frame()`
+  **只渲染这个窗口自己的元素树**（含 X11 服务端装饰），等比缩到 ≤360×220，
+  RGBA 走控制面 `ServerMessage::Thumbnail`（base64）回给 Shell；
+- Shell 侧：`thumbnail.rs` 不再连 Wayland 抓 screencopy，改成请求
+  `Request::WindowThumbnail { id, width, height }`。
+
+这跟 COSMIC 的 `render_window_to_buffer()`、niri 的"渲染 mapped 元素到离屏"是
+同一种做法，**但不是标准协议**：只有我们自己的 Shell 能用，第三方工具
+（portal、OBS、grim 之外的截图器）还是只能拿 `wlr-screencopy` 的区域截图。
+
+### 8.2 顺手修掉的真 bug：窗口位置偏移 `geometry().loc`
+
+`Window::render_elements()` 画的是 **surface 缓冲**的左上角，而带客户端装饰的
+窗口（GTK 的阴影）缓冲比"窗口几何"大一圈，`geometry().loc` 就是这个偏移
+（本机实测 61×55 像素）。以前两处都当它是 0：
+
+- **场景渲染**：窗口在屏幕上整体偏右下 ~60px —— 吸附到左半屏时左边留一条缝、
+  右边被裁掉一块；
+- **缩略图**：左边/上边多出一条背景带。
+
+现在 `render_window_elements()` 统一接收"可见矩形左上角"，内部减掉
+`geometry().loc` 再去画缓冲。验证：全屏快照里窗口可见边缘正好落在 (310,200)，
+缩略图首列就是窗口内容（不再有黑边）。
+
+### 8.3 下一步（标准做法）
+
+`ext-image-copy-capture` + `ext-image-capture-source` + `ext-foreign-toplevel-list`
+（wayland-protocols 的 staging 里有协议定义；smithay 0.7 有 foreign-toplevel-list，
+但没有 image-copy-capture，要自己写状态机）。落地后：Shell 改用标准协议，
+这里的私有通道删掉。

@@ -23,6 +23,17 @@ pub trait BackendHandle {
     /// 把客户端的 dmabuf 导入渲染器。结果通过 `notifier` 回给客户端。
     fn import_dmabuf(&self, dmabuf: &Dmabuf, notifier: ImportNotifier);
 
+    /// 把**单个窗口**渲染并读回成 ARGB8888 像素（缩略图用）。
+    ///
+    /// 和 `capture_region` 的区别：只画这个窗口自己的元素树，别的窗口、Shell 组件
+    /// （Dock/面板/预览浮层）都不进图。给 Dock 悬停预览和 Alt-Tab 用。
+    fn capture_window(
+        &self,
+        state: &mut crate::state::Mojia,
+        window: &smithay::desktop::Window,
+        target: (i32, i32),
+    ) -> Result<CaptureFrame, String>;
+
     /// 把输出上的某个区域渲染并读回成 ARGB8888 像素（截图用）。
     ///
     /// 返回 `(像素, 宽, 高, 行跨度)`。注意：**不能**直接读窗口后端的主帧缓冲，
@@ -300,6 +311,100 @@ pub(crate) fn capture_region_frame(
 ) -> Result<CaptureFrame, String> {
     let texture = render_scene_into_texture(renderer, state, output, size, SnapshotMode::Manual)?;
     let scale = smithay::utils::Scale::from(output.current_scale().fractional_scale().max(1.0));
+    read_texture_region(renderer, &texture, size, region, scale)
+}
+
+/// 渲染**单个窗口**（不含其它窗口和 Shell 组件）并读回成像素。
+///
+/// 这是 Dock 悬停缩略图 / Alt-Tab 预览该用的路径：`wlr-screencopy` 只能截
+/// "屏幕上的某块区域"，那块区域里有什么（遮挡它的窗口、Dock、预览浮层自己）
+/// 就会原样带进去。
+pub(crate) fn capture_window_frame(
+    renderer: &mut GlesRenderer,
+    state: &mut crate::state::Mojia,
+    window: &smithay::desktop::Window,
+    target: (i32, i32),
+) -> Result<CaptureFrame, String> {
+    use smithay::{
+        backend::{
+            allocator::Fourcc,
+            renderer::{element::RenderElement, gles::GlesTexture, Bind, Offscreen},
+        },
+        utils::{Buffer, Physical, Rectangle, Scale, Size, Transform},
+    };
+
+    const CLEAR: [f32; 4] = [0.055, 0.059, 0.078, 1.0];
+    let scale = Scale::from(1.0);
+    let size = (target.0.max(1), target.1.max(1));
+
+    let elements = crate::scene::window_thumbnail_elements(renderer, state, window, size, scale);
+    {
+        use smithay::backend::renderer::element::Element;
+        let geo = window.geometry();
+        let boxes: Vec<(i32, i32, i32, i32)> = elements
+            .iter()
+            .take(3)
+            .map(|element| {
+                let g = element.geometry(scale);
+                (g.loc.x, g.loc.y, g.size.w, g.size.h)
+            })
+            .collect();
+        tracing::debug!(
+            target = ?size,
+            geometry_loc = ?(geo.loc.x, geo.loc.y),
+            geometry_size = ?(geo.size.w, geo.size.h),
+            elements = ?boxes,
+            "窗口缩略图：元素几何"
+        );
+    }
+    if elements.is_empty() {
+        return Err("窗口还没有可渲染的内容".into());
+    }
+
+    let mut texture = <GlesRenderer as Offscreen<GlesTexture>>::create_buffer(
+        renderer,
+        Fourcc::Abgr8888,
+        Size::<i32, Buffer>::from(size),
+    )
+    .map_err(|err| format!("创建离屏纹理失败：{err}"))?;
+
+    {
+        use smithay::backend::renderer::{element::Element, Frame, Renderer};
+        let physical_size = Size::<i32, Physical>::from(size);
+        let mut framebuffer = renderer
+            .bind(&mut texture)
+            .map_err(|err| format!("绑定离屏纹理失败：{err}"))?;
+        // 和整屏渲染用同一个变换：GL 帧缓冲原点在左下，Flipped180 抵消它，
+        // 读回时再翻一次行（`read_texture_region`）就正了。
+        let mut frame = renderer
+            .render(&mut framebuffer, physical_size, Transform::Flipped180)
+            .map_err(|err| format!("创建帧失败：{err}"))?;
+        frame
+            .clear(
+                smithay::backend::renderer::Color32F::new(CLEAR[0], CLEAR[1], CLEAR[2], CLEAR[3]),
+                &[Rectangle::from_size(physical_size)],
+            )
+            .map_err(|err| format!("清屏失败：{err}"))?;
+        for element in elements.iter().rev() {
+            let geometry = element.geometry(scale);
+            if geometry.size.w <= 0 || geometry.size.h <= 0 {
+                continue;
+            }
+            let damage = [Rectangle::from_size(geometry.size)];
+            element
+                .draw(&mut frame, element.src(), geometry, &damage, &[])
+                .map_err(|err| format!("画元素失败：{err}"))?;
+        }
+        frame
+            .finish()
+            .map_err(|err| format!("提交帧失败：{err}"))?
+            .wait()
+            .map_err(|err| format!("等待渲染完成失败：{err}"))?;
+    }
+
+    let region = smithay::utils::Rectangle::<i32, smithay::utils::Logical>::from_size(
+        smithay::utils::Size::from(size),
+    );
     read_texture_region(renderer, &texture, size, region, scale)
 }
 

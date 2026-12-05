@@ -21,6 +21,10 @@ use crate::desktop_entry;
 
 const ICON_SIZE: i32 = 32;
 
+/// 悬停预览图的上限尺寸（合成器等比缩到不超过它，只缩不放）
+const PREVIEW_MAX_WIDTH: i32 = 360;
+const PREVIEW_MAX_HEIGHT: i32 = 220;
+
 pub struct Dock {
     window: gtk::Window,
     /// 悬停预览（懒创建：popover 必须在窗口 realize 之后建，否则 popup 静默失败）
@@ -517,18 +521,19 @@ impl Dock {
         }
 
         let (reply_tx, reply_rx) = async_channel::bounded(1);
+        // 要的是**这个窗口自己**的图（合成器渲染该窗口的元素树），不是屏幕区域：
+        // 用屏幕区域会把挡住它的窗口、以及预览浮层自己截进去。
         let request = crate::thumbnail::CaptureRequest {
-            x: window.x,
-            y: window.y,
-            width: window.width,
-            height: window.height,
+            window: window.id,
+            max_width: PREVIEW_MAX_WIDTH,
+            max_height: PREVIEW_MAX_HEIGHT,
             reply: reply_tx,
         };
         if self.capture.send(request).is_err() {
             tracing::warn!("缩略图线程已退出");
             return;
         }
-        tracing::debug!(x = window.x, y = window.y, width = window.width, height = window.height, "已提交截图请求");
+        tracing::debug!(id = window.id, "已提交缩略图请求");
 
         let me = self.me.borrow().clone();
         let cell = cell.clone();

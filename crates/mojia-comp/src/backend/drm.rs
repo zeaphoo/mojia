@@ -1525,6 +1525,21 @@ impl crate::backend::BackendHandle for DrmHandle {
         }
     }
 
+    fn capture_window(
+        &self,
+        state: &mut crate::state::Mojia,
+        window: &smithay::desktop::Window,
+        target: (i32, i32),
+    ) -> Result<crate::backend::CaptureFrame, String> {
+        let mut runtime = self
+            .runtime
+            .try_borrow_mut()
+            .map_err(|_| "渲染器正忙（稍后重试）".to_string())?;
+        runtime.prepare_capture_context()?;
+        let renderer = &mut runtime.renderer;
+        crate::backend::capture_window_frame(renderer, state, window, target)
+    }
+
     fn capture_region(
         &self,
         state: &mut crate::state::Mojia,

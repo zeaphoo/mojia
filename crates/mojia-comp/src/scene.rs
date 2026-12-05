@@ -62,6 +62,183 @@ impl WindowTransform {
     }
 }
 
+
+/// 渲染**单个窗口**（含 X11 服务端装饰），返回它的渲染元素。
+///
+/// 抽出来是为了两件事共用同一条代码路径：
+/// 1. 正常场景（`scene_elements` 的第 2 步）；
+/// 2. 窗口缩略图（`window_thumbnail_elements`）—— 缩略图**只该有那个窗口自己**，
+///    不能把别的窗口、Shell 组件（Dock、面板、悬浮预览）一起截进去。
+fn render_window_elements(
+    renderer: &mut GlesRenderer,
+    components: &crate::state::Mojia,
+    window: &Window,
+    location: smithay::utils::Point<i32, smithay::utils::Logical>,
+    client: (i32, i32),
+    window_transform: WindowTransform,
+    scale: Scale<f64>,
+) -> Vec<SceneElement<GlesRenderer>> {
+    let mut elements: Vec<SceneElement<GlesRenderer>> = Vec::new();
+    // `location` 是**可见窗口矩形**（xdg 的 window geometry）的左上角。
+    //
+    // 而 `Window::render_elements()` 画的是 **surface 缓冲**的左上角：带客户端装饰的
+    // 窗口（GTK 的阴影）缓冲比窗口几何大一圈，`geometry().loc` 就是这个偏移。
+    // 以前两者混用，于是窗口在屏幕上整体偏了 `geometry().loc`（4K 上 ~60px）：
+    // 吸附到左半屏时左边留一条缝、右边被裁掉一块；缩略图也会带进阴影带。
+    let geometry = window.geometry();
+    let buffer_loc = smithay::utils::Point::<i32, smithay::utils::Logical>::from((
+        location.x - geometry.loc.x,
+        location.y - geometry.loc.y,
+    ));
+    let actual = mojia_geom::Rect::new(location.x, location.y, client.0, client.1);
+
+    // X11 窗口的服务端装饰：先画标题栏，再画窗口本身
+    if crate::decorations::needs_decoration(components, window) {
+        let header_client = actual;
+        // 这个函数拿到的 `location` 已经是相对输出原点的坐标，所以不再减 origin
+        let header_loc = crate::convert::point_from_mj(
+            crate::decorations::X11Frame::header_rect(header_client).loc(),
+        );
+        let header_loc = header_loc.to_physical_precise_round(scale);
+        let entry = components.id_of(window).and_then(|id| components.entry(id));
+        let title = entry.as_ref().map(|entry| entry.title.clone()).unwrap_or_default();
+        let maximized = entry
+            .as_ref()
+            .map(|entry| {
+                entry.managed.kind
+                    == mojia_wm::WindowKind::Snapped(mojia_wm::SnapZone::Maximized)
+            })
+            .unwrap_or(false);
+        let mut frame = crate::decorations::X11Frame::of(window);
+        let (solids, memory) =
+            frame.render(renderer, (actual.w, actual.h), &title, maximized, header_loc, scale);
+
+        // 文字/图标先压进去、纯色块后压：这个列表的绘制顺序与压入顺序相反
+        // （实测背景压在按钮之上就会把按钮盖住，反着来才对）
+        elements.extend(
+            memory
+                .into_iter()
+                .map(|element| SceneElement::Custom(CustomRenderElements::Memory(element))),
+        );
+        elements.extend(
+            solids
+                .into_iter()
+                .map(|element| SceneElement::Custom(CustomRenderElements::Solid(element))),
+        );
+    }
+
+    let target = window_transform.target.filter(|target| *target != actual);
+
+    match target {
+        None => {
+            let rendered: Vec<_> = window.render_elements(
+                renderer,
+                buffer_loc.to_physical_precise_round(scale),
+                scale,
+                1.0,
+            );
+            // "窗口在 space 里但屏幕上看不见"时，这一条能一眼分辨是
+            // 位置不对、尺寸是 0，还是客户端根本没提交 buffer（elements=0）。
+            tracing::debug!(
+                ?location,
+                w = actual.w,
+                h = actual.h,
+                elements = rendered.len(),
+                "渲染窗口"
+            );
+            elements.extend(rendered.into_iter().map(SceneElement::Surface));
+        }
+        Some(target) => {
+            let factor = target.w as f64 / actual.w as f64;
+            let actual_loc = Point::<i32, smithay::utils::Physical>::from((
+                (actual.x as f64 * scale.x) as i32,
+                (actual.y as f64 * scale.y) as i32,
+            ));
+            let target_loc = Point::<i32, smithay::utils::Physical>::from((
+                (target.x as f64 * scale.x) as i32,
+                (target.y as f64 * scale.y) as i32,
+            ));
+
+            let rendered: Vec<_> = window.render_elements(
+                renderer,
+                buffer_loc.to_physical_precise_round(scale),
+                scale,
+                1.0,
+            );
+
+            if (factor - 1.0).abs() < 0.001 {
+                // 只平移
+                elements.extend(rendered.into_iter().map(|element| {
+                    SceneElement::Moved(
+                        smithay::backend::renderer::element::utils::RelocateRenderElement::from_element(
+                            element,
+                            target_loc,
+                            smithay::backend::renderer::element::utils::Relocate::Absolute,
+                        ),
+                    )
+                }));
+            } else {
+                // 缩放：求一个原点 O 使得 loc' = target_loc
+                //   target_loc = O + (actual_loc - O) * f
+                //   O = (target_loc - actual_loc * f) / (1 - f)
+                let origin = Point::<f64, smithay::utils::Physical>::from((
+                    (target_loc.x as f64 - actual_loc.x as f64 * factor) / (1.0 - factor),
+                    (target_loc.y as f64 - actual_loc.y as f64 * factor) / (1.0 - factor),
+                ))
+                .to_i32_round();
+
+                trace!(factor, ?origin, ?target, "窗口缩放渲染");
+                elements.extend(rendered.into_iter().map(|element| {
+                    SceneElement::Scaled(RescaleRenderElement::from_element(
+                        element, origin, factor,
+                    ))
+                }));
+            }
+        }
+    }
+    elements
+}
+
+/// 窗口缩略图：**只画这一个窗口**（含 X11 服务端装饰），缩放满 `target` 尺寸。
+///
+/// 为什么不复用 `scene_elements` + 裁剪：那样会把**画在窗口上面的东西一起截进去**
+/// ——别的窗口、Dock、面板、甚至正在显示的那张预览浮层自己（截图里套截图）。
+/// 缩略图要的是"这个窗口长什么样"，所以只渲染它自己的元素树。
+pub fn window_thumbnail_elements(
+    renderer: &mut GlesRenderer,
+    state: &crate::state::Mojia,
+    window: &Window,
+    target: (i32, i32),
+    scale: Scale<f64>,
+) -> Vec<SceneElement<GlesRenderer>> {
+    let client = window.geometry().size;
+    let (client_w, client_h) = (client.w.max(1), client.h.max(1));
+    // X11 的服务端装饰是我们画的：缩略图里也要有，否则 X11 应用看起来像没有标题栏
+    let header = if crate::decorations::needs_decoration(state, window) {
+        crate::decorations::HEADER_HEIGHT
+    } else {
+        0
+    };
+    // 可见矩形放在 (0, header) —— `geometry().loc`（阴影偏移）由
+    // `render_window_elements` 内部处理
+    let content_loc = smithay::utils::Point::<i32, smithay::utils::Logical>::from((0, header));
+    let transform = WindowTransform::to_rect(mojia_geom::Rect::new(
+        0,
+        0,
+        target.0.max(1),
+        target.1.max(1),
+    ));
+    render_window_elements(
+        renderer,
+        state,
+        window,
+        content_loc,
+        (client_w, client_h),
+        transform,
+        scale,
+    )
+}
+
 /// 组装一个输出要渲染的元素。
 ///
 /// **返回的是"前到后"（front-to-back）顺序**，这是 `OutputDamageTracker` 的要求：
@@ -129,117 +306,16 @@ where
         };
         let location = location - origin;
 
-        let window_transform = transform(window);
-        let actual = mojia_geom::Rect::new(
-            location.x,
-            location.y,
-            window.geometry().size.w.max(1),
-            window.geometry().size.h.max(1),
-        );
-
-        // X11 窗口的服务端装饰：先画标题栏，再画窗口本身
-        if crate::decorations::needs_decoration(components, window) {
-            let header_client = actual;
-            let header_loc = crate::convert::point_from_mj(
-                crate::decorations::X11Frame::header_rect(header_client).loc(),
-            ) - origin;
-            let header_loc = header_loc.to_physical_precise_round(scale);
-            let entry = components.id_of(window).and_then(|id| components.entry(id));
-            let title = entry.as_ref().map(|entry| entry.title.clone()).unwrap_or_default();
-            let maximized = entry
-                .as_ref()
-                .map(|entry| {
-                    entry.managed.kind
-                        == mojia_wm::WindowKind::Snapped(mojia_wm::SnapZone::Maximized)
-                })
-                .unwrap_or(false);
-            let mut frame = crate::decorations::X11Frame::of(window);
-            let (solids, memory) =
-                frame.render(renderer, (actual.w, actual.h), &title, maximized, header_loc, scale);
-
-            // 文字/图标先压进去、纯色块后压：这个列表的绘制顺序与压入顺序相反
-            // （实测背景压在按钮之上就会把按钮盖住，反着来才对）
-            elements.extend(
-                memory
-                    .into_iter()
-                    .map(|element| SceneElement::Custom(CustomRenderElements::Memory(element))),
-            );
-            elements.extend(
-                solids
-                    .into_iter()
-                    .map(|element| SceneElement::Custom(CustomRenderElements::Solid(element))),
-            );
-        }
-
-        let target = window_transform.target.filter(|target| *target != actual);
-
-        match target {
-            None => {
-                let rendered: Vec<_> = window.render_elements(
-                    renderer,
-                    location.to_physical_precise_round(scale),
-                    scale,
-                    1.0,
-                );
-                // "窗口在 space 里但屏幕上看不见"时，这一条能一眼分辨是
-                // 位置不对、尺寸是 0，还是客户端根本没提交 buffer（elements=0）。
-                tracing::debug!(
-                    ?location,
-                    w = actual.w,
-                    h = actual.h,
-                    elements = rendered.len(),
-                    "渲染窗口"
-                );
-                elements.extend(rendered.into_iter().map(SceneElement::Surface));
-            }
-            Some(target) => {
-                let factor = target.w as f64 / actual.w as f64;
-                let actual_loc = Point::<i32, smithay::utils::Physical>::from((
-                    (actual.x as f64 * scale.x) as i32,
-                    (actual.y as f64 * scale.y) as i32,
-                ));
-                let target_loc = Point::<i32, smithay::utils::Physical>::from((
-                    (target.x as f64 * scale.x) as i32,
-                    (target.y as f64 * scale.y) as i32,
-                ));
-
-                let rendered: Vec<_> = window.render_elements(
-                    renderer,
-                    location.to_physical_precise_round(scale),
-                    scale,
-                    1.0,
-                );
-
-                if (factor - 1.0).abs() < 0.001 {
-                    // 只平移
-                    elements.extend(rendered.into_iter().map(|element| {
-                        SceneElement::Moved(
-                            smithay::backend::renderer::element::utils::RelocateRenderElement::from_element(
-                                element,
-                                target_loc,
-                                smithay::backend::renderer::element::utils::Relocate::Absolute,
-                            ),
-                        )
-                    }));
-                } else {
-                    // 缩放：求一个原点 O 使得 loc' = target_loc
-                    //   target_loc = O + (actual_loc - O) * f
-                    //   O = (target_loc - actual_loc * f) / (1 - f)
-                    let origin = Point::<f64, smithay::utils::Physical>::from((
-                        (target_loc.x as f64 - actual_loc.x as f64 * factor) / (1.0 - factor),
-                        (target_loc.y as f64 - actual_loc.y as f64 * factor) / (1.0 - factor),
-                    ))
-                    .to_i32_round();
-
-                    trace!(factor, ?origin, ?target, "窗口缩放渲染");
-                    elements.extend(rendered.into_iter().map(|element| {
-                        SceneElement::Scaled(RescaleRenderElement::from_element(
-                            element, origin, factor,
-                        ))
-                    }));
-                }
-            }
-        }
+        let client = window.geometry().size;
+        elements.extend(render_window_elements(
+            renderer,
+            components,
+            window,
+            location,
+            (client.w.max(1), client.h.max(1)),
+            transform(window),
+            scale,
+        ));
     }
 
     // ---- 3) Shell 组件：按角色顺序画，永远在窗口之上 ----
