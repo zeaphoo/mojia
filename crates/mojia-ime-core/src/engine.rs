@@ -553,6 +553,33 @@ impl PinyinEngine {
                 self.fallback_query(&dict);
             }
         }
+
+        // 6. The panel is never empty while composing. When nothing knows the
+        //    input (`zzzz`), the text itself is offered, so the user can still
+        //    pick it instead of guessing that Return commits verbatim.
+        let nothing_confirmed = self
+            .ctx
+            .composition
+            .segments()
+            .segments()
+            .iter()
+            .all(|segment| segment.status != SegmentStatus::Confirmed);
+        if nothing_confirmed && self.candidate_texts.is_empty() && !self.input.is_empty() {
+            let text = self.input.clone();
+            self.candidates = vec![Arc::new(crate::dict_entry::DictEntry {
+                text: text.clone(),
+                comment: String::new(),
+                preedit: String::new(),
+                code: crate::syllable_id::Code::default(),
+                custom_code: String::new(),
+                weight: 0.0,
+                quality_len: 0.0,
+                commit_count: 0,
+                remaining_code_length: 0,
+                matching_code_size: 0,
+            })];
+            self.candidate_texts = vec![text];
+        }
     }
 
     /// Candidates for a literal/raw segment: the leading run the user typed
@@ -1674,8 +1701,13 @@ impl PinyinEngine {
 
     /// Whether a key the processors did not take is literal text rather than
     /// punctuation (which the frontend queues) or an app shortcut.
+    ///
+    /// Capital letters always compose, even as the first key: they cannot be
+    /// pinyin, so the panel offers the letter itself and the user decides
+    /// whether it goes through. Symbols and digits stay the application's
+    /// while nothing is composing.
     fn is_literal_key(&self, keyval: u32) -> bool {
-        if !self.ctx.is_composing() || !(0x21..=0x7e).contains(&keyval) {
+        if !(0x21..=0x7e).contains(&keyval) {
             return false;
         }
         // Lowercase letters, digits and the editing keys already have their
@@ -1686,7 +1718,10 @@ impl PinyinEngine {
         let Some(ch) = char::from_u32(keyval) else {
             return false;
         };
-        !crate::resource::shared_punct_table().contains_key(ch)
+        if ch.is_ascii_uppercase() {
+            return true;
+        }
+        self.ctx.is_composing() && !crate::resource::shared_punct_table().contains_key(ch)
     }
 }
 
@@ -1828,7 +1863,10 @@ mod tests {
                 ..
             } => {
                 assert!(!preedit.is_empty(), "preedit should not be empty");
-                assert_eq!(candidates.len(), 0);
+                // No dictionary entry starts with `n` alone, so the panel
+                // offers the text the user typed (Mojia never shows an empty
+                // panel while composing).
+                assert_eq!(candidates, vec!["n".to_string()]);
             }
             KeyAction::Consumed => {}
             _ => panic!("expected Update or Consumed action, got {:?}", action),
@@ -2297,6 +2335,65 @@ mod tests {
         assert_eq!(engine.input, "niA");
     }
 
+    /// Capital letters start a composition instead of going straight to the
+    /// application: the panel offers the letter itself, so nothing reaches
+    /// the application unless the user picks it.
+    #[test]
+    fn capital_letter_opens_the_panel_with_itself() {
+        let mut engine = PinyinEngine::new(make_test_dictionary());
+        match engine.process_key(b'A' as u32, 0, true) {
+            KeyAction::Update {
+                preedit,
+                candidates,
+                ..
+            } => {
+                assert_eq!(preedit, "A");
+                assert_eq!(candidates, vec!["A".to_string()]);
+            }
+            other => panic!("expected the letter itself in the panel, got {other:?}"),
+        }
+
+        // A capitalised word stays selectable as a whole.
+        for ch in "BC".chars() {
+            engine.process_key(ch as u32, 0, true);
+        }
+        assert_eq!(engine.candidate_texts, vec!["ABC".to_string()]);
+        match engine.process_key(0x20, 0, true) {
+            KeyAction::Commit(text) => assert_eq!(text, "ABC"),
+            other => panic!("Space should commit the literal word, got {other:?}"),
+        }
+    }
+
+    /// Digits and symbols with nothing composing are the application's: they
+    /// must not open a panel (`1password` is not typed through the IME).
+    #[test]
+    fn digits_and_symbols_alone_do_not_open_a_panel() {
+        let mut engine = PinyinEngine::new(make_test_dictionary());
+        for key in [b'1' as u32, b'0' as u32, b'@' as u32, b'/' as u32] {
+            assert!(
+                matches!(engine.process_key(key, 0, true), KeyAction::Forward),
+                "key {key:#x} must be forwarded"
+            );
+            assert!(engine.input.is_empty());
+            assert!(engine.candidate_texts.is_empty());
+        }
+    }
+
+    /// The panel is never empty while composing: input no translator knows is
+    /// offered as itself, so it can still be picked.
+    #[test]
+    fn unmatched_input_offers_itself() {
+        let mut engine = PinyinEngine::new(make_test_dictionary());
+        for ch in "zzzz".chars() {
+            engine.process_key(ch as u32, 0, true);
+        }
+        assert_eq!(engine.candidate_texts, vec!["zzzz".to_string()]);
+        match engine.process_key(0x20, 0, true) {
+            KeyAction::Commit(text) => assert_eq!(text, "zzzz"),
+            other => panic!("Space should commit the typed text, got {other:?}"),
+        }
+    }
+
     /// A digit past the last candidate is literal text too: the key must
     /// neither select nor be swallowed.
     #[test]
@@ -2341,7 +2438,10 @@ mod tests {
         schema.translator_options.enable_completion = true;
         let mut engine = PinyinEngine::with_schema(Some(dict), schema);
 
-        engine.process_key(b'1' as u32, 0, true);
+        // A digit typed with nothing composing belongs to the application
+        // (see `digit_alone_does_not_open_a_panel`), so the input is built
+        // directly here: the rule under test is what Return does.
+        engine.append_text("1");
         assert_eq!(
             engine.candidate_texts.first().map(String::as_str),
             Some("1password"),

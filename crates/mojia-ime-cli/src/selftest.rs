@@ -296,6 +296,38 @@ async fn async_main() -> Result<()> {
     }
     context.property_activate("mode.full_punct", 0).await?;
 
+    // ── Nothing composes on its own ───────────────────────────────────
+    // A digit or a symbol is the application's: the engine must not swallow
+    // it. A capital letter does open the panel, with itself as candidate.
+    for (keyval, what) in [
+        (b'5' as u32, "a leading digit"),
+        (b'@' as u32, "a leading symbol"),
+        (b'/' as u32, "a leading symbol"),
+    ] {
+        if context.process_key_event(keyval, 0, 0).await? {
+            bail!("{what} must be left to the application");
+        }
+    }
+    let seen_before = monitor.snapshot().len();
+    if !context.process_key_event(b'A' as u32, 0, 1).await? {
+        bail!("a capital letter must open the candidate panel");
+    }
+    if !monitor.snapshot()[seen_before..]
+        .iter()
+        .any(|line| line.contains("UpdatePreeditText") && line.contains("'A'"))
+    {
+        let seen = monitor.snapshot()[seen_before..].join("\n");
+        bail!("no preedit 'A' after a capital letter; monitor saw:\n{seen}");
+    }
+    if monitor.snapshot()[seen_before..]
+        .iter()
+        .any(|line| line.contains("CommitText"))
+    {
+        bail!("a capital letter must not commit anything by itself");
+    }
+    context.process_key_event(0xff1b, 0, 0).await.ok(); // Escape
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
     // ── No auto-fill: typing after a punctuation mark keeps composing ──
     let seen_before = monitor.snapshot().len();
     for ch in "nihao,".chars() {

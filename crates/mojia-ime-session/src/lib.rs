@@ -435,6 +435,12 @@ impl Session {
             let table = mojia_ime_core::resource::shared_punct_table();
             punctuation_commit(&table, ch, full_width)?
         };
+        if !composing && mapped == ch.to_string() {
+            // Nothing to convert (`@` stays `@`): leave the key to the
+            // application instead of committing the same byte back. Anything
+            // shaped differently (`,` → `，`, `a` → `ａ`) still goes through.
+            return None;
+        }
         Some(mapped)
     }
 
@@ -786,6 +792,31 @@ mod tests {
         assert_eq!(
             session.key(0x20, 0, true), // Space
             Action::Commit("你好，".into())
+        );
+        assert!(session.view().is_empty());
+    }
+
+    // ── Nothing composes on its own ──────────────────────────────────
+
+    /// A capital letter opens the panel with the letter itself; a digit or a
+    /// symbol at the start is the application's.
+    #[test]
+    fn capital_letters_compose_and_digits_do_not() {
+        let mut session = mini_session(false);
+
+        assert_eq!(session.key(b'5' as u32, 0, true), Action::Forward);
+        assert_eq!(session.key(b'@' as u32, 0, true), Action::Forward);
+        assert!(session.view().is_empty());
+
+        assert_eq!(session.key(b'A' as u32, 0, true), Action::Consumed);
+        let view = session.view();
+        assert_eq!(view.preedit, "A");
+        assert_eq!(view.items.first().map(String::as_str), Some("A"));
+
+        assert_eq!(
+            session.key(0x20, 0, true),
+            Action::Commit("A".into()),
+            "Space picks the letter the user typed"
         );
         assert!(session.view().is_empty());
     }

@@ -383,22 +383,32 @@ fn type_str(engine: &mut PinyinEngine, input: &str) -> KeyAction {
     last
 }
 
-/// A digit-run at the start of the input is a literal segment. Its digits stay
-/// text (they do not select the 4th/10th candidate), and the raw candidate is
-/// chosen with Space.
+/// Digits only join a composition that is already there. With nothing
+/// composing they are the application's, so no panel opens: `1password` is
+/// typed straight into the application.
 #[test]
-fn digit_start_input_stays_literal() {
+fn digits_alone_go_to_the_application() {
     use mojia_ime_core::Engine as _;
 
     for (tag, with_editor) in [("literal-digits", false), ("literal-digits-editor", true)] {
         let (mut engine, dir) = literal_test_engine(tag, with_editor);
-        type_str(&mut engine, "400");
+        for ch in "400".chars() {
+            assert!(
+                matches!(engine.process_key(ch as u32, 0, true), KeyAction::Forward),
+                "a leading digit must not open a panel: {tag}"
+            );
+        }
+        assert!(engine.candidate_strings().is_empty(), "schema: {tag}");
+        assert!(engine.context().input.is_empty(), "schema: {tag}");
+
+        // Inside a composition the digits are text again, and the run is
+        // offered as a whole (`400`), selectable with Space.
+        engine.append_text("400");
         assert_eq!(
             engine.candidate_strings(),
             vec!["400".to_string()],
-            "digits must append to the literal segment: {tag}"
+            "digits join a composition that exists: {tag}"
         );
-
         match engine.process_key(0x0020, 0, true) {
             KeyAction::Commit(text) => assert_eq!(text, "400", "schema: {tag}"),
             other => panic!("Space should commit the literal candidate, got {other:?}"),
@@ -413,7 +423,7 @@ fn digit_start_input_stays_literal() {
 fn literal_prefix_selection_keeps_remaining_pinyin() {
     for (tag, with_editor) in [("literal-prefix", false), ("literal-prefix-editor", true)] {
         let (mut engine, dir) = literal_test_engine(tag, with_editor);
-        match type_str(&mut engine, "40ge") {
+        match engine.append_text("40ge") {
             KeyAction::Update { preedit, .. } => assert_eq!(
                 preedit, "40ge",
                 "the literal segment must show everything the user typed: {tag}"
@@ -455,7 +465,7 @@ fn literal_prefix_selection_keeps_remaining_pinyin() {
 fn literal_segment_return_commits_raw_input() {
     for (tag, with_editor) in [("literal-return", false), ("literal-return-editor", true)] {
         let (mut engine, dir) = literal_test_engine(tag, with_editor);
-        type_str(&mut engine, "40ge");
+        engine.append_text("40ge");
 
         match engine.process_key(0xFF0D, 0, true) {
             KeyAction::Commit(text) => assert_eq!(text, "40ge", "schema: {tag}"),
@@ -471,7 +481,7 @@ fn literal_segment_return_commits_raw_input() {
 fn literal_segment_candidates_are_navigable() {
     for (tag, with_editor) in [("literal-nav", false), ("literal-nav-editor", true)] {
         let (mut engine, dir) = literal_test_engine(tag, with_editor);
-        type_str(&mut engine, "40ge");
+        engine.append_text("40ge");
         assert_eq!(
             engine.candidate_strings(),
             vec!["40".to_string(), "40ge".to_string()]
@@ -506,14 +516,10 @@ fn pinyin_digits_still_select_candidates() {
         other => panic!("4 should select the fourth candidate, got {other:?}"),
     }
 
-    match engine.process_key(b'0' as u32, 0, true) {
-        KeyAction::Update { candidates, .. } => assert_eq!(
-            candidates,
-            vec!["0".to_string()],
-            "after the commit, 0 starts a literal segment"
-        ),
-        other => panic!("0 should start a literal segment, got {other:?}"),
-    }
+    assert!(
+        matches!(engine.process_key(b'0' as u32, 0, true), KeyAction::Forward),
+        "after the commit nothing is composing, so 0 is the application's"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -528,7 +534,7 @@ fn digit_selection_matches_space_in_literal_segment() {
         ("literal-digit-select-editor", true),
     ] {
         let (mut engine, dir) = literal_test_engine(tag, with_editor);
-        type_str(&mut engine, "40ge");
+        engine.append_text("40ge");
 
         match engine.process_key(b'1' as u32, 0, true) {
             KeyAction::Update {

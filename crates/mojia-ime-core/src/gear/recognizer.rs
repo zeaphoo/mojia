@@ -152,6 +152,13 @@ impl Processor for Recognizer {
         // speller's alphabet has no digits or `@`. Mirrors librime's
         // `Recognizer`, which pushes the key itself and returns kAccepted.
         if let Some(ch) = Self::typed_char(key_event) {
+            // Nothing is composing: a digit belongs to the application, it
+            // must not open a panel (`1` in `1password` is typed in the app).
+            // Digits only join a composition that is already there (`40ge`)
+            // or select a candidate.
+            if ctx.input.is_empty() && ch.is_ascii_digit() {
+                return ProcessResult::Noop;
+            }
             let mut extended = ctx.input.clone();
             extended.push(ch);
             // A pure-number literal segment keeps digits as text, so `400`
