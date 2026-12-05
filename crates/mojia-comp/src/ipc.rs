@@ -50,6 +50,27 @@ pub struct Snapshot {
     pub mod_key: String,
 }
 
+/// 指针/触控板设置（与 `mojia-shell/src/client.rs` 保持一致）。
+///
+/// 字段和 `org.gnome.desktop.peripherals.*` 一一对应：面板只写 gsettings，
+/// Shell 读出来下发，合成器把它喂给 libinput（**真源只有 gsettings 一处**）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PointerSettings {
+    /// -1.0 .. 1.0（`speed` 键）
+    #[serde(default)]
+    pub speed: f64,
+    /// `accel-profile`：`default` / `flat` / `adaptive`
+    #[serde(default)]
+    pub accel_profile: String,
+    #[serde(default)]
+    pub natural_scroll: bool,
+    #[serde(default)]
+    pub left_handed: bool,
+    /// 只有触控板有意义（`tap-to-click`）
+    #[serde(default)]
+    pub tap_to_click: bool,
+}
+
 /// 一条快捷键绑定（Shell 原样转发 gsettings 的值）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyBinding {
@@ -84,6 +105,13 @@ pub enum Request {
     SetIdleTimeout { seconds: u32 },
     /// 夜灯色温（K）。0 或 >= 6500 = 关。Shell 读 `org.mojia.wm` 后下发。
     SetNightLight { temperature: u32 },
+    /// 指针/触控板设置。Shell 读 `org.gnome.desktop.peripherals.{mouse,touchpad}`
+    /// 后下发；合成器把它应用到 libinput 设备上（`speed` / 加速曲线 / 自然滚动 /
+    /// 左手 / 轻触点击）。**配置的真源在 gsettings，合成器只负责执行**。
+    SetPointerSettings {
+        mouse: PointerSettings,
+        touchpad: PointerSettings,
+    },
     /// 工作区模式：`dynamic = false` 时固定 `count` 个（GNOME 的"固定工作区"）。
     /// 两个值都来自 gsettings（`org.gnome.mutter` / `org.gnome.desktop.wm.preferences`），
     /// Shell 读、合成器照办。

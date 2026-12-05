@@ -3107,3 +3107,61 @@ problems: 空（没有窗口未绘制、没有 Shell 卡住、没有慢帧）
 3. **多输出 / 热插拔**；
 4. **夜灯换真 gamma LUT**（`drmModeCrtcSetGamma`，现在有 master 了）→ 解锁 `color` 面板；
 5. **libinput 设备级配置**（加速度、滚轮速度）→ 解锁 `mouse` 面板。
+
+---
+
+## 70. 夜灯换真 gamma LUT + 鼠标面板落地（21/25 → 23/25）
+
+用户点了两件事：夜灯真 gamma、libinput 设备级配置。两块都做完了。
+
+### 70.1 夜灯：真 gamma LUT
+
+以前是"在场景最上层叠一层半透明暖色"——这是**近似**，代价写在
+`mojia_wm::night_light` 的注释里：会抬亮黑位（黑不够黑），色温越低越明显。
+
+现在有了 DRM master，可以改 CRTC 的 gamma 查找表：
+
+- `mojia_wm::night_light::gamma_ramp(temperature, size)`：纯计算，色温 → 三条
+  `u16` 曲线。做法是"把白点往暖色挪、再把最大通道归一化成 1"，
+  **只改色相不改亮度**（亮度是「亮度」该管的事）。
+- `mojia-comp` 里的 `GammaController`：`drm` crate 要求调用方自己实现 `Device`
+  trait（它只给 trait），所以有一个 `GammaCard(DrmDeviceFd)` 的小包装；
+  用 `crtc.gamma_length()` 拿到硬件 LUT 长度，`set_gamma()` 写入。
+- **去重**：`applied: Option<u32>` 记住上次写入的色温，色温没变就不重复 ioctl。
+- **失败要能退回**：写失败（或 CRTC 没有 gamma 通道）就把 `night_light_gamma`
+  置回 false，`scene` 立刻恢复"叠加暖色"——用户不会看到"夜灯开了却没反应"。
+- **VT 切回来要重写**：内核在会话切换时可能复位 CRTC 状态，`ActivateSession`
+  里把 `gamma_dirty` 置真，下一帧重写一次。
+
+`scene.rs` 里那层叠加现在有个前提：`if state.night_light_gamma { return; }` ——
+两种实现只能有一个在生效，否则等于做两遍（画面明显偏橙）。
+
+### 70.2 鼠标与触控板：复用 GNOME 的键 + libinput
+
+- 键目录新增 7 个键，全部复用 `org.gnome.desktop.peripherals.{mouse,touchpad}`：
+  `speed` / `accel-profile` / `natural-scroll` / `left-handed` / `tap-to-click`，
+  触控板另有自己的 `speed` / `natural-scroll`（libinput 本来就是按设备配的）。
+- `mojia-shell/src/pointer.rs`：监听这两个 schema，变化就下发
+  `Request::SetPointerSettings`（带一份"上次下发的值"做去重，gsettings 一次改动
+  会触发多个 signal，没必要连发）。
+- `mojia-comp`：`Mojia::note_input_device()` 在**具体后端**里登记
+  `libinput::Device`（泛型的 `I::Device` 没有 `Clone`，这是唯一能列出来的类型），
+  `apply_pointer_settings()` 把设置喂给每个设备：
+  `config_accel_set_profile` / `config_accel_set_speed` /
+  `config_scroll_set_natural_scroll_enabled` / `config_left_handed_set` /
+  `config_tap_set_enabled`。热插拔的新设备也会立刻跟上。
+- **触摸板判定**：libinput 没有单独的 "Touchpad" capability（触摸屏也有 Touch），
+  判据用 `config_tap_finger_count() > 0`。
+
+### 70.3 面板：21 → 23 个已实装
+
+- **`color`（色彩）**：夜灯（真 gamma）+ 显示器只读列表（连接状态/型号/分辨率/
+  刷新率）。ICC 明确不做（要 colord 和完整色彩管理管线）。
+- **`mouse`（鼠标和触控板）**：新增 `widget::double_slider_row`（滑块 + 右侧
+  `+0.19` 这种带符号读数），因为速度是 -1..1 的连续值，微调器不好用。
+- 夜灯从 `display` 挪到 `color`：同一件事不摆两处。`display` 现在只剩输出的
+  只读信息（并明确写清"为什么不能改分辨率"——没有 output-management 写接口）。
+
+测试：`mojia-settings-core` 62 通过（含"每个键必须属于真实 section"、
+"ready 面板清单"两个兜底），`mojia-wm` gamma 4 个纯函数测试（中性温度不生成 LUT、
+增益归一化、单调性、暖色下 b<g<r）。

@@ -68,11 +68,32 @@ pub enum Request {
     SetDockAutohide { mode: String },
     /// 夜灯色温（K；0 = 关）。Shell 读 `org.mojia.wm` 后下发。
     SetNightLight { temperature: u32 },
+    /// 指针/触控板设置。Shell 读 `org.gnome.desktop.peripherals.*` 后下发；
+    /// 合成器把它喂给 libinput（真源只有 gsettings 一处）。
+    SetPointerSettings {
+        mouse: PointerSettings,
+        touchpad: PointerSettings,
+    },
     /// 工作区模式（`org.gnome.mutter` + `org.gnome.desktop.wm.preferences`）
     SetWorkspaces { dynamic: bool, count: usize },
     /// 快捷键表（原样转发 `org.mojia.wm.keybindings` 的值）
     SetKeybindings { bindings: Vec<KeyBinding> },
     Ping,
+}
+
+/// 指针/触控板设置（与 `mojia-comp/src/ipc.rs` 保持一致）
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PointerSettings {
+    #[serde(default)]
+    pub speed: f64,
+    #[serde(default)]
+    pub accel_profile: String,
+    #[serde(default)]
+    pub natural_scroll: bool,
+    #[serde(default)]
+    pub left_handed: bool,
+    #[serde(default)]
+    pub tap_to_click: bool,
 }
 
 /// 一条快捷键绑定（与 `mojia-comp/src/ipc.rs` 保持一致）

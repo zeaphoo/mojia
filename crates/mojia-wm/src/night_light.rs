@@ -79,3 +79,133 @@ mod tests {
         }
     }
 }
+
+// ===========================================================================
+// 真 gamma LUT（DRM 后端用）
+// ===========================================================================
+//
+// 上面那个 `night_light_tint` 是"没有 gamma 通道时"的近似：在场景上叠一层暖色。
+// 有 DRM master 之后可以改 CRTC 的 gamma 查找表 —— 那才是夜灯的正解：
+// 不抬亮黑色、不影响对比度，只把白点往暖色挪。
+//
+// 这里只做**纯计算**（色温 → 三条 u16 查找表），怎么设进硬件由合成器负责。
+
+/// 参考白点：这个色温下三条曲线完全相同（等于不改变画面）。
+pub const GAMMA_NEUTRAL_K: u32 = 6500;
+
+/// 把色温换算成 0..255 的"理想白点"（Tanner Helland 的黑体近似）。
+///
+/// 只用于算通道之间的**比例**，绝对值没有意义。
+fn kelvin_to_rgb(kelvin: u32) -> [f32; 3] {
+    let t = (kelvin.clamp(1000, 40000) as f32) / 100.0;
+    let red = if t <= 66.0 {
+        255.0
+    } else {
+        329.698_73 * (t - 60.0).powf(-0.133_204_76)
+    };
+    let green = if t <= 66.0 {
+        99.470_8 * t.ln() - 161.119_57
+    } else {
+        288.122_16 * (t - 60.0).powf(-0.075_514_846)
+    };
+    let blue = if t >= 66.0 {
+        255.0
+    } else if t <= 19.0 {
+        0.0
+    } else {
+        138.517_73 * (t - 10.0).ln() - 305.044_8
+    };
+    [
+        red.clamp(0.0, 255.0),
+        green.clamp(0.0, 255.0),
+        blue.clamp(0.0, 255.0),
+    ]
+}
+
+/// 每个通道的增益（相对 6500K 白点，最大值为 1）。
+///
+/// 6500K 返回 `[1.0, 1.0, 1.0]`；色温越低，绿/蓝衰减越多（画面越暖）。
+pub fn gamma_gains(temperature: u32) -> [f32; 3] {
+    let target = kelvin_to_rgb(temperature);
+    let neutral = kelvin_to_rgb(GAMMA_NEUTRAL_K);
+    let mut gains = [
+        target[0] / neutral[0],
+        target[1] / neutral[1],
+        target[2] / neutral[2],
+    ];
+    // 归一化到最大值 1：只改色相，不改整体亮度（改亮度是"亮度"该管的事）
+    let max = gains.iter().cloned().fold(0.0f32, f32::max);
+    if max > 0.0 {
+        for gain in &mut gains {
+            *gain /= max;
+        }
+    }
+    gains
+}
+
+/// 生成三条 gamma 查找表（长度 = 显卡报告的 gamma size）。
+///
+/// `None` = 不需要改（色温为 0 或 >= 6500K），调用方应该把 LUT 复位成恒等曲线。
+pub fn gamma_ramp(temperature: u32, size: usize) -> Option<Vec<[u16; 3]>> {
+    if size == 0 || temperature == 0 || temperature >= GAMMA_NEUTRAL_K {
+        return None;
+    }
+    let gains = gamma_gains(temperature);
+    let steps = (size - 1).max(1) as f32;
+    let mut ramp = Vec::with_capacity(size);
+    for index in 0..size {
+        let linear = index as f32 / steps;
+        let channel = |gain: f32| -> [u16; 1] {
+            [(linear * gain * f32::from(u16::MAX)).round().clamp(0.0, f32::from(u16::MAX)) as u16]
+        };
+        ramp.push([
+            channel(gains[0])[0],
+            channel(gains[1])[0],
+            channel(gains[2])[0],
+        ]);
+    }
+    Some(ramp)
+}
+
+#[cfg(test)]
+mod gamma_tests {
+    use super::*;
+
+    #[test]
+    fn neutral_temperature_needs_no_ramp() {
+        assert!(gamma_ramp(0, 256).is_none());
+        assert!(gamma_ramp(GAMMA_NEUTRAL_K, 256).is_none());
+        assert!(gamma_ramp(9000, 256).is_none());
+    }
+
+    #[test]
+    fn neutral_gains_are_identity() {
+        let gains = gamma_gains(GAMMA_NEUTRAL_K);
+        for gain in gains {
+            assert!((gain - 1.0).abs() < 0.02, "gain = {gain}");
+        }
+    }
+
+    #[test]
+    fn warmer_keeps_red_drops_blue() {
+        let gains = gamma_gains(2700);
+        assert!((gains[0] - 1.0).abs() < 0.01, "红通道应该是 1，实际 {}", gains[0]);
+        assert!(gains[2] < 0.75, "蓝通道应该明显衰减，实际 {}", gains[2]);
+        assert!(gains[1] < gains[0] && gains[1] > gains[2], "顺序：r > g > b");
+    }
+
+    #[test]
+    fn ramp_is_monotonic_and_full_range() {
+        let ramp = gamma_ramp(3000, 64).expect("3000K 应该有 LUT");
+        assert_eq!(ramp.len(), 64);
+        assert_eq!(ramp[0], [0, 0, 0], "起点是黑");
+        assert_eq!(ramp[63][0], u16::MAX, "红通道到顶（增益被归一化成 1）");
+        for pair in ramp.windows(2) {
+            assert!(pair[1][0] >= pair[0][0], "红通道单调不减");
+            assert!(pair[1][2] >= pair[0][2], "蓝通道单调不减");
+        }
+        // 同一位置，暖色下蓝 < 绿 < 红
+        let mid = ramp[32];
+        assert!(mid[2] < mid[1] && mid[1] < mid[0], "mid = {mid:?}");
+    }
+}

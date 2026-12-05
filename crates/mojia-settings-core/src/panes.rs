@@ -332,15 +332,6 @@ const PRINTER_SECTIONS: &[SectionDef] = &[
 ];
 
 const DISPLAY_SECTIONS: &[SectionDef] = &[
-    SectionDef::new(
-        "night-light",
-        "夜灯",
-        "Night Light",
-        "合成器在场景最上层叠一层半透明暖色。这是近似：真的夜灯要改输出的 gamma 曲线，\
-         那需要 DRM 后端；叠加的代价是整体会略微抬亮（黑不够黑）。",
-        "The compositor overlays a warm tint. This is an approximation: real night light needs \
-         per-channel gamma, which needs a DRM backend.",
-    ),
     SectionDef::info(
         "output",
         "输出",
@@ -349,6 +340,47 @@ const DISPLAY_SECTIONS: &[SectionDef] = &[
          读 sysfs 不需要 DRM master，所以不打扰正在跑的会话；改分辨率要等合成器的 DRM 后端。",
         "Read-only connector list from sysfs: model, status, modes. Reading sysfs needs no DRM \
          master; changing modes waits for the compositor's DRM backend.",
+    ),
+];
+
+const COLOR_SECTIONS: &[SectionDef] = &[
+    SectionDef::new(
+        "night-light",
+        "夜灯",
+        "Night Light",
+        "DRM 后端会改写 CRTC 的 gamma 查找表——黑还是黑，只把白点往暖色挪（这是真夜灯）。\
+         winit 后端拿不到 gamma，退回在场景上叠一层半透明暖色，代价是黑位会被抬亮。",
+        "The DRM backend rewrites the CRTC gamma ramp: black stays black, only the white point \
+         moves warm. The winit backend has no gamma and falls back to a warm overlay.",
+    ),
+    SectionDef::info(
+        "output",
+        "显示器",
+        "Displays",
+        "只读枚举 /sys/class/drm：连接状态、型号、分辨率与刷新率。ICC 配置需要 colord，\
+         这一页不做（不摆点了没反应的开关）。",
+        "Read-only /sys/class/drm listing: status, model, modes. ICC profiles need colord and \
+         are deliberately out of scope.",
+    ),
+];
+
+const MOUSE_SECTIONS: &[SectionDef] = &[
+    SectionDef::new(
+        "mouse",
+        "鼠标",
+        "Mouse",
+        "速度、加速曲线、自然滚动、左右手。改完立刻生效：Shell 把值下发给合成器，\
+         由 libinput 按设备应用（合成器自己读 dconf 会破坏 §2.4 的边界）。",
+        "Speed, acceleration profile, natural scrolling, left-handed. Applied immediately: the \
+         shell forwards the values and libinput applies them per device.",
+    ),
+    SectionDef::new(
+        "touchpad",
+        "触控板",
+        "Touchpad",
+        "触摸板的速度/自然滚动/轻触点击是**单独的**设置（libinput 就是按设备配的）。",
+        "Touchpad speed, natural scrolling and tap-to-click are separate settings: libinput \
+         configures them per device.",
     ),
 ];
 
@@ -563,10 +595,12 @@ pub static PANES: &[PaneDef] = &[
         ["account", "online", "google", "nextcloud", "账号", "在线", "同步"]),
 
     // ---- 输入与硬件 ----------------------------------------------------
-    planned!("S2", "mouse", PaneGroup::Input, "input-mouse-symbolic",
-        "鼠标和触控板", "Mouse & Touchpad", "速度、自然滚动、点击方式、左手模式。",
-        "Speed, natural scrolling, click method and left-handed mode.",
-        ["mouse", "touchpad", "scroll", "鼠标", "触控板", "滚动", "左手"]),
+    ready!("mouse", PaneGroup::Input, "input-mouse-symbolic",
+        "鼠标和触控板", "Mouse & Touchpad",
+        "速度、加速曲线、自然滚动、左手模式、轻触点击。改完立刻生效。",
+        "Speed, acceleration, natural scrolling, left-handed, tap-to-click. Applied immediately.",
+        ["mouse", "touchpad", "scroll", "accel", "speed", "鼠标", "触控板", "滚动", "左手", "加速", "速度"],
+        MOUSE_SECTIONS),
     ready!("keyboard", PaneGroup::Input, "input-keyboard-symbolic",
         "键盘", "Keyboard", "快捷键（其余项随合成器的按键重复一起补）。",
         "Keyboard shortcuts; repeat rate follows once the compositor supports it.",
@@ -577,10 +611,12 @@ pub static PANES: &[PaneDef] = &[
         "Which engines are enabled and what else is installed. Preferences stay with each engine.",
         ["input method", "ime", "ibus", "fcitx", "engine", "输入法", "输入源", "引擎", "拼音"],
         IME_SECTIONS),
-    planned!("S3", "color", PaneGroup::Input, "preferences-color-symbolic",
-        "色彩", "Color", "ICC 配置与显示颜色管理。",
-        "ICC profiles and display color management.",
-        ["color", "icc", "profile", "色彩", "颜色", "校色"]),
+    ready!("color", PaneGroup::Input, "preferences-color-symbolic",
+        "色彩", "Color",
+        "夜灯（真 gamma LUT）+ 显示器只读信息。ICC 配置要 colord，明确不做。",
+        "Night light via real gamma LUTs plus read-only display info. ICC needs colord and is out of scope.",
+        ["color", "icc", "profile", "night light", "gamma", "色彩", "颜色", "夜灯", "色温", "校色"],
+        COLOR_SECTIONS),
     ready!("printers", PaneGroup::Input, "printer-symbolic",
         "打印机", "Printers", "CUPS 队列与任务（lpstat / cancel）；增删队列引导到 631。",
         "CUPS queues and jobs (lpstat / cancel); adding queues links to port 631.",
@@ -721,9 +757,9 @@ mod tests {
         assert_eq!(
             ids,
             vec![
-                "a11y", "about", "appearance", "apps", "bluetooth", "datetime", "desktop",
-                "display", "ime", "keyboard", "multitasking", "network", "notifications", "power",
-                "printers", "privacy", "region", "search", "sound", "storage", "users"
+                "a11y", "about", "appearance", "apps", "bluetooth", "color", "datetime", "desktop",
+                "display", "ime", "keyboard", "mouse", "multitasking", "network", "notifications",
+                "power", "printers", "privacy", "region", "search", "sound", "storage", "users"
             ]
         );
     }

@@ -912,6 +912,79 @@ pub fn int_spin_row(
     card.append(&row);
 }
 
+/// 小数滑块（`Scale`）：速度这类"-1..1 连续值"用滑块比微调顺手。
+///
+/// 右边跟一个等宽的数字标签（`+0.15` 这种），否则拖动时看不出具体值。
+pub fn double_slider_row(
+    ctx: &Ctx,
+    key: &'static KeyDef,
+    card: &gtk::Box,
+    min: f64,
+    max: f64,
+    step: f64,
+) {
+    let current = ctx.store.get_or_default(key).as_double().unwrap_or(0.0);
+    let (row, suffix) = key_row(ctx, key);
+
+    let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, min, max, step);
+    scale.set_value(current.clamp(min, max));
+    scale.set_draw_value(false);
+    scale.set_hexpand(true);
+    scale.set_size_request(180, -1);
+    scale.set_valign(gtk::Align::Center);
+
+    let readout = gtk::Label::new(Some(&format_signed(current)));
+    readout.add_css_class("dim-label");
+    readout.set_width_chars(6);
+    readout.set_xalign(1.0);
+
+    let guard = Rc::new(Cell::new(false));
+
+    {
+        let store = ctx.store.clone();
+        let toast = ctx.toast.clone();
+        let readout = readout.clone();
+        let guard = guard.clone();
+        scale.connect_value_changed(move |scale| {
+            let value = scale.value();
+            readout.set_text(&format_signed(value));
+            if guard.get() {
+                return;
+            }
+            write(&store, &toast, key, Value::Double(value));
+        });
+    }
+
+    {
+        let scale = scale.clone();
+        let readout = readout.clone();
+        let guard = guard.clone();
+        ctx.store.watch(key, move |value| {
+            let Some(value) = value.and_then(|value| value.as_double()) else { return };
+            if (scale.value() - value).abs() < f64::EPSILON {
+                return;
+            }
+            guard.set(true);
+            scale.set_value(value);
+            readout.set_text(&format_signed(value));
+            guard.set(false);
+        });
+    }
+
+    suffix.append(&scale);
+    suffix.append(&readout);
+    card.append(&row);
+}
+
+/// `0.15` → `+0.15`，`0` → `0`（滑块旁边读数字时符号很重要）
+fn format_signed(value: f64) -> String {
+    if value.abs() < 0.005 {
+        "0".to_string()
+    } else {
+        format!("{value:+.2}")
+    }
+}
+
 // ---- 确认对话框 ----------------------------------------------------------
 
 /// 模态确认框。`on_confirm` 只在点"确认"时调用一次。

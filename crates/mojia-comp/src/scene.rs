@@ -318,6 +318,11 @@ fn push_night_light(
         utils::{Physical, Rectangle},
     };
 
+    // DRM 后端能改 CRTC 的 gamma 表时，暖色由硬件做（不改黑位、不改对比度）。
+    // 那种情况下**不能再叠一层**，否则等于做两遍，画面会明显偏橙。
+    if state.night_light_gamma {
+        return;
+    }
     let Some(tint) = mojia_wm::night_light::night_light_tint(state.night_light) else { return };
     let size = output
         .current_mode()

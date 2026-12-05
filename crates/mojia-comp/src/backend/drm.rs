@@ -20,7 +20,7 @@
 
 use std::collections::HashMap;
 
-use tracing::info;
+use tracing::{info, warn};
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Arc;
 
@@ -940,6 +940,82 @@ struct WindowAudit {
     rect: mojia_geom::Rect,
 }
 
+/// 直接改 CRTC 的 gamma 查找表 —— 夜灯的正解。
+///
+/// 为什么不用"叠加一层暖色"：叠加会抬亮黑位、压低对比度，色温越低越糊。
+/// gamma 表只改通道增益，黑还是黑。这需要 DRM master（`drmModeCrtcSetGamma`
+/// 属于 master 才能改的状态），所以只有 DRM 后端 + 拿到 CRTC 时才有。
+struct GammaController {
+    card: GammaCard,
+    crtc: smithay::reexports::drm::control::crtc::Handle,
+    /// 显卡报告的 LUT 长度（`get_crtc().gamma_length`）
+    size: usize,
+    /// 上一次成功写入的色温（避免每帧重复 ioctl）
+    applied: Option<u32>,
+}
+
+/// `drm` crate 要求调用方自己实现 `Device`（它只提供 trait）。
+struct GammaCard(smithay::backend::drm::DrmDeviceFd);
+
+impl std::os::unix::io::AsFd for GammaCard {
+    fn as_fd(&self) -> std::os::unix::io::BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+impl smithay::reexports::drm::Device for GammaCard {}
+impl smithay::reexports::drm::control::Device for GammaCard {}
+
+impl GammaController {
+    fn new(
+        fd: smithay::backend::drm::DrmDeviceFd,
+        crtc: smithay::reexports::drm::control::crtc::Handle,
+    ) -> Result<Self, String> {
+        use smithay::reexports::drm::control::Device as _;
+        let card = GammaCard(fd);
+        let info = card
+            .get_crtc(crtc)
+            .map_err(|err| format!("读 CRTC 失败：{err}"))?;
+        let size = info.gamma_length() as usize;
+        if size == 0 {
+            return Err("这块 CRTC 没有 gamma 通道".into());
+        }
+        Ok(Self {
+            card,
+            crtc,
+            size,
+            applied: None,
+        })
+    }
+
+    /// 写入色温对应的 LUT；色温 0 / >=6500 时写恒等曲线（等于关掉）。
+    fn apply(&mut self, temperature: u32) -> Result<(), String> {
+        use smithay::reexports::drm::control::Device as _;
+        if self.applied == Some(temperature) {
+            return Ok(());
+        }
+        let ramp = mojia_wm::night_light::gamma_ramp(temperature, self.size).unwrap_or_else(|| {
+            // 恒等曲线：不改变画面
+            (0..self.size)
+                .map(|index| {
+                    let value = ((index as f32 / (self.size - 1).max(1) as f32)
+                        * f32::from(u16::MAX))
+                    .round() as u16;
+                    [value, value, value]
+                })
+                .collect()
+        });
+        let red: Vec<u16> = ramp.iter().map(|entry| entry[0]).collect();
+        let green: Vec<u16> = ramp.iter().map(|entry| entry[1]).collect();
+        let blue: Vec<u16> = ramp.iter().map(|entry| entry[2]).collect();
+        self.card
+            .set_gamma(self.crtc, &red, &green, &blue)
+            .map_err(|err| format!("设置 gamma 失败：{err}"))?;
+        self.applied = Some(temperature);
+        Ok(())
+    }
+}
+
 /// 一个正在被合成的输出。
 struct DrmRuntime {
     renderer: GlesRenderer,
@@ -968,6 +1044,8 @@ struct DrmRuntime {
     last_error_at: std::time::Instant,
     /// 上一个 vblank 事件的时刻
     last_vblank: Option<std::time::Instant>,
+    /// 夜灯的 gamma 通道（None = 拿不到，退回"叠加暖色"的近似）
+    gamma: Option<GammaController>,
     /// 上一帧画了多少个光标元素（0 = 光标没画出来）
     last_cursor_elements: usize,
     /// 已经渲染过内容的窗口 id（用来发现"窗口在，但屏幕上从未出现过"）
@@ -1096,6 +1174,26 @@ impl DrmRuntime {
         if self.source.is_paused() {
             return Ok(());
         }
+        // 夜灯 gamma：只在色温变化时写一次 ioctl（`applied` 去重）
+        if state.gamma_dirty {
+            state.gamma_dirty = false;
+            if let Some(gamma) = self.gamma.as_mut() {
+                match gamma.apply(state.night_light) {
+                    Ok(()) => {
+                        tracing::debug!(temperature = state.night_light, "gamma LUT 已更新");
+                        state.night_light_gamma = true;
+                    }
+                    Err(err) => {
+                        // 写失败就退回叠加，别让用户以为夜灯坏了却什么都没变
+                        tracing::warn!(%err, "写 gamma LUT 失败，退回叠加暖色");
+                        self.gamma = None;
+                        state.night_light_gamma = false;
+                        state.mark_dirty();
+                    }
+                }
+            }
+        }
+
         // **动画必须每帧推进**。winit 后端在 Redraw 里调 `tick_animations`，
         // 而 DRM 这边以前漏了：于是打开动画永远不结束——窗口一直按"92% 缩放的
         // target"渲染，每帧都算"还在动"，`needs_redraw` 一直为真。
@@ -1494,6 +1592,9 @@ pub fn init(
             SessionEvent::ActivateSession => {
                 info!("会话激活（resume）");
                 paused_for_events.set(false);
+                // VT 切回来时内核可能已经复位了 CRTC 状态（gamma 表也在其中），
+                // 所以重新写一次夜灯 LUT
+                state.gamma_dirty = true;
                 state.mark_dirty();
                 // VT 切回来之后必须立刻重画一帧（暂停期间没有页翻转，也就没有 vblank）
                 let runtime = slot_for_events.borrow().clone();
@@ -1665,6 +1766,20 @@ pub fn init(
     let damage = smithay::backend::renderer::damage::OutputDamageTracker::from_output(&output);
     crate::backend::log_snapshot_config();
 
+    // 夜灯：能拿到 CRTC 就直接写 gamma 表（正解），拿不到就退回叠加暖色
+    let gamma = match GammaController::new(drm_device.device_fd().clone(), surface.crtc()) {
+        Ok(controller) => {
+            info!("夜灯：gamma LUT 可用（CRTC 支持 gamma 通道）");
+            Some(controller)
+        }
+        Err(err) => {
+            warn!(%err, "夜灯：拿不到 gamma 通道，退回叠加暖色");
+            None
+        }
+    };
+    state.night_light_gamma = gamma.is_some();
+    state.gamma_dirty = true;
+
     let runtime = std::rc::Rc::new(std::cell::RefCell::new(DrmRuntime {
         renderer: gpu_shim.renderer,
         gbm,
@@ -1689,6 +1804,7 @@ pub fn init(
         pending_flip: false,
         last_error_at: std::time::Instant::now(),
         last_vblank: None,
+        gamma,
         last_cursor_elements: 0,
         rendered_windows: std::collections::HashSet::new(),
         last_window_audit: 0,
@@ -1817,6 +1933,11 @@ pub fn init(
             .insert_source(
                 LibinputInputBackend::new(context),
                 |event, _, state: &mut crate::state::Mojia| {
+                    // 设备登记必须在这里做：只有具体后端拿得到 `libinput::Device`
+                    // （泛型的 `I::Device` 没有 Clone，列不出来也就没法重新配置）
+                    if let smithay::backend::input::InputEvent::DeviceAdded { device } = &event {
+                        state.note_input_device(device.clone());
+                    }
                     state.process_input_event(event);
                 },
             )

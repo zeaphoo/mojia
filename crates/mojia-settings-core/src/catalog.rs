@@ -45,8 +45,22 @@ pub const SCHEMA_SESSION: &str = "org.gnome.desktop.session";
 /// GNOME 的通知键（`show-banners` 关掉 = 勿扰）。
 pub const SCHEMA_NOTIFICATIONS: &str = "org.gnome.desktop.notifications";
 
+/// GNOME 的鼠标/触控板键（设备级配置：速度、加速曲线、自然滚动、左手、轻触点击）。
+///
+/// 复用 GNOME 的键而不是自造：语义完全够用，而且用户原来的调优、其它工具
+/// （gsd、调优脚本）的改动都能直接生效。合成器**不读** dconf —— Shell 读出来
+/// 经控制面下发，再由 libinput 执行（§2.4 的边界）。
+pub const SCHEMA_MOUSE: &str = "org.gnome.desktop.peripherals.mouse";
+pub const SCHEMA_TOUCHPAD: &str = "org.gnome.desktop.peripherals.touchpad";
+
 const GTK_APPS: &[AppliedBy] = &[AppliedBy::GtkApps];
 const SHELL: &[AppliedBy] = &[AppliedBy::Shell];
+
+const MOUSE_ACCEL: &[EnumChoice] = &[
+    EnumChoice::new("default", "设备默认", "Default"),
+    EnumChoice::new("adaptive", "自适应", "Adaptive"),
+    EnumChoice::new("flat", "平面", "Flat"),
+];
 
 const COLOR_SCHEMES: &[EnumChoice] = &[
     EnumChoice::new("default", "跟随系统", "Default"),
@@ -228,25 +242,94 @@ static STATIC_KEYS: &[KeyDef] = &[
         "How many settings results the overview lists at most.",
         ["search", "limit", "results", "搜索", "上限", "条数"]
     ),
-    // ---- 显示器 › 夜灯 ----------------------------------------------------
+    // ---- 色彩 › 夜灯 ------------------------------------------------------
     key_in!(
         SCHEMA_WM,
-        "display.night-light-enabled", "display", "night-light", "night-light-enabled",
+        "color.night-light-enabled", "color", "night-light", "night-light-enabled",
         ValueType::Bool, DefaultValue::Bool(false), &[AppliedBy::Comp, AppliedBy::Shell],
         "夜灯", "Night Light",
-        "把屏幕调暖（降低冷色）。合成器在场景最后叠一层暖色——没有 gamma 通道，这是近似。",
-        "Warm the screen. The compositor overlays a warm tint (approximation: no gamma channel).",
+        "把屏幕调暖（降低冷色）。DRM 后端改 CRTC 的 gamma 查找表（不改黑位）；         winit 后端退回叠加一层暖色。",
+        "Warm the screen. The DRM backend rewrites the CRTC gamma ramp (black stays black); \
+         the winit backend falls back to a warm overlay.",
         ["night light", "nightlight", "warm", "temperature", "夜灯", "护眼", "色温", "暖色"]
     ),
     key_in!(
         SCHEMA_WM,
-        "display.night-light-temperature", "display", "night-light", "night-light-temperature",
+        "color.night-light-temperature", "color", "night-light", "night-light-temperature",
         ValueType::Int { min: 1000, max: 6500, step: 100 }, DefaultValue::Int(2700),
         &[AppliedBy::Comp, AppliedBy::Shell],
         "色温", "Temperature",
         "越低越暖（K）。2700K 是烛光偏暖，4000K 微暖，6500K ≈ 不开。夜灯关掉时这一项不生效。",
         "Lower is warmer. 2700K is candle-warm, 4000K slightly warm, 6500K ≈ off.",
         ["temperature", "kelvin", "warm", "色温", "夜灯", "开尔文"]
+    ),
+    // ---- 鼠标与触控板 › 指针 ----------------------------------------------
+    key_in!(
+        SCHEMA_MOUSE,
+        "mouse.speed", "mouse", "mouse", "speed",
+        ValueType::Double { min: -1.0, max: 1.0, step: 0.05 }, DefaultValue::Double(0.0),
+        &[AppliedBy::Comp, AppliedBy::Shell],
+        "指针速度", "Pointer Speed",
+        "合成器通过 libinput 的 `config_accel_set_speed` 应用：-1 最慢，0 默认，+1 最快。",
+        "Applied through libinput's config_accel_set_speed: -1 slowest, 0 default, +1 fastest.",
+        ["speed", "pointer", "mouse", "速度", "鼠标", "指针"]
+    ),
+    key_in!(
+        SCHEMA_MOUSE,
+        "mouse.accel-profile", "mouse", "mouse", "accel-profile",
+        ValueType::Enum(MOUSE_ACCEL), DefaultValue::Str("default"),
+        &[AppliedBy::Comp, AppliedBy::Shell],
+        "加速曲线", "Acceleration Profile",
+        "自适应按移动速度加速（默认手感）；平面是恒定倍数；默认交回设备自己的选择。",
+        "Adaptive accelerates with speed; flat is a constant factor; default keeps the device default.",
+        ["accel", "acceleration", "profile", "加速", "曲线", "鼠标"]
+    ),
+    key_in!(
+        SCHEMA_MOUSE,
+        "mouse.natural-scroll", "mouse", "mouse", "natural-scroll",
+        ValueType::Bool, DefaultValue::Bool(false), &[AppliedBy::Comp, AppliedBy::Shell],
+        "自然滚动", "Natural Scrolling",
+        "向自己方向推滚轮 = 内容向下（触屏习惯）。",
+        "Push the wheel toward you to scroll content down (touch-style).",
+        ["scroll", "natural", "滚动", "自然", "反向"]
+    ),
+    key_in!(
+        SCHEMA_MOUSE,
+        "mouse.left-handed", "mouse", "mouse", "left-handed",
+        ValueType::Bool, DefaultValue::Bool(false), &[AppliedBy::Comp, AppliedBy::Shell],
+        "左手模式", "Left-Handed",
+        "交换主次键（libinput 的 left-handed 配置）。",
+        "Swap primary and secondary buttons (libinput left-handed).",
+        ["left", "handed", "button", "左手", "主次键", "左右"]
+    ),
+    // ---- 鼠标与触控板 › 触控板 --------------------------------------------
+    key_in!(
+        SCHEMA_TOUCHPAD,
+        "mouse.tap-to-click", "mouse", "touchpad", "tap-to-click",
+        ValueType::Bool, DefaultValue::Bool(true), &[AppliedBy::Comp, AppliedBy::Shell],
+        "轻触点击", "Tap to Click",
+        "手指轻点即点击，不用按下去。",
+        "Tap the pad to click instead of pressing.",
+        ["tap", "click", "touchpad", "轻触", "触摸板", "点击"]
+    ),
+    key_in!(
+        SCHEMA_TOUCHPAD,
+        "mouse.touchpad-speed", "mouse", "touchpad", "speed",
+        ValueType::Double { min: -1.0, max: 1.0, step: 0.05 }, DefaultValue::Double(0.0),
+        &[AppliedBy::Comp, AppliedBy::Shell],
+        "触摸板速度", "Touchpad Speed",
+        "和鼠标分开设置（libinput 是按设备应用的）。",
+        "Configured separately from the mouse (libinput applies it per device).",
+        ["touchpad", "speed", "触摸板", "速度"]
+    ),
+    key_in!(
+        SCHEMA_TOUCHPAD,
+        "mouse.touchpad-natural-scroll", "mouse", "touchpad", "natural-scroll",
+        ValueType::Bool, DefaultValue::Bool(true), &[AppliedBy::Comp, AppliedBy::Shell],
+        "触摸板自然滚动", "Touchpad Natural Scrolling",
+        "两指下滑 = 内容向上（触屏习惯）。",
+        "Two-finger swipe down scrolls content up (touch-style).",
+        ["touchpad", "scroll", "natural", "触摸板", "自然滚动"]
     ),
     // ---- 多任务 › 工作区 --------------------------------------------------
     key_in!(
@@ -549,10 +632,12 @@ mod tests {
             SCHEMA_INTERFACE,
             SCHEMA_KEYBINDINGS,
             SCHEMA_MOJIA_SESSION,
+            SCHEMA_MOUSE,
             SCHEMA_MUTTER,
             SCHEMA_NOTIFICATIONS,
             SCHEMA_SESSION,
             SCHEMA_SHELL,
+            SCHEMA_TOUCHPAD,
             SCHEMA_WM,
             SCHEMA_WM_PREFERENCES,
         ];

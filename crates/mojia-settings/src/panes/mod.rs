@@ -10,6 +10,7 @@ pub mod a11y;
 pub mod apps;
 pub mod bluetooth;
 pub mod appearance;
+pub mod color;
 pub mod datetime;
 pub mod desktop;
 pub mod display;
@@ -18,6 +19,7 @@ pub mod keyboard;
 pub mod network;
 pub mod notifications;
 pub mod power;
+pub mod mouse;
 pub mod multitasking;
 pub mod printers;
 pub mod privacy;
@@ -38,7 +40,9 @@ pub fn build(id: &str, ctx: &Ctx) -> Option<gtk::ScrolledWindow> {
         "bluetooth" => Some(bluetooth::build(ctx)),
         "datetime" => Some(datetime::build(ctx)),
         "display" => Some(display::build(ctx)),
+        "color" => Some(color::build(ctx)),
         "ime" => Some(ime::build(ctx)),
+        "mouse" => Some(mouse::build(ctx)),
         "keyboard" => Some(keyboard::build(ctx)),
         "network" => Some(network::build(ctx)),
         "notifications" => Some(notifications::build(ctx)),

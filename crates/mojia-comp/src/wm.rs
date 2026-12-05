@@ -841,9 +841,17 @@ impl Mojia {
             }
             ipc::Request::SetNightLight { temperature } => {
                 self.night_light = temperature;
+                // gamma LUT 要重写（DRM 后端），叠加那层由 scene 按 night_light_gamma 决定
+                self.gamma_dirty = true;
                 tracing::info!(temperature, "夜灯色温已设置");
                 // 色温是纯视觉状态：必须显式要求重绘，否则要等到下一次输入才变
                 self.mark_dirty();
+                self.publish_state();
+            }
+            ipc::Request::SetPointerSettings { mouse, touchpad } => {
+                self.pointer_settings = mouse;
+                self.touchpad_settings = touchpad;
+                self.apply_pointer_settings();
                 self.publish_state();
             }
             ipc::Request::SetWorkspaces { dynamic, count } => {

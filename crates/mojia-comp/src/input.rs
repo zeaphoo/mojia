@@ -76,6 +76,8 @@ impl Mojia {
                     touch = device.has_capability(DeviceCapability::Touch),
                     "输入设备已接入"
                 );
+                // 设备登记在**具体后端**的闭包里做（那里才拿得到 libinput::Device，
+                // 也是唯一能 clone 的类型）。见 drm.rs / winit.rs 的 note_input_device。
             }
             _ => {}
         }
@@ -218,6 +220,80 @@ impl Mojia {
     }
 
     // ---------------------------------------------------------------- 指针
+
+    /// 登记一个新接入的输入设备，并立刻把当前设置应用上去。
+    ///
+    /// 参数是具体类型 `libinput::Device`（不是 `I::Device`）：泛型上下文里拿不到
+    /// `Clone`，而设置变化时要能把设备列出来重新喂一遍。
+    pub fn note_input_device(&mut self, device: smithay::reexports::input::Device) {
+        if self.input_devices.iter().any(|known| known == &device) {
+            return;
+        }
+        self.input_devices.push(device);
+        self.apply_pointer_settings();
+    }
+
+    /// 把当前指针/触控板设置喂给所有 libinput 设备。
+    ///
+    /// 配置真源在 gsettings（`org.gnome.desktop.peripherals.*`），Shell 读出来下发，
+    /// 这里只负责执行 —— 合成器不读 dconf，这是 §2.4 的边界。
+    ///
+    /// 每个设置项都是"尽力而为"：设备不支持（比如鼠标没有 tap-to-click）时
+    /// libinput 返回 `Unsupported`，忽略即可，不要当成错误刷屏。
+    pub fn apply_pointer_settings(&mut self) {
+        use smithay::reexports::input::AccelProfile;
+
+        let mut applied = 0usize;
+        for device in &self.input_devices {
+            // libinput 没有单独的 "Touchpad" capability：触摸屏也有 Touch。
+            // 判据用**支持 tap 的手指数量**（触摸板 1~5，触摸屏 0）。
+            let is_touchpad = device.config_tap_finger_count() > 0;
+            let settings = if is_touchpad {
+                self.touchpad_settings.clone()
+            } else {
+                self.pointer_settings.clone()
+            };
+            let mut device = device.clone();
+
+            // 加速曲线：`default` 交回设备默认（触摸板通常是 adaptive，鼠标是 flat）
+            match settings.accel_profile.as_str() {
+                "flat" => {
+                    let _ = device.config_accel_set_profile(AccelProfile::Flat);
+                }
+                "adaptive" => {
+                    let _ = device.config_accel_set_profile(AccelProfile::Adaptive);
+                }
+                _ => {
+                    if let Some(profile) = device.config_accel_default_profile() {
+                        let _ = device.config_accel_set_profile(profile);
+                    }
+                }
+            }
+            let _ = device.config_accel_set_speed(settings.speed.clamp(-1.0, 1.0));
+            let _ = device.config_scroll_set_natural_scroll_enabled(settings.natural_scroll);
+            let _ = device.config_left_handed_set(settings.left_handed);
+            if is_touchpad {
+                let _ = device.config_tap_set_enabled(settings.tap_to_click);
+            }
+
+            tracing::debug!(
+                device = %device.name(),
+                touchpad = is_touchpad,
+                speed = settings.speed,
+                profile = %settings.accel_profile,
+                natural = settings.natural_scroll,
+                left_handed = settings.left_handed,
+                "指针设置已应用"
+            );
+            applied += 1;
+        }
+        tracing::info!(
+            devices = applied,
+            mouse = ?(self.pointer_settings.speed, self.pointer_settings.accel_profile.as_str()),
+            touchpad = ?(self.touchpad_settings.speed, self.touchpad_settings.accel_profile.as_str()),
+            "指针设置下发完成"
+        );
+    }
 
     fn on_pointer_motion_absolute<I: InputBackend>(&mut self, event: &I::PointerMotionAbsoluteEvent) {
         let Some(output) = self.space.outputs().next().cloned() else {

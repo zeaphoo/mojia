@@ -18,6 +18,7 @@ mod osd;
 mod overview;
 mod pam;
 mod panel;
+mod pointer;
 mod portal;
 mod search;
 mod surface;
@@ -170,6 +171,7 @@ fn main() {
         keybindings::install(shell_client.clone());
         workspaces::watch(shell_client.clone());
         nightlight::watch(shell_client.clone());
+        pointer::watch(shell_client.clone());
         let notification_rx = notifications::spawn_service();
         panel.present();
         dock.present();

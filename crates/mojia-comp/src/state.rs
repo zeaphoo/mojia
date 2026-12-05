@@ -170,6 +170,18 @@ pub struct Mojia {
     pub idle_timeout: Option<std::time::Duration>,
     /// 夜灯色温（0 / >=6500 = 关）。叠加的近似实现见 `mojia_wm::night_light`
     pub night_light: u32,
+    /// 指针 / 触控板设置（由 Shell 从 gsettings 下发，见 `ipc::PointerSettings`）
+    pub pointer_settings: ipc::PointerSettings,
+    pub touchpad_settings: ipc::PointerSettings,
+    /// 已接入的 libinput 设备（设置变化时要重新喂一遍）
+    pub input_devices: Vec<smithay::reexports::input::Device>,
+    /// 夜灯是否走**真 gamma LUT**（DRM 后端且成功拿到 CRTC 时才是 true）。
+    ///
+    /// 为 true 时 `scene` 不再叠加暖色 —— 否则等于同一件事做两遍，
+    /// 画面会明显偏橙（而且抬亮黑位）。
+    pub night_light_gamma: bool,
+    /// 需要把当前色温重新写进 gamma 表（色温变了 / 刚拿到 master）
+    pub gamma_dirty: bool,
     /// 最后一次收到输入的时间（空闲检测用）
     pub last_activity: Instant,
     // ---- 日常协议（见 handlers/protocols.rs）----
@@ -417,6 +429,11 @@ impl Mojia {
             dock_hidden_by_pointer: false,
             idle_timeout: None,
             night_light: 0,
+            pointer_settings: ipc::PointerSettings::default(),
+            touchpad_settings: ipc::PointerSettings::default(),
+            input_devices: Vec::new(),
+            night_light_gamma: false,
+            gamma_dirty: true,
             last_activity: Instant::now(),
             idle_inhibit_manager: None,
             idle_notifier: None,
