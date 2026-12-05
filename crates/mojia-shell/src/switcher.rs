@@ -141,7 +141,7 @@ impl Switcher {
         let (reply_tx, reply_rx) = async_channel::bounded(1);
         // 按窗口要：合成器只渲染这个窗口自己，别的窗口和 Shell 组件都不进图
         let request = CaptureRequest {
-            window: window.id,
+            identifier: window.foreign_identifier.clone(),
             max_width: 480,
             max_height: 300,
             reply: reply_tx,

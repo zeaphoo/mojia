@@ -38,6 +38,12 @@ pub struct WindowInfo {
     pub width: i32,
     #[serde(default)]
     pub height: i32,
+    /// `ext-foreign-toplevel-list-v1` 的标识符。
+    ///
+    /// 客户端拿它去 `ext-image-copy-capture` 的 toplevel source 上换"这个窗口的图"
+    /// —— 那是**窗口自己**的渲染结果，不会被遮挡影响。
+    #[serde(default)]
+    pub foreign_identifier: String,
 }
 
 /// 合成器状态的快照（每次变化推一份，简单但足够）
@@ -105,12 +111,6 @@ pub enum Request {
     SetIdleTimeout { seconds: u32 },
     /// 夜灯色温（K）。0 或 >= 6500 = 关。Shell 读 `org.mojia.wm` 后下发。
     SetNightLight { temperature: u32 },
-    /// 请求某个窗口的缩略图。
-    ///
-    /// **不走 `wlr-screencopy`**：那是"截屏幕上的一块区域"，窗口被别的窗口/Dock/
-    /// 预览浮层挡住时会原样截进去（截图里套截图）。缩略图要的是"这个窗口自己长什么样"，
-    /// 所以由合成器直接渲染该窗口的元素树。`width`/`height` 是期望的上限。
-    WindowThumbnail { id: u64, width: i32, height: i32 },
     /// 指针/触控板设置。Shell 读 `org.gnome.desktop.peripherals.{mouse,touchpad}`
     /// 后下发；合成器把它应用到 libinput 设备上（`speed` / 加速曲线 / 自然滚动 /
     /// 左手 / 轻触点击）。**配置的真源在 gsettings，合成器只负责执行**。
@@ -147,13 +147,6 @@ pub enum ServerMessage {
     Lock { locked: bool },
     /// 媒体键：`volume-up` / `volume-down` / `mute`
     MediaKey { key: String },
-    /// 窗口缩略图（RGBA8888，base64）。对应 `Request::WindowThumbnail`。
-    Thumbnail {
-        id: u64,
-        width: i32,
-        height: i32,
-        rgba: String,
-    },
 }
 
 /// 每个连接的写端
@@ -267,14 +260,6 @@ impl ControlServer {
         match serde_json::to_string(&ServerMessage::Lock { locked }) {
             Ok(message) => self.broadcast(message),
             Err(err) => warn!(%err, "序列化锁定状态失败"),
-        }
-    }
-
-    /// 推一条自定义消息（快照之外的消息：缩略图、切换器……）
-    pub fn send(&self, message: ServerMessage) {
-        match serde_json::to_string(&message) {
-            Ok(payload) => self.broadcast(payload),
-            Err(err) => warn!(%err, "序列化控制面消息失败"),
         }
     }
 

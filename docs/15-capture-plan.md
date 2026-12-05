@@ -240,3 +240,59 @@ let y_px = texture_height - (region_top_y_px + region_height_px);
 （wayland-protocols 的 staging 里有协议定义；smithay 0.7 有 foreign-toplevel-list，
 但没有 image-copy-capture，要自己写状态机）。落地后：Shell 改用标准协议，
 这里的私有通道删掉。
+
+---
+
+## 9. 方案 A 落地：`ext-image-copy-capture`（标准协议，per-window）
+
+§8 那个"私有控制面通道"是临时方案：像素对了，但只有我们自己的 Shell 能用。
+现在按原计划补上了方案 A，**私有通道已删除**。
+
+### 9.1 服务端（`crates/mojia-comp/src/handlers/image_copy_capture.rs`）
+
+| 全局对象 | 作用 |
+|---|---|
+| `ext_foreign_toplevel_list_v1` | 窗口对外的句柄（smithay 已有实现，我们接上生命周期） |
+| `ext_output_image_capture_source_manager_v1` | output source |
+| `ext_foreign_toplevel_image_capture_source_manager_v1` | **toplevel source**（按窗口） |
+| `ext_image_copy_capture_manager_v1` | session / frame 状态机 |
+
+- 句柄生命周期跟着窗口走：注册时 `new_toplevel`、标题变时 `send_title/send_app_id/done`、
+  窗口销毁时 `send_closed` 并给相关 session 发 `stopped()`
+- 窗口对外标识符落进 `WindowEntry::foreign_identifier`，并在快照的
+  `WindowInfo::foreign_identifier` 里给 Shell —— Shell 拿它指认"要截哪个窗口"
+- 渲染直接复用后端已有的两条路径：output → `capture_region()`，
+  toplevel → `capture_window()`（**只画那个窗口的元素树**）
+- 只广播 shm 格式（`Argb8888`/`Xrgb8888`）：dmabuf 需要"窗口渲进 dmabuf"，
+  还没有；协议允许只支持 shm
+- `create_pointer_cursor_session` → `post_error`（光标本来就画在图里）
+
+### 9.2 客户端
+
+- `mojia-capture-test --icc-output <ppm>`：整输出
+- `mojia-capture-test --icc-toplevel <ppm> --app-id <id>`：**按窗口**（实测 360×504，
+  内容就是计算器本身，没有遮挡物、没有黑边）
+- Shell 的 `thumbnail.rs` 重写成同一个协议：按 `foreign_identifier` 找句柄 →
+  create source/session/frame → 拿 shm 像素 → 本地盒式缩放到 ≤360×220（有单测）
+
+### 9.3 现在三条路径并存，各管一件事
+
+| 路径 | 谁在用 | 语义 |
+|---|---|---|
+| `wlr-screencopy` | grim / waybar 这类工具 | 输出区域截图（**保留**） |
+| `ext-image-copy-capture` + output source | 新工具、我们的测试客户端 | 整个输出 |
+| `ext-image-copy-capture` + toplevel source | Shell 缩略图、将来的 portal | **单个窗口**，不受遮挡影响 |
+
+实测（同一次会话里顺序跑）：
+
+```
+wlr-screencopy            → 1280x800 stride 5120   ✅
+icc output source         → 1280x800               ✅
+icc toplevel source       → 360x504（就是那个窗口） ✅
+```
+
+### 9.4 还没做
+
+- dmabuf 目标（toplevel 渲进客户端 dmabuf）——需要一条"窗口 → dmabuf"的渲染路径
+- `damage` 增量（现在每帧整块）
+- 光标 session（`create_pointer_cursor_session` 目前直接报 unsupported）

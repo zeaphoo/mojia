@@ -524,7 +524,7 @@ impl Dock {
         // 要的是**这个窗口自己**的图（合成器渲染该窗口的元素树），不是屏幕区域：
         // 用屏幕区域会把挡住它的窗口、以及预览浮层自己截进去。
         let request = crate::thumbnail::CaptureRequest {
-            window: window.id,
+            identifier: window.foreign_identifier.clone(),
             max_width: PREVIEW_MAX_WIDTH,
             max_height: PREVIEW_MAX_HEIGHT,
             reply: reply_tx,
@@ -533,7 +533,7 @@ impl Dock {
             tracing::warn!("缩略图线程已退出");
             return;
         }
-        tracing::debug!(id = window.id, "已提交缩略图请求");
+        tracing::debug!(id = window.id, identifier = %window.foreign_identifier, "已提交缩略图请求");
 
         let me = self.me.borrow().clone();
         let cell = cell.clone();

@@ -8,6 +8,8 @@
 //! WAYLAND_DISPLAY=mojia-0 cargo run -p mojia-capture-test -- /tmp/shot.ppm
 //! ```
 
+mod icc;
+
 use std::{
     os::unix::io::AsFd,
     time::{Duration, Instant},
@@ -35,8 +37,35 @@ fn main() {
         )
         .init();
 
-    let path = std::env::args()
-        .nth(1)
+    let args: Vec<String> = std::env::args().collect();
+
+    // `--icc-output <路径>` / `--icc-toplevel <路径> [--app-id X] [--title Y]`
+    // 走**标准协议** `ext-image-copy-capture`（toplevel source 能按窗口截）
+    if let Some(pos) = args.iter().position(|arg| arg == "--icc-output" || arg == "--icc-toplevel") {
+        let toplevel = args[pos] == "--icc-toplevel";
+        let path = args.get(pos + 1).cloned().unwrap_or_else(|| "/tmp/mojia-icc.ppm".into());
+        let app_id = args
+            .iter()
+            .position(|arg| arg == "--app-id")
+            .and_then(|index| args.get(index + 1))
+            .cloned();
+        let title = args
+            .iter()
+            .position(|arg| arg == "--title")
+            .and_then(|index| args.get(index + 1))
+            .cloned();
+        let target = if toplevel {
+            icc::Target::Toplevel { app_id, title }
+        } else {
+            icc::Target::Output
+        };
+        icc::run(target, &path);
+        return;
+    }
+
+    let path = args
+        .get(1)
+        .cloned()
         .unwrap_or_else(|| "/tmp/mojia-capture.ppm".to_string());
 
     // `--inhibit <秒>`：只做一个"禁止空闲"的客户端，用来验证看视频不会被锁屏
@@ -100,7 +129,6 @@ fn main() {
     let manager = state.manager.clone().expect("合成器没提供 wlr-screencopy");
 
     // 可选：--region x y w h（输出逻辑坐标）
-    let args: Vec<String> = std::env::args().collect();
     let frame = if let Some(pos) = args.iter().position(|arg| arg == "--region") {
         let nums: Vec<i32> = args[pos + 1..]
             .iter()

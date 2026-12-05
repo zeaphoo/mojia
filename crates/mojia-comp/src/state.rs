@@ -175,6 +175,16 @@ pub struct Mojia {
     pub touchpad_settings: ipc::PointerSettings,
     /// 已接入的 libinput 设备（设置变化时要重新喂一遍）
     pub input_devices: Vec<smithay::reexports::input::Device>,
+    /// `ext-foreign-toplevel-list-v1` 的状态（窗口给外部工具/Shell 的句柄）
+    pub foreign_toplevel_list: Option<
+        smithay::wayland::foreign_toplevel_list::ForeignToplevelListState,
+    >,
+    /// `ext-image-copy-capture` 的会话（窗口关掉时要给它们发 `stopped`）：
+    /// (窗口的 foreign-toplevel 标识符, session)
+    pub capture_sessions: Vec<(
+        String,
+        smithay::reexports::wayland_protocols::ext::image_copy_capture::v1::server::ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1,
+    )>,
     /// 夜灯是否走**真 gamma LUT**（DRM 后端且成功拿到 CRTC 时才是 true）。
     ///
     /// 为 true 时 `scene` 不再叠加暖色 —— 否则等于同一件事做两遍，
@@ -429,6 +439,8 @@ impl Mojia {
             dock_hidden_by_pointer: false,
             idle_timeout: None,
             night_light: 0,
+            foreign_toplevel_list: None,
+            capture_sessions: Vec::new(),
             pointer_settings: ipc::PointerSettings::default(),
             touchpad_settings: ipc::PointerSettings::default(),
             input_devices: Vec::new(),

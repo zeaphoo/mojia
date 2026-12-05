@@ -143,6 +143,9 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // ---- 截图（wlr-screencopy）：让 grim 这类工具能用 ----
     handlers::screencopy::init(&state.display_handle);
+    // ---- 标准截图协议（ext-image-copy-capture）：可按窗口截，遮挡问题消失 ----
+    handlers::image_copy_capture::init_toplevel_list(&mut state);
+    handlers::image_copy_capture::init(&state.display_handle);
 
     // ---- 日常协议：idle / 指针约束 / 快捷键抑制 / 主选区 / 激活 / 装饰 ----
     handlers::protocols::init(&mut state, event_loop.handle());

@@ -7,7 +7,7 @@
 use mojia_geom::{Point as MjPoint, Rect as MjRect};
 use mojia_wm::{detach_rect, detect_zone, Managed, SnapZone, WindowId, WindowKind};
 use smithay::{desktop::Window, utils::IsAlive};
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 
 use crate::{convert, ipc, state::Mojia};
 
@@ -60,6 +60,13 @@ pub struct WindowEntry {
     /// 缓存的标题，用于判断是否需要向 Shell 推送
     pub title: String,
     pub app_id: String,
+    /// `ext-foreign-toplevel-list-v1` 给这个窗口分配的标识符。
+    ///
+    /// 外部工具（以及我们自己的 Shell 缩略图）通过它来指认"要截哪个窗口"：
+    /// `ext-image-copy-capture` 的 toplevel source 就是按这个标识符找窗口的。
+    pub foreign_identifier: String,
+    /// foreign-toplevel 的句柄（标题/状态变化要通知客户端）
+    pub foreign_handle: Option<smithay::wayland::foreign_toplevel_list::ForeignToplevelHandle>,
 }
 
 impl Mojia {
@@ -78,6 +85,14 @@ impl Mojia {
             .iter()
             .find(|entry| &entry.window == window)
             .map(|entry| entry.id)
+    }
+
+    /// 按 foreign-toplevel 标识符找窗口（`ext-image-copy-capture` 的 toplevel source 用）
+    pub fn window_by_foreign_identifier(&self, identifier: &str) -> Option<Window> {
+        self.windows
+            .iter()
+            .find(|entry| entry.foreign_identifier == identifier)
+            .map(|entry| entry.window.clone())
     }
 
     pub fn window_of(&self, id: WindowId) -> Option<Window> {
@@ -129,12 +144,28 @@ impl Mojia {
         }
 
         let (title, app_id) = window_title_and_app_id(&window);
+        // foreign-toplevel 句柄：外部工具用它的 identifier 指认窗口
+        let foreign_handle = self
+            .foreign_toplevel_list
+            .as_mut()
+            .map(|list| list.new_toplevel::<Self>(&title, &app_id));
+        let foreign_identifier = foreign_handle
+            .as_ref()
+            .map(|handle| handle.identifier())
+            .unwrap_or_default();
+        if let Some(handle) = foreign_handle.as_ref() {
+            handle.send_title(&title);
+            handle.send_app_id(&app_id);
+            handle.send_done();
+        }
         self.windows.push(WindowEntry {
             id,
             window: window.clone(),
             managed: Managed::new(id, workspace, rect),
             title,
             app_id,
+            foreign_identifier,
+            foreign_handle,
         });
         self.space.map_element(window.clone(), loc, true);
         self.focus_stack.focus(id);
@@ -174,6 +205,27 @@ impl Mojia {
 
         if !dead.is_empty() {
             debug!(count = dead.len(), "窗口已销毁");
+            // 关掉 foreign-toplevel 句柄，并通知盯着这些窗口的 capture session
+            let closing: Vec<(String, Option<smithay::wayland::foreign_toplevel_list::ForeignToplevelHandle>)> =
+                self.windows
+                    .iter()
+                    .filter(|entry| dead.contains(&entry.id))
+                    .map(|entry| (entry.foreign_identifier.clone(), entry.foreign_handle.clone()))
+                    .collect();
+            for (identifier, handle) in closing {
+                if let Some(handle) = handle {
+                    handle.send_closed();
+                }
+                if !identifier.is_empty() {
+                    self.capture_sessions.retain(|(id, session)| {
+                        if *id != identifier {
+                            return true;
+                        }
+                        session.stopped();
+                        false
+                    });
+                }
+            }
             self.windows.retain(|entry| entry.window.alive());
             for id in &dead {
                 self.focus_stack.remove(*id);
@@ -224,12 +276,23 @@ impl Mojia {
         }
         let (title, app_id) = window_title_and_app_id(window);
         let mut title_changed = false;
+        let mut notify_foreign = false;
         if let Some(entry) = self.entry_mut(id) {
             entry.managed.set_client_size(size);
             if entry.title != title || entry.app_id != app_id {
                 entry.title = title;
                 entry.app_id = app_id;
                 title_changed = true;
+                notify_foreign = true;
+            }
+        }
+        if notify_foreign {
+            if let Some(entry) = self.entry(id) {
+                if let Some(handle) = entry.foreign_handle.as_ref() {
+                    handle.send_title(&entry.title);
+                    handle.send_app_id(&entry.app_id);
+                    handle.send_done();
+                }
             }
         }
         if title_changed {
@@ -415,74 +478,6 @@ impl Mojia {
         if self.workspaces.active() != before {
             // 夹紧导致当前工作区变化时要重算可见性
             self.apply_workspace_visibility();
-        }
-    }
-
-    /// 渲染某个窗口的缩略图并推给 Shell（`Request::WindowThumbnail`）。
-    ///
-    /// 渲染的是该窗口自己的元素树 —— 不含其它窗口、不含 Dock/面板/预览浮层。
-    /// 等比缩到 `max_w`×`max_h` 以内（**只缩不放**：小窗口不放大，不然糊）。
-    fn send_window_thumbnail(&mut self, id: WindowId, max_w: i32, max_h: i32) {
-        let Some(window) = self.window_of(id) else {
-            warn!(id, "缩略图：窗口不存在");
-            return;
-        };
-        let Some(backend) = self.backend.clone() else {
-            warn!("缩略图：没有后端");
-            return;
-        };
-
-        let client = window.geometry().size;
-        let (client_w, client_h) = (client.w.max(1), client.h.max(1));
-        let header = if crate::decorations::needs_decoration(self, &window) {
-            crate::decorations::HEADER_HEIGHT
-        } else {
-            0
-        };
-        let full_h = client_h + header;
-
-        let (max_w, max_h) = (max_w.max(1), max_h.max(1));
-        let factor = (f64::from(max_w) / f64::from(client_w))
-            .min(f64::from(max_h) / f64::from(full_h))
-            .min(1.0);
-        let target_w = ((f64::from(client_w) * factor).round() as i32).max(1);
-        let target_h = ((f64::from(full_h) * factor).round() as i32).max(1);
-
-        match backend.capture_window(self, &window, (target_w, target_h)) {
-            Ok(frame) => {
-                use base64::Engine as _;
-                // 像素是 ARGB8888（小端 B,G,R,A）→ RGBA，再 base64
-                let mut rgba = Vec::with_capacity(frame.pixels.len());
-                for pixel in frame.pixels.chunks_exact(4) {
-                    rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 0xff]);
-                }
-                // `MOJIA_CAPTURE_DUMP=<目录>`：把缩略图落盘，用来确认"截到的到底是窗口
-                // 本身还是屏幕区域"（这类问题光看日志看不出来）
-                if let Ok(dir) = std::env::var("MOJIA_CAPTURE_DUMP") {
-                    let path = std::path::Path::new(&dir).join(format!("window-{id}.ppm"));
-                    let mut out = Vec::with_capacity(frame.pixels.len() / 4 * 3 + 32);
-                    out.extend_from_slice(
-                        format!("P6\n{} {}\n255\n", frame.width, frame.height).as_bytes(),
-                    );
-                    for pixel in frame.pixels.chunks_exact(4) {
-                        out.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
-                    }
-                    let _ = std::fs::create_dir_all(dir);
-                    let _ = std::fs::write(&path, &out);
-                    tracing::debug!(path = %path.display(), "缩略图已落盘");
-                }
-                let rgba = base64::engine::general_purpose::STANDARD.encode(&rgba);
-                if let Some(control) = self.control.as_ref() {
-                    control.send(ipc::ServerMessage::Thumbnail {
-                        id,
-                        width: frame.width,
-                        height: frame.height,
-                        rgba,
-                    });
-                    tracing::debug!(id, width = frame.width, height = frame.height, "缩略图已发送");
-                }
-            }
-            Err(err) => warn!(id, %err, "缩略图渲染失败"),
         }
     }
 
@@ -786,6 +781,7 @@ impl Mojia {
                 y: frame_rect(entry).y,
                 width: frame_rect(entry).w,
                 height: frame_rect(entry).h,
+                foreign_identifier: entry.foreign_identifier.clone(),
             })
             .collect();
 
@@ -915,9 +911,6 @@ impl Mojia {
                 // 色温是纯视觉状态：必须显式要求重绘，否则要等到下一次输入才变
                 self.mark_dirty();
                 self.publish_state();
-            }
-            ipc::Request::WindowThumbnail { id, width, height } => {
-                self.send_window_thumbnail(id, width, height);
             }
             ipc::Request::SetPointerSettings { mouse, touchpad } => {
                 self.pointer_settings = mouse;
@@ -1749,6 +1742,7 @@ impl Mojia {
                             y: frame_rect(entry).y,
                             width: frame_rect(entry).w,
                             height: frame_rect(entry).h,
+                            foreign_identifier: entry.foreign_identifier.clone(),
                         })
                     })
                     .collect();

@@ -34,6 +34,10 @@ pub struct WindowInfo {
     pub width: i32,
     #[serde(default)]
     pub height: i32,
+    /// `ext-foreign-toplevel-list` 的标识符：拿它去 `ext-image-copy-capture`
+    /// 的 toplevel source 换"这个窗口的图"
+    #[serde(default)]
+    pub foreign_identifier: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
