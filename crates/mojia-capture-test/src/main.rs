@@ -39,6 +39,24 @@ fn main() {
 
     let args: Vec<String> = std::env::args().collect();
 
+    // `--dmabuf-probe <fourcc> <modifier>`：只做"用 gbm 分配一块 dmabuf"这一步。
+    //
+    // 为什么要它：dmabuf 截图在真机上 segfault 过（crash 在客户端），把分配这一步
+    // 单独拎出来就能在**任何会话**（含图形会话，render node 不需要 master）里
+    // 精确复现，不必每次都切 VT。
+    if let Some(pos) = args.iter().position(|arg| arg == "--dmabuf-probe") {
+        let fourcc = args
+            .get(pos + 1)
+            .and_then(|value| value.strip_prefix("0x").and_then(|hex| u32::from_str_radix(hex, 16).ok()))
+            .unwrap_or(0x3432_5241);
+        let modifier = args
+            .get(pos + 2)
+            .and_then(|value| value.strip_prefix("0x").and_then(|hex| u64::from_str_radix(hex, 16).ok()))
+            .unwrap_or(0);
+        icc::probe_dmabuf(fourcc, modifier, 360, 492);
+        return;
+    }
+
     // `--icc-output <路径>` / `--icc-toplevel <路径> [--app-id X] [--title Y]`
     // 走**标准协议** `ext-image-copy-capture`（toplevel source 能按窗口截）
     if let Some(pos) = args.iter().position(|arg| arg == "--icc-output" || arg == "--icc-toplevel") {

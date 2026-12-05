@@ -445,3 +445,43 @@ cd ~/workspace/mojia && scripts/tty3-check.sh
    再把原始细节的**非 ASCII 字符剔掉**后附在后面（VT 上能读）。
 
 可调：`APP=org.gnome.Calculator`（截哪个应用）、`CMD=gnome-calculator`（起哪个程序）。
+
+### 11.3 dmabuf 自检 segfault 的真凶：`gbm_surface` + `lock_front_buffer`
+
+第一次在真机（nvidia）上跑 dmabuf 自检，客户端直接段错误：
+
+```
+合成器广播的 dmabuf：device=Some("0xe280") formats=[(…, [216172782120099856, …])]
+分配 dmabuf：node=/dev/dri/renderD128 fourcc=0x34325241 modifier=0x300000000606010 360x492
+Segmentation fault (core dumped)
+```
+
+根因在**测试客户端**，不在合成器：它用 `gbm.create_surface_with_modifiers()` 建了一个
+`gbm_surface`，然后 `lock_front_buffer()` —— 但 surface 从来没渲染过，**没有 front
+buffer**，libgbm 里对空指针解引用，直接崩。
+
+给别人的 dmabuf 根本不该用 `gbm_surface`（那是"我要渲染到屏幕"的语义），
+应该用 **`gbm_bo_create_with_modifiers`**：
+
+```rust
+let bo = gbm.create_buffer_object_with_modifiers2::<()>(
+    width, height, format, std::iter::once(modifier),
+    gbm::BufferObjectFlags::RENDERING,
+)?;
+let fd = bo.fd()?;            // 这块就能包成 wl_buffer
+```
+
+顺手加了 `--dmabuf-probe <fourcc> <modifier>`：只做"用 gbm 分配一块 dmabuf"这一步，
+**在图形会话里就能跑**（render node 不需要 DRM master），不必每次都切 VT：
+
+```
+$ ./target/debug/mojia-capture-test --dmabuf-probe 0x34325241 0x300000000606010
+[probe] 4 create_buffer_object ok (stride=1472)
+[probe] 5 bo.fd ok (OwnedFd { fd: 5 })
+[probe] done
+$ ./target/debug/mojia-capture-test --dmabuf-probe 0x34325241 0x0
+[probe] create_buffer_object 失败（modifier 不支持？）：Invalid argument (os error 22)
+```
+
+第二行也顺便验证了一件事：nvidia 上 **LINEAR 分配会失败**，客户端必须用合成器
+广播的那个 tiled modifier（`0x300000000606010`）。我们的客户端本来就是这么做的。

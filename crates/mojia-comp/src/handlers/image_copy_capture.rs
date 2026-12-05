@@ -410,6 +410,14 @@ fn capture_into_frame(
 
     // dmabuf 路径：省掉"读回 + memcpy"，客户端直接拿到纹理
     if let Ok(dmabuf) = smithay::wayland::dmabuf::get_dmabuf(buffer) {
+        use smithay::backend::allocator::Buffer as _;
+        tracing::debug!(
+            width = dmabuf.width(),
+            height = dmabuf.height(),
+            format = ?dmabuf.format().code,
+            modifier = ?dmabuf.format().modifier,
+            "ext-image-copy-capture：dmabuf 目标"
+        );
         capture_into_dmabuf_frame(state, frame, source, dmabuf);
         return;
     }

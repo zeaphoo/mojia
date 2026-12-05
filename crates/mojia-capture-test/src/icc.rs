@@ -510,6 +510,66 @@ impl Dispatch<wayland_client::protocol::wl_shm_pool::WlShmPool, ()> for State {
 // 格式与修饰符），再用 `zwp_linux_dmabuf_v1` 包成 `wl_buffer` 提交。
 // 好处是合成器可以直接把窗口画进去，省掉"读回内存 + memcpy"。
 
+/// 只跑"gbm 分配 dmabuf"这一步，逐步打印，用来定位 crash。
+pub fn probe_dmabuf(fourcc: u32, modifier: u64, width: u32, height: u32) {
+    use std::os::fd::IntoRawFd;
+
+    let node = std::path::PathBuf::from("/dev/dri/renderD128");
+    println!("[probe] node={} fourcc={fourcc:#x} modifier={modifier:#x} {width}x{height}",
+        node.display());
+
+    let file = match std::fs::OpenOptions::new().read(true).write(true).open(&node) {
+        Ok(file) => file,
+        Err(err) => { eprintln!("[probe] 打开节点失败：{err}"); return; }
+    };
+    println!("[probe] 1 打开节点 ok");
+    let _ = file.into_raw_fd();
+    let fd: std::os::fd::OwnedFd = match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&node)
+    {
+        Ok(file) => file.into(),
+        Err(err) => { eprintln!("[probe] 再次打开节点失败：{err}"); return; }
+    };
+    let gbm = match gbm::Device::new(fd) {
+        Ok(device) => device,
+        Err(err) => { eprintln!("[probe] gbm 设备失败：{err}"); return; }
+    };
+    println!("[probe] 2 gbm 设备 ok");
+    let format = match gbm::Format::try_from(fourcc) {
+        Ok(format) => format,
+        Err(err) => { eprintln!("[probe] fourcc 不支持：{err:?}"); return; }
+    };
+    println!("[probe] 3 format ok: {format:?}");
+    let modifier = if modifier == 0 {
+        drm::buffer::DrmModifier::Linear
+    } else {
+        drm::buffer::DrmModifier::from(modifier)
+    };
+    // **要的是 bo（buffer object），不是 gbm_surface**。
+    //
+    // 踩过的坑：用 `create_surface_with_modifiers` + `lock_front_buffer()`，
+    // 在 NVIDIA 上直接 **segfault** —— surface 还没渲染过，就没有 front buffer，
+    // libgbm 里对空指针解引用。给别人的 dmabuf 应该用 `gbm_bo_create`。
+    let bo = match gbm.create_buffer_object_with_modifiers2::<()>(
+        width,
+        height,
+        format,
+        std::iter::once(modifier),
+        gbm::BufferObjectFlags::RENDERING,
+    ) {
+        Ok(bo) => bo,
+        Err(err) => { eprintln!("[probe] create_buffer_object 失败（modifier 不支持？）：{err}"); return; }
+    };
+    println!("[probe] 4 create_buffer_object ok (stride={})", bo.stride());
+    match bo.fd() {
+        Ok(fd) => println!("[probe] 5 bo.fd ok ({fd:?})"),
+        Err(err) => eprintln!("[probe] bo.fd 失败：{err}"),
+    }
+    println!("[probe] done");
+}
+
 /// 用 gbm 在渲染节点上分配一块 dmabuf，并包成 wl_buffer。
 pub fn create_dmabuf_buffer(
     node: &std::path::Path,
@@ -534,13 +594,18 @@ pub fn create_dmabuf_buffer(
     } else {
         drm::buffer::DrmModifier::from(modifier)
     };
-    let surface = gbm
-        .create_surface_with_modifiers::<()>(width, height, format, std::iter::once(modifier))
-        .map_err(|err| eprintln!("gbm 分配 surface 失败：{err}"))
-        .ok()?;
-    // SAFETY: 这块 buffer 只有我们在用，没人会同时往里画
-    let bo = unsafe { surface.lock_front_buffer() }
-        .map_err(|err| eprintln!("gbm lock buffer 失败：{err}"))
+    // 用 `gbm_bo_create_with_modifiers` 而不是 gbm_surface：我们要的是一块**可以
+    // 直接交给别人的 dmabuf**，不需要"surface"那套前/后缓冲语义
+    // （而且 surface 没渲染过时 `lock_front_buffer()` 在 NVIDIA 上会 segfault）。
+    let bo = gbm
+        .create_buffer_object_with_modifiers2::<()>(
+            width,
+            height,
+            format,
+            std::iter::once(modifier),
+            gbm::BufferObjectFlags::RENDERING,
+        )
+        .map_err(|err| eprintln!("gbm 分配 buffer object 失败（modifier 不支持？）：{err}"))
         .ok()?;
     let stride = bo.stride();
     // gbm 的 BufferObject 能 dup 出 dmabuf 的 fd
