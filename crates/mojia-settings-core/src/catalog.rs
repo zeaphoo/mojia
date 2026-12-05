@@ -56,6 +56,12 @@ pub const SCHEMA_TOUCHPAD: &str = "org.gnome.desktop.peripherals.touchpad";
 const GTK_APPS: &[AppliedBy] = &[AppliedBy::GtkApps];
 const SHELL: &[AppliedBy] = &[AppliedBy::Shell];
 
+const CLICK_METHODS: &[EnumChoice] = &[
+    EnumChoice::new("default", "设备默认", "Default"),
+    EnumChoice::new("areas", "按键区域", "Button Areas"),
+    EnumChoice::new("fingers", "多指", "Finger Count"),
+];
+
 const MOUSE_ACCEL: &[EnumChoice] = &[
     EnumChoice::new("default", "设备默认", "Default"),
     EnumChoice::new("adaptive", "自适应", "Adaptive"),
@@ -302,6 +308,15 @@ static STATIC_KEYS: &[KeyDef] = &[
         "Swap primary and secondary buttons (libinput left-handed).",
         ["left", "handed", "button", "左手", "主次键", "左右"]
     ),
+    key_in!(
+        SCHEMA_MOUSE,
+        "mouse.middle-click-emulation", "mouse", "mouse", "middle-click-emulation",
+        ValueType::Bool, DefaultValue::Bool(false), &[AppliedBy::Comp, AppliedBy::Shell],
+        "中键模拟", "Middle Click Emulation",
+        "同时按左右键 = 中键（没有中键的鼠标用）。libinput 的 middle-button-emulation。",
+        "Press both buttons for a middle click (for mice without one).",
+        ["middle", "emulation", "中键", "模拟", "鼠标"]
+    ),
     // ---- 鼠标与触控板 › 触控板 --------------------------------------------
     key_in!(
         SCHEMA_TOUCHPAD,
@@ -330,6 +345,34 @@ static STATIC_KEYS: &[KeyDef] = &[
         "两指下滑 = 内容向上（触屏习惯）。",
         "Two-finger swipe down scrolls content up (touch-style).",
         ["touchpad", "scroll", "natural", "触摸板", "自然滚动"]
+    ),
+    key_in!(
+        SCHEMA_TOUCHPAD,
+        "mouse.touchpad-middle-click-emulation", "mouse", "touchpad", "middle-click-emulation",
+        ValueType::Bool, DefaultValue::Bool(false), &[AppliedBy::Comp, AppliedBy::Shell],
+        "中键模拟", "Middle Click Emulation",
+        "三指轻点 = 中键。",
+        "Three-finger tap sends a middle click.",
+        ["touchpad", "middle", "触摸板", "中键"]
+    ),
+    key_in!(
+        SCHEMA_TOUCHPAD,
+        "mouse.touchpad-click-method", "mouse", "touchpad", "click-method",
+        ValueType::Enum(CLICK_METHODS), DefaultValue::Str("default"),
+        &[AppliedBy::Comp, AppliedBy::Shell],
+        "点击方式", "Click Method",
+        "「按键区域」按物理按键区分左右键；「多指」按手指数量（两指=右键）。",
+        "Button areas use physical zones; fingers uses the finger count (two = right).",
+        ["touchpad", "click", "method", "触摸板", "点击", "按键区域", "多指"]
+    ),
+    key_in!(
+        SCHEMA_TOUCHPAD,
+        "mouse.touchpad-disable-while-typing", "mouse", "touchpad", "disable-while-typing",
+        ValueType::Bool, DefaultValue::Bool(true), &[AppliedBy::Comp, AppliedBy::Shell],
+        "打字时禁用触摸板", "Disable While Typing",
+        "敲键盘时忽略触摸板，免得手掌蹭到光标乱跳。",
+        "Ignore the touchpad while typing to avoid palm-triggered jumps.",
+        ["touchpad", "typing", "palm", "触摸板", "打字", "误触"]
     ),
     // ---- 多任务 › 工作区 --------------------------------------------------
     key_in!(

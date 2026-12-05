@@ -3261,3 +3261,67 @@ Dock 会随快照重建子控件，重建出来的按钮又收到一次 enter �
 
 `scripts/tty3-check.sh` 跑一次之后 grep `热插拔|输出已接管|输出已摘除` 就能看出这条链路
 有没有跑起来（我把看门狗调到 60 秒，够拔插一次）。
+
+---
+
+## 73. 把「色彩」「鼠标」两页补完整（23/25 → 仍然是 23，但两页真的能用了）
+
+这两页之前是"能打开、有控件"，但各有一处**没真正生效**的地方，这轮补齐。
+
+### 73.1 色彩：夜灯走真 gamma（补上 CRTC LUT 的接线）
+
+（§70 已实现，这轮补的是验证链）`color` 页的两个键 → Shell 下发 `SetNightLight`
+→ 合成器 `GammaController::apply()` 写 `drmModeCrtcSetGamma`。
+日志里现在能直接看到：
+
+```
+夜灯：gamma LUT 可用（CRTC 支持 gamma 通道）
+gamma LUT 已更新 temperature=2700
+```
+
+拿不到 gamma 通道的会话（嵌套后端）会自动退回"叠加暖色"，并且
+`scene::push_night_light` 里有 `if state.night_light_gamma { return }` ——
+两种实现互斥，不会做两遍（做两遍画面会明显偏橙）。
+
+### 73.2 鼠标：设置真的应用到设备上了（这是真 bug）
+
+真机日志里只有这一行：
+
+```
+INFO mojia_comp::input: 指针设置下发完成 devices=0
+```
+
+`devices=0` —— 也就是说**鼠标速度、自然滚动这些设置一个设备都没应用**。
+根因：libinput 的初始 `DeviceAdded` 事件要等事件源第一次 dispatch 才出来，
+而 Shell 往往在那之前就把设置发过来了；某些时序下这批初始事件还会被别的
+dispatch 吃掉。现在 `udev_assign_seat()` 之后自己 `dispatch()` 一次、
+把 Device 事件读干净，确定性地枚举"已经在座上的设备"：
+
+```
+INFO mojia_comp::input: libinput 初始设备枚举 devices=12
+INFO mojia_comp::input: 指针设置下发完成 devices=12 names=["Compx DAREU Receiver", ...]
+```
+
+### 73.3 鼠标页补齐 GNOME 的那几项
+
+新增 4 个键（全部复用 `org.gnome.desktop.peripherals.*`，语义一致）：
+
+| 键 | 落到 libinput |
+|---|---|
+| `mouse.middle-click-emulation` | `config_middle_emulation_set_enabled` |
+| `mouse.touchpad-middle-click-emulation` | 同上（触控板三指轻点） |
+| `mouse.touchpad-click-method`（default/areas/fingers） | `config_click_set_method` |
+| `mouse.touchpad-disable-while-typing` | `config_dwt_set_enabled` |
+
+`default` 一律交回设备自己的默认值（`config_click_default_method`）——
+"设备默认"和"我强制 adaptive"是两件事，不能混。
+
+面板截图：`docs/images/s4-settings-mouse-full.png`（本机实测值：click-method
+真的是 `'fingers'`，面板显示「多指」，和 dconf 一致）。
+
+### 73.4 剩下的两页
+
+- `sharing`（S3）：阻塞在系统侧 —— 没有 gnome-remote-desktop、没有 ScreenCast
+  portal；`net usershare add` 实测 `You do not have permission`（用户不在
+  sambashare 组，`/var/lib/samba/usershares` 是 0700 root）
+- `online-accounts`（S4）：按用户要求先不做

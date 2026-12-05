@@ -98,6 +98,12 @@ pub struct PointerSettings {
     pub left_handed: bool,
     #[serde(default)]
     pub tap_to_click: bool,
+    #[serde(default)]
+    pub middle_click_emulation: bool,
+    #[serde(default)]
+    pub click_method: String,
+    #[serde(default)]
+    pub disable_while_typing: bool,
 }
 
 /// 一条快捷键绑定（与 `mojia-comp/src/ipc.rs` 保持一致）

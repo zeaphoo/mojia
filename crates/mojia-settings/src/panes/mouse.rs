@@ -38,10 +38,27 @@ pub fn build(ctx: &Ctx) -> gtk::ScrolledWindow {
     );
     widget::bool_row(ctx, widget::key("mouse.natural-scroll"), &card);
     widget::bool_row(ctx, widget::key("mouse.left-handed"), &card);
+    widget::bool_row(ctx, widget::key("mouse.middle-click-emulation"), &card);
 
     let touchpad = panes::section("mouse", "touchpad").expect("catalog 与 panes 必须一致");
     let card = widget::section(&content, touchpad.title_zh, touchpad.description_zh);
     widget::bool_row(ctx, widget::key("mouse.tap-to-click"), &card);
+    widget::str_options_labeled_row(
+        ctx,
+        widget::key("mouse.touchpad-click-method"),
+        &card,
+        vec![
+            ("default".into(), "设备默认".into()),
+            ("areas".into(), "按键区域".into()),
+            ("fingers".into(), "多指".into()),
+        ],
+    );
+    widget::bool_row(ctx, widget::key("mouse.touchpad-disable-while-typing"), &card);
+    widget::bool_row(
+        ctx,
+        widget::key("mouse.touchpad-middle-click-emulation"),
+        &card,
+    );
     widget::double_slider_row(
         ctx,
         widget::key("mouse.touchpad-speed"),

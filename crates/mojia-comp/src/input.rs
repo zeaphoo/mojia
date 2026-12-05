@@ -241,7 +241,7 @@ impl Mojia {
     /// 每个设置项都是"尽力而为"：设备不支持（比如鼠标没有 tap-to-click）时
     /// libinput 返回 `Unsupported`，忽略即可，不要当成错误刷屏。
     pub fn apply_pointer_settings(&mut self) {
-        use smithay::reexports::input::AccelProfile;
+        use smithay::reexports::input::{AccelProfile, ClickMethod};
 
         let mut applied = 0usize;
         let mut names: Vec<String> = Vec::new();
@@ -273,8 +273,24 @@ impl Mojia {
             let _ = device.config_accel_set_speed(settings.speed.clamp(-1.0, 1.0));
             let _ = device.config_scroll_set_natural_scroll_enabled(settings.natural_scroll);
             let _ = device.config_left_handed_set(settings.left_handed);
+            let _ =
+                device.config_middle_emulation_set_enabled(settings.middle_click_emulation);
             if is_touchpad {
                 let _ = device.config_tap_set_enabled(settings.tap_to_click);
+                let _ = device.config_dwt_set_enabled(settings.disable_while_typing);
+                match settings.click_method.as_str() {
+                    "areas" => {
+                        let _ = device.config_click_set_method(ClickMethod::ButtonAreas);
+                    }
+                    "fingers" => {
+                        let _ = device.config_click_set_method(ClickMethod::Clickfinger);
+                    }
+                    _ => {
+                        if let Some(method) = device.config_click_default_method() {
+                            let _ = device.config_click_set_method(method);
+                        }
+                    }
+                }
             }
 
             names.push(device.name().to_string());
@@ -285,6 +301,9 @@ impl Mojia {
                 profile = %settings.accel_profile,
                 natural = settings.natural_scroll,
                 left_handed = settings.left_handed,
+                middle = settings.middle_click_emulation,
+                click_method = %settings.click_method,
+                dwt = settings.disable_while_typing,
                 "指针设置已应用"
             );
             applied += 1;

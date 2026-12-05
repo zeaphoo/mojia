@@ -24,6 +24,14 @@ fn read(settings: &gio::Settings, with_tap: bool) -> PointerSettings {
         natural_scroll: settings.boolean("natural-scroll"),
         left_handed: settings.boolean("left-handed"),
         tap_to_click: with_tap && settings.boolean("tap-to-click"),
+        middle_click_emulation: settings.boolean("middle-click-emulation"),
+        // 这三个只有触控板有；鼠标那一侧留默认值
+        click_method: if with_tap {
+            settings.string("click-method").to_string()
+        } else {
+            String::new()
+        },
+        disable_while_typing: with_tap && settings.boolean("disable-while-typing"),
     }
 }
 

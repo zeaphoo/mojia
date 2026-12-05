@@ -75,6 +75,15 @@ pub struct PointerSettings {
     /// 只有触控板有意义（`tap-to-click`）
     #[serde(default)]
     pub tap_to_click: bool,
+    /// 中键模拟（同时按左右键 / 三指轻点）
+    #[serde(default)]
+    pub middle_click_emulation: bool,
+    /// 触控板点击方式：`default` / `areas` / `fingers`
+    #[serde(default)]
+    pub click_method: String,
+    /// 打字时禁用触摸板
+    #[serde(default)]
+    pub disable_while_typing: bool,
 }
 
 /// 一条快捷键绑定（Shell 原样转发 gsettings 的值）。
