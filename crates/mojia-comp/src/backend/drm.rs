@@ -288,7 +288,10 @@ impl DrmManager {
             GbmDevice::new(fd.clone()).map_err(|err| format!("GbmDevice 初始化失败：{err}"))?;
         // SAFETY: 主线程独占；gbm 与 display 都挂在这个 Gpu 里，display 先 drop
         let display = unsafe { EGLDisplay::new(gbm.clone()) }
-            .map_err(|err| format!("EGLDisplay(GBM) 失败：{err}"))?;
+            .map_err(|err| {
+                explain_egl_failure();
+                format!("EGLDisplay(GBM) 失败：{err}")
+            })?;
         // **必须用 new_with_config**：`EGLContext::new` 选出的 config 可能没有
         // EGL_WINDOW_BIT，后来建 window surface 会失败（EGL_BAD_CONFIG 0x3005），
         // 而且 `pixel_format()` 会是 None（docs/22 §34 踩过）。
@@ -310,9 +313,15 @@ impl DrmManager {
                 smithay::backend::egl::context::PixelFormatRequirements::_8_bit(),
             )
         })
-        .map_err(|err| format!("EGLContext 失败：{err}"))?;
+        .map_err(|err| {
+            explain_egl_failure();
+            format!("EGLContext 失败：{err}")
+        })?;
         let renderer = unsafe { GlesRenderer::new(context) }
-            .map_err(|err| format!("GlesRenderer 失败：{err}"))?;
+            .map_err(|err| {
+                explain_egl_failure();
+                format!("GlesRenderer 失败：{err}")
+            })?;
 
         let node = DrmNode::from_path(path)
             .map_err(|err| format!("{} 不是 DRM 节点：{err}", path.display()))?;
@@ -906,6 +915,52 @@ pub fn check(seat: &str) -> Result<(), String> {
     println!("Note: crtc=- is expected without DRM master.");
     println!("Next step: mojia-comp --drm-takeover (on your own VT) to modeset + page flip.");
     Ok(())
+}
+
+
+/// EGL 初始化失败时，顺手解释一下最常见的原因。
+///
+/// 现场见过的一种：**显卡驱动升级后没重启** —— 内核里跑的是旧模块，磁盘上是新库，
+/// 于是新进程的 `eglQueryDevicesEXT` 报 `BAD_ALLOC`，glvnd 退回 Mesa，Mesa 又报
+/// `DRI2: gbm device using incorrect/incompatible backend`。这三条错误放在一起
+/// 极难看出根因，所以这里直接读版本对一遍。
+fn explain_egl_failure() {
+    let running = std::fs::read_to_string("/sys/module/nvidia/version")
+        .ok()
+        .map(|value| value.trim().to_string());
+    let on_disk = std::fs::read_dir("/usr/lib/x86_64-linux-gnu")
+        .ok()
+        .and_then(|entries| {
+            entries
+                .filter_map(|entry| entry.ok())
+                .filter_map(|entry| entry.file_name().into_string().ok())
+                .find_map(|name| {
+                    name.strip_prefix("libnvidia-glcore.so.")
+                        .map(str::to_string)
+                })
+        });
+    match (running.as_deref(), on_disk.as_deref()) {
+        (Some(running), Some(on_disk)) if !on_disk.starts_with(running) => {
+            tracing::error!(
+                running_module = running,
+                userspace_libs = on_disk,
+                "EGL 初始化失败的根因很可能是**显卡驱动升级后没重启**：\
+                 内核里的 nvidia 模块是 {running}，磁盘上的库是 {on_disk}。\
+                 新进程加载新库会和旧模块版本不匹配（nvidia-smi 也会报 \
+                 driver/library version mismatch），EGL 于是退到 Mesa 再失败。\
+                 重启一次即可（重启后 /sys/module/nvidia/version 应该等于库版本）。"
+            );
+        }
+        (Some(running), Some(on_disk)) => {
+            tracing::error!(
+                module = running,
+                libs = on_disk,
+                "EGL 初始化失败（驱动版本一致，可能是别的 EGL/会话问题：\
+                 检查 nvidia-smi、/dev/dri 权限、以及是否已有进程占着 GPU）"
+            );
+        }
+        _ => {}
+    }
 }
 
 // ===========================================================================
@@ -1743,7 +1798,10 @@ pub fn init(
     })
     .map_err(|err| format!("EGLContext 失败：{err}"))?;
     let mut renderer =
-        unsafe { GlesRenderer::new(context) }.map_err(|err| format!("GlesRenderer 失败：{err}"))?;
+        unsafe { GlesRenderer::new(context) }.map_err(|err| {
+            explain_egl_failure();
+            format!("GlesRenderer 失败：{err}")
+        })?;
 
     // ---- 4) 输出（Wayland 客户端看到的那一个）----
     let output_mode = OutputMode {

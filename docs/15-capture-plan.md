@@ -347,3 +347,35 @@ MOJIA_CAPTURE_SELFTEST=org.gnome.Calculator \
 
 - `damage` 增量（每帧整块）
 - cursor session（`create_pointer_cursor_session` 报 unsupported，光标已在图里）
+
+---
+
+## 11. 一次"EGL 初始化失败"的排查（不是代码问题）
+
+在 DRM 会话里跑 dmabuf 自检时，合成器起不来，日志三连：
+
+```
+ERROR [EGL] 0x3003 (BAD_ALLOC) eglQueryDevicesEXT: Failed to allocate device list
+ERROR [EGL] 0x3001 (NOT_INITIALIZED) eglInitialize: DRI2: gbm device using incorrect/incompatible backend
+ERROR drm::device::atomic: Failed to restore previous state. Error: Invalid argument
+```
+
+看着像"我们的 gbm/EGL 用法不对"，实际根因是**显卡驱动升级后没重启**：
+
+```
+/sys/module/nvidia/version = 580.178.04     ← 内核里跑着的模块
+libnvidia-glcore.so.580.196.07              ← 磁盘上的用户态库（刚被升级）
+nvidia-smi → Failed to initialize NVML: Driver/library version mismatch
+```
+
+新进程加载新库 + 旧模块 → NVIDIA 的 EGL 起不来（BAD_ALLOC）→ glvnd 退回 Mesa →
+Mesa 拿到 nvidia 的 gbm device，报 `DRI2: ... incompatible backend`。
+已经在跑的 GNOME/X 会话不受影响（它启动时加载的是旧库），所以"桌面还好好的，
+只有新起的合成器起不来"。
+
+**处理**：重启（或至少重载 nvidia 模块）。重启后
+`/sys/module/nvidia/version` 应该等于库版本，`nvidia-smi` 正常。
+
+顺手加了 `explain_egl_failure()`：EGL 初始化失败时自动对比
+`/sys/module/nvidia/version` 和 `libnvidia-glcore.so.*`，不一致就直接在日志里
+给出这个结论和解决办法 —— 免得下次又在 gbm/EGL 用法上白找一圈。
