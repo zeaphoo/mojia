@@ -485,3 +485,30 @@ $ ./target/debug/mojia-capture-test --dmabuf-probe 0x34325241 0x0
 
 第二行也顺便验证了一件事：nvidia 上 **LINEAR 分配会失败**，客户端必须用合成器
 广播的那个 tiled modifier（`0x300000000606010`）。我们的客户端本来就是这么做的。
+
+### 11.4 自检输出要写单独的日志文件
+
+第一次自检的结果里 `toplevel + shm: MISSING`，但同一份日志里 shm 明明保存了——
+原因是**两个进程往同一个文件里写，一个 create+自己偏移、一个 append**：
+
+- 合成器：`File::create()`（truncate）后按自己的偏移写；
+- 自检子 shell：`>>` 追加。
+
+追加把数据写到文件末尾，而合成器随后又回到自己那个**落后的偏移**继续写，
+正好把自检的开头几行覆盖掉。
+
+现在自检写 `~/mojia-drm.log.selftest`（独立文件），`tty3-check.sh` 从那里读结论。
+合成器的日志保持"每轮 create 截断"，两者互不干扰。
+
+顺手：广播 dmabuf 格式时**跳过 `DrmModifier::Invalid`**（`u64::MAX` 是"无修饰符
+信息"的哨兵，客户端拿去分配必然 EINVAL）。
+
+真机实测（nvidia 580.196.07，RTX 5070 Ti）：
+
+```
+--- shm ---    已保存 /tmp/selftest-shm.ppm (360x492)
+--- dmabuf --- 分配 dmabuf：fourcc=0x34325241 modifier=0x300000000606010
+               dmabuf 截图成功：360x492
+```
+
+dmabuf 目标通了 —— 合成器把窗口直接画进了客户端的 GPU 缓冲。

@@ -272,8 +272,12 @@ fn send_constraints(state: &Mojia, session: &ExtImageCopyCaptureSessionV1, kind:
         // 按 fourcc 归组，一条 format 事件带一组 modifier
         let mut grouped: std::collections::HashMap<u32, Vec<u8>> = std::collections::HashMap::new();
         for format in &state.capture_dmabuf_formats {
-            // `Format.modifier` 是 `DrmModifier`（不是 Option）；`Invalid` 就是 LINEAR
             let modifier = u64::from(format.modifier);
+            // `DrmModifier::Invalid`（u64::MAX）是"没有修饰符信息"的哨兵，
+            // 广播出去会让客户端尝试用它分配（必然失败），直接跳过
+            if modifier == u64::MAX {
+                continue;
+            }
             grouped
                 .entry(format.code as u32)
                 .or_default()

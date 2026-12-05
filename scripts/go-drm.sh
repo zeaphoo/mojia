@@ -55,6 +55,7 @@ if [ -n "${MOJIA_CAPTURE_SELFTEST:-}" ]; then
             waited=$((waited + 1))
         done
         sleep 3
+        : > "$LOG.selftest"
         {
             echo "=== capture selftest (socket=$SELFTEST_RUNTIME/$SELFTEST_SOCKET) ==="
             if [ ! -x "$SELFTEST_BIN" ]; then

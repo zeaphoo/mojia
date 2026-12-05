@@ -18,6 +18,9 @@ cd "$(dirname "$0")/.."
 
 say() { printf '%s\n' "$*"; }
 LOG=${MOJIA_LOG_FILE:-$HOME/mojia-drm.log}
+# 自检输出写的是单独的文件：合成器的日志是 create（truncate）+ 自己的偏移，
+# 和 append 写得混在一个文件里会互相覆盖（踩过：shm 那一段被吃掉）
+SELFTEST_LOG=$LOG.selftest
 APP=${APP:-org.gnome.Calculator}
 CMD=${CMD:-gnome-calculator}
 
@@ -90,18 +93,18 @@ if [ ! -f "$LOG" ]; then
 fi
 
 # 从日志里挑出 selftest 段，结论用 ASCII 输出，细节原文会把中文剔掉
-if grep -q "=== capture selftest" "$LOG"; then
+if [ -f "$SELFTEST_LOG" ] && grep -q "=== capture selftest" "$SELFTEST_LOG"; then
     verdict_shm="MISSING"
-    if grep -q "已保存 /tmp/selftest-shm.ppm" "$LOG"; then
+    if grep -q "已保存 /tmp/selftest-shm.ppm" "$SELFTEST_LOG"; then
         verdict_shm="OK"
     fi
 
     verdict_dma="MISSING"
-    if grep -q "dmabuf 截图成功" "$LOG"; then
+    if grep -q "dmabuf 截图成功" "$SELFTEST_LOG"; then
         verdict_dma="OK"
-    elif grep -q "合成器没有广播 dmabuf" "$LOG"; then
+    elif grep -q "合成器没有广播 dmabuf" "$SELFTEST_LOG"; then
         verdict_dma="SKIPPED (no dmabuf device in this session)"
-    elif grep -q "dmabuf 渲染失败\|分配 dmabuf 失败\|gbm" "$LOG"; then
+    elif grep -q "dmabuf 渲染失败\|create_buffer_object 失败\|gbm" "$SELFTEST_LOG"; then
         verdict_dma="FAILED"
     fi
 
@@ -109,14 +112,14 @@ if grep -q "=== capture selftest" "$LOG"; then
     say "  toplevel + dmabuf: $verdict_dma"
     say ""
     say "--- raw selftest lines (non-ASCII stripped) ---"
-    sed -n '/=== capture selftest/,/=== capture selftest done ===/p' "$LOG" \
+    sed -n '/=== capture selftest/,/=== capture selftest done ===/p' "$SELFTEST_LOG" \
         | sed 's/\x1b\[[0-9;]*m//g' \
         | tr -cd '\11\12\15\40-\176' \
         | sed 's/^[[:space:]]*$//' \
         | grep -v '^$' \
         | head -30
 else
-    say "selftest section not found in $LOG"
+    say "selftest section not found in $SELFTEST_LOG"
     say "--- last 15 lines ---"
     sed 's/\x1b\[[0-9;]*m//g' "$LOG" | tr -cd '\11\12\15\40-\176' | tail -15
 fi
