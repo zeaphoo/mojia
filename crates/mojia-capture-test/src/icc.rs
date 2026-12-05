@@ -147,14 +147,24 @@ pub fn run(target: Target, path: &str, use_dmabuf: bool) {
             state.dmabuf_device.map(|dev| format!("{dev:#x}")),
             state.dmabuf_formats
         );
-        let device = state.dmabuf_device.expect("合成器没广播 dmabuf_device");
-        let (fourcc, modifiers) = state
+        let Some(device) = state.dmabuf_device else {
+            // 这个会话没有可用的渲染节点（比如嵌套后端在纯 GLX 环境里）：
+            // 合成器只广播 shm，dmabuf 用不了。这不是错误，如实报告即可。
+            eprintln!(
+                "合成器没有广播 dmabuf（这个会话没有渲染节点，只支持 shm），跳过 dmabuf 测试"
+            );
+            std::process::exit(4);
+        };
+        let Some((fourcc, modifiers)) = state
             .dmabuf_formats
             .iter()
             .find(|(fourcc, _)| *fourcc == drm::buffer::DrmFourcc::Argb8888 as u32)
             .or_else(|| state.dmabuf_formats.first())
-            .expect("合成器没广播任何 dmabuf 格式");
-        let (fourcc, modifiers) = (*fourcc, modifiers.clone());
+            .map(|(fourcc, modifiers)| (*fourcc, modifiers.clone()))
+        else {
+            eprintln!("合成器广播了 dmabuf_device 但没有任何格式，跳过 dmabuf 测试");
+            std::process::exit(4);
+        };
         let modifier = modifiers.first().copied().unwrap_or(0);
         let node = drm::node::DrmNode::from_dev_id(device)
             .map_err(|err| eprintln!("dev_t 转节点失败：{err}"))

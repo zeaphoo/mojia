@@ -334,8 +334,14 @@ MOJIA_CAPTURE_SELFTEST=org.gnome.Calculator \
   scripts/go-drm.sh --command gnome-calculator
 ```
 
-`go-drm.sh` 会在起来 6 秒后自动跑 shm + dmabuf 两次截图，把结果写进
-`~/mojia-drm.log`（找 `=== capture selftest` 那几段）。
+`go-drm.sh` 会等 Wayland socket 出现（最多 30s）+ 3 秒后再跑 shm + dmabuf 两次
+截图，结果写进 `~/mojia-drm.log`（找 `=== capture selftest` 那几段）。
+
+注意自检进程在 `exec drm-session.sh` **之前**就启动了，所以 `XDG_RUNTIME_DIR`
+和 socket 名由它自己准备（不能指望 drm-session.sh 后面才设的环境变量）。
+
+嵌套后端（没有渲染节点）里 dmabuf 会如实报告"跳过"并退出码 4 —— 不是失败，
+只是这个会话没这个能力。
 
 ### 10.4 还没做
 

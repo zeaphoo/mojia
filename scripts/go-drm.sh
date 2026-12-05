@@ -39,24 +39,38 @@ echo "log   : $LOG"
 echo "report: scripts/drm-report.sh"
 echo
 
-# 3) 截图自检（可选）：等合成器起来后跑两种截图路径，结果追加进日志
+# 3) 截图自检（可选）：等合成器真的起来后再跑两种截图路径，结果追加进日志
+#
+# 注意：这里要自己准备 XDG_RUNTIME_DIR 和 socket 名 —— 自检进程在 `exec`
+# drm-session.sh **之前**就启动了，拿不到它后面才设的环境变量。
 if [ -n "${MOJIA_CAPTURE_SELFTEST:-}" ]; then
+    SELFTEST_RUNTIME="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    SELFTEST_SOCKET="${MOJIA_SOCKET:-mojia-0}"
+    SELFTEST_BIN="$(pwd)/target/debug/mojia-capture-test"
     (
-        sleep 6
-        BIN=./target/debug/mojia-capture-test
-        if [ -x "$BIN" ]; then
-            {
-                echo "=== capture selftest: shm ==="
-                WAYLAND_DISPLAY="${MOJIA_SOCKET:-mojia-0}" "$BIN" \
-                    --icc-toplevel /tmp/selftest-shm.ppm \
+        # 等 Wayland socket 出现（最多 30 秒），再多等 3 秒让客户端窗口画出来
+        waited=0
+        while [ ! -S "$SELFTEST_RUNTIME/$SELFTEST_SOCKET" ] && [ "$waited" -lt 30 ]; do
+            sleep 1
+            waited=$((waited + 1))
+        done
+        sleep 3
+        {
+            echo "=== capture selftest (socket=$SELFTEST_RUNTIME/$SELFTEST_SOCKET) ==="
+            if [ ! -x "$SELFTEST_BIN" ]; then
+                echo "没有 $SELFTEST_BIN（先 cargo build -p mojia-capture-test）"
+            else
+                echo "--- shm ---"
+                XDG_RUNTIME_DIR="$SELFTEST_RUNTIME" WAYLAND_DISPLAY="$SELFTEST_SOCKET" \
+                    "$SELFTEST_BIN" --icc-toplevel /tmp/selftest-shm.ppm \
                     --app-id "$MOJIA_CAPTURE_SELFTEST" 2>&1
-                echo "=== capture selftest: dmabuf ==="
-                WAYLAND_DISPLAY="${MOJIA_SOCKET:-mojia-0}" "$BIN" \
-                    --icc-toplevel /tmp/selftest-dmabuf.ppm \
+                echo "--- dmabuf ---"
+                XDG_RUNTIME_DIR="$SELFTEST_RUNTIME" WAYLAND_DISPLAY="$SELFTEST_SOCKET" \
+                    "$SELFTEST_BIN" --icc-toplevel /tmp/selftest-dmabuf.ppm \
                     --app-id "$MOJIA_CAPTURE_SELFTEST" --dmabuf 2>&1
-                echo "=== capture selftest done ==="
-            } >> "$LOG" 2>&1
-        fi
+            fi
+            echo "=== capture selftest done ==="
+        } >> "$LOG" 2>&1
     ) &
 fi
 
