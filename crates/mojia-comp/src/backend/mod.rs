@@ -34,6 +34,14 @@ pub trait BackendHandle {
         target: (i32, i32),
     ) -> Result<CaptureFrame, String>;
 
+    /// 把**单个窗口**渲染进客户端给的 dmabuf（`ext-image-copy-capture` 用）。
+    fn capture_window_to_dmabuf(
+        &self,
+        state: &mut crate::state::Mojia,
+        window: &smithay::desktop::Window,
+        dmabuf: &Dmabuf,
+    ) -> Result<(), String>;
+
     /// 把输出上的某个区域渲染并读回成 ARGB8888 像素（截图用）。
     ///
     /// 返回 `(像素, 宽, 高, 行跨度)`。注意：**不能**直接读窗口后端的主帧缓冲，
@@ -314,17 +322,17 @@ pub(crate) fn capture_region_frame(
     read_texture_region(renderer, &texture, size, region, scale)
 }
 
-/// 渲染**单个窗口**（不含其它窗口和 Shell 组件）并读回成像素。
+/// 把**单个窗口**（不含其它窗口和 Shell 组件）画进一块离屏纹理。
 ///
 /// 这是 Dock 悬停缩略图 / Alt-Tab 预览该用的路径：`wlr-screencopy` 只能截
 /// "屏幕上的某块区域"，那块区域里有什么（遮挡它的窗口、Dock、预览浮层自己）
 /// 就会原样带进去。
-pub(crate) fn capture_window_frame(
+fn render_window_into_texture(
     renderer: &mut GlesRenderer,
     state: &mut crate::state::Mojia,
     window: &smithay::desktop::Window,
     target: (i32, i32),
-) -> Result<CaptureFrame, String> {
+) -> Result<smithay::backend::renderer::gles::GlesTexture, String> {
     use smithay::{
         backend::{
             allocator::Fourcc,
@@ -338,25 +346,6 @@ pub(crate) fn capture_window_frame(
     let size = (target.0.max(1), target.1.max(1));
 
     let elements = crate::scene::window_thumbnail_elements(renderer, state, window, size, scale);
-    {
-        use smithay::backend::renderer::element::Element;
-        let geo = window.geometry();
-        let boxes: Vec<(i32, i32, i32, i32)> = elements
-            .iter()
-            .take(3)
-            .map(|element| {
-                let g = element.geometry(scale);
-                (g.loc.x, g.loc.y, g.size.w, g.size.h)
-            })
-            .collect();
-        tracing::debug!(
-            target = ?size,
-            geometry_loc = ?(geo.loc.x, geo.loc.y),
-            geometry_size = ?(geo.size.w, geo.size.h),
-            elements = ?boxes,
-            "窗口缩略图：元素几何"
-        );
-    }
     if elements.is_empty() {
         return Err("窗口还没有可渲染的内容".into());
     }
@@ -375,7 +364,7 @@ pub(crate) fn capture_window_frame(
             .bind(&mut texture)
             .map_err(|err| format!("绑定离屏纹理失败：{err}"))?;
         // 和整屏渲染用同一个变换：GL 帧缓冲原点在左下，Flipped180 抵消它，
-        // 读回时再翻一次行（`read_texture_region`）就正了。
+        // 读回时再翻一次行；写进 dmabuf 时也按同一套约定（客户端拿到的是正像）。
         let mut frame = renderer
             .render(&mut framebuffer, physical_size, Transform::Flipped180)
             .map_err(|err| format!("创建帧失败：{err}"))?;
@@ -402,10 +391,76 @@ pub(crate) fn capture_window_frame(
             .map_err(|err| format!("等待渲染完成失败：{err}"))?;
     }
 
-    let region = smithay::utils::Rectangle::<i32, smithay::utils::Logical>::from_size(
-        smithay::utils::Size::from(size),
-    );
-    read_texture_region(renderer, &texture, size, region, scale)
+    Ok(texture)
+}
+
+/// 渲染**单个窗口**并读回成像素（shm 路径）。
+pub(crate) fn capture_window_frame(
+    renderer: &mut GlesRenderer,
+    state: &mut crate::state::Mojia,
+    window: &smithay::desktop::Window,
+    target: (i32, i32),
+) -> Result<CaptureFrame, String> {
+    use smithay::utils::{Logical, Scale, Size};
+
+    let texture = render_window_into_texture(renderer, state, window, target)?;
+    let size = (target.0.max(1), target.1.max(1));
+    let region = smithay::utils::Rectangle::<i32, Logical>::from_size(Size::from(size));
+    read_texture_region(renderer, &texture, size, region, Scale::from(1.0))
+}
+
+/// 把一块纹理整张贴进客户端给的 dmabuf。
+fn blit_texture_into_dmabuf(
+    renderer: &mut GlesRenderer,
+    texture: &smithay::backend::renderer::gles::GlesTexture,
+    dmabuf: &Dmabuf,
+) -> Result<(), String> {
+    use smithay::{
+        backend::{
+            allocator::Buffer as _,
+            renderer::{Bind, Frame, Renderer, Texture},
+        },
+        utils::{Buffer, Physical, Rectangle, Size, Transform},
+    };
+
+    // 目标尺寸用客户端缓冲自己的尺寸
+    let dst_size = Size::<i32, Physical>::from((
+        dmabuf.width() as i32,
+        dmabuf.height() as i32,
+    ));
+    let mut target = dmabuf.clone();
+    let mut framebuffer = renderer
+        .bind(&mut target)
+        .map_err(|err| format!("绑定 dmabuf 失败：{err}"))?;
+    let mut frame = renderer
+        .render(&mut framebuffer, dst_size, Transform::Normal)
+        .map_err(|err| format!("创建帧失败：{err}"))?;
+    let src = Rectangle::<f64, Buffer>::from_size(texture.size().to_f64());
+    let dst = Rectangle::<i32, Physical>::from_size(dst_size);
+    frame
+        .render_texture_from_to(texture, src, dst, &[dst], &[], Transform::Normal, 1.0, None, &[])
+        .map_err(|err| format!("把纹理画进 dmabuf 失败：{err}"))?;
+    frame
+        .finish()
+        .map_err(|err| format!("提交帧失败：{err}"))?
+        .wait()
+        .map_err(|err| format!("等待渲染完成失败：{err}"))?;
+    Ok(())
+}
+
+/// 渲染**单个窗口**并写进客户端给的 dmabuf（`ext-image-copy-capture` 的 dmabuf 路径）。
+pub(crate) fn capture_window_into_dmabuf(
+    renderer: &mut GlesRenderer,
+    state: &mut crate::state::Mojia,
+    window: &smithay::desktop::Window,
+    dmabuf: &Dmabuf,
+) -> Result<(), String> {
+    use smithay::backend::allocator::Buffer as _;
+
+    // 目标尺寸 = 客户端缓冲尺寸（协议要求二者一致）
+    let target = (dmabuf.width() as i32, dmabuf.height() as i32);
+    let texture = render_window_into_texture(renderer, state, window, target)?;
+    blit_texture_into_dmabuf(renderer, &texture, dmabuf)
 }
 
 /// 把整个输出渲染进客户端给的 dmabuf（省掉"读回 + memcpy"）。
@@ -419,39 +474,8 @@ pub(crate) fn capture_into_dmabuf(
     size: (i32, i32),
     dmabuf: &Dmabuf,
 ) -> Result<(), String> {
-    use smithay::{
-        backend::{
-            allocator::Buffer as _,
-            renderer::{Bind, Frame, Renderer, Texture},
-        },
-        utils::{Buffer, Physical, Rectangle, Size, Transform},
-    };
-
     let texture = render_scene_into_texture(renderer, state, output, size, SnapshotMode::Manual)?;
-
-    // 目标尺寸用客户端缓冲自己的尺寸（它可能只想要一小块，但 wlr-screencopy 里
-    // 我们总量是整屏，按缓冲尺寸铺满即可）
-    let dst_size =
-        Size::<i32, Physical>::from((dmabuf.width() as i32, dmabuf.height() as i32));
-
-    let mut target = dmabuf.clone();
-    let mut framebuffer = renderer
-        .bind(&mut target)
-        .map_err(|err| format!("绑定 dmabuf 失败：{err}"))?;
-    let mut frame = renderer
-        .render(&mut framebuffer, dst_size, Transform::Normal)
-        .map_err(|err| format!("创建帧失败：{err}"))?;
-    let src = Rectangle::<f64, Buffer>::from_size(texture.size().to_f64());
-    let dst = Rectangle::<i32, Physical>::from_size(dst_size);
-    frame
-        .render_texture_from_to(&texture, src, dst, &[dst], &[], Transform::Normal, 1.0, None, &[])
-        .map_err(|err| format!("把纹理画进 dmabuf 失败：{err}"))?;
-    frame
-        .finish()
-        .map_err(|err| format!("提交帧失败：{err}"))?
-        .wait()
-        .map_err(|err| format!("等待渲染完成失败：{err}"))?;
-    Ok(())
+    blit_texture_into_dmabuf(renderer, &texture, dmabuf)
 }
 
 /// 把整屏（含光标、夜灯）画进离屏纹理并写文件。
@@ -511,6 +535,12 @@ pub(crate) fn render_snapshot(
 }
 
 /// 注册 linux-dmabuf 全局（winit 与 DRM 后端共用）。
+///
+/// 顺带把"dmabuf 该在哪块设备上分配、支持哪些格式/修饰符"记进 state ——
+/// `ext-image-copy-capture` 要把这两样广播给客户端。
+/// `init_dmabuf` 的返回值里"客户端该在哪分配 dmabuf"那一项
+pub(crate) type CaptureDmabufTargets = Option<(u64, Vec<smithay::backend::allocator::Format>)>;
+
 pub(crate) fn init_dmabuf(
     renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
     display_handle: &smithay::reexports::wayland_server::DisplayHandle,
@@ -518,6 +548,7 @@ pub(crate) fn init_dmabuf(
     smithay::wayland::dmabuf::DmabufState,
     smithay::wayland::dmabuf::DmabufGlobal,
     Option<smithay::wayland::dmabuf::DmabufFeedback>,
+    CaptureDmabufTargets,
 ) {
     use smithay::{
         backend::egl::EGLDevice,
@@ -546,7 +577,24 @@ pub(crate) fn init_dmabuf(
         None => dmabuf_state
             .create_global::<crate::state::Mojia>(display_handle, renderer.dmabuf_formats()),
     };
-    (dmabuf_state, global, feedback)
+    // 客户端要按"同一块设备 + 同一批格式"分配 dmabuf
+    let capture_targets = feedback.as_ref().and_then(|_| {
+        let node = EGLDevice::device_for_display(renderer.egl_context().display())
+            .and_then(|device| device.try_get_render_node())
+            .ok()
+            .flatten()?;
+        // 我们能作为**渲染目标**的格式（带 modifier）
+        let formats: Vec<_> = renderer
+            .egl_context()
+            .display()
+            .dmabuf_render_formats()
+            .iter()
+            .cloned()
+            .collect();
+        Some((node.dev_id(), formats))
+    });
+
+    (dmabuf_state, global, feedback, capture_targets)
 }
 
 /// 一帧截图的像素数据

@@ -296,3 +296,48 @@ icc toplevel source       → 360x504（就是那个窗口） ✅
 - dmabuf 目标（toplevel 渲进客户端 dmabuf）——需要一条"窗口 → dmabuf"的渲染路径
 - `damage` 增量（现在每帧整块）
 - 光标 session（`create_pointer_cursor_session` 目前直接报 unsupported）
+
+---
+
+## 10. dmabuf 目标：客户端直接把 GPU 缓冲交给合成器
+
+§9 只广播了 shm 格式（客户端要走"读回内存 + memcpy"）。现在两条路径都支持 dmabuf。
+
+### 10.1 服务端
+
+- session constraints 现在会广播 `dmabuf_device`（渲染节点 dev_t）和
+  `dmabuf_format`（按 fourcc 归组，每条带一组 modifier）——
+  数据来自 `EGLDevice::try_get_render_node()` + `display().dmabuf_render_formats()`
+- 拿不到渲染节点（例如嵌套后端在纯 GLX 环境里）就**只广播 shm**，协议允许
+- `attach_buffer` 时用 `get_dmabuf(buffer)` 分叉：
+  - output source → `capture_region_to_dmabuf()`
+  - toplevel source → 新增的 `capture_window_to_dmabuf()`
+- 两者都是"渲到离屏纹理 → 整张贴进 dmabuf"，所以和 shm 路径用的是**同一段渲染代码**
+  （`render_window_into_texture()` / `render_scene_into_texture()` + `blit_texture_into_dmabuf()`）
+
+### 10.2 客户端
+
+`mojia-capture-test --icc-toplevel <ppm> --app-id <id> --dmabuf`：
+
+1. 读约束里的 `dmabuf_device` → `DrmNode::from_dev_id()` 拿到节点路径
+2. 用 `gbm` 在该节点上按广播的 fourcc/modifier 分配缓冲区
+3. 用 `zwp_linux_dmabuf_v1` 包成 `wl_buffer`（`create_immed`）提交
+4. 等 `ready`（像素在 GPU 缓冲里，测试客户端不读回）
+
+### 10.3 怎么验证
+
+dmabuf 只有在**真有渲染节点**的会话里才可能工作（嵌套后端广播不了），
+所以用一条命令自检：
+
+```sh
+MOJIA_CAPTURE_SELFTEST=org.gnome.Calculator \
+  scripts/go-drm.sh --command gnome-calculator
+```
+
+`go-drm.sh` 会在起来 6 秒后自动跑 shm + dmabuf 两次截图，把结果写进
+`~/mojia-drm.log`（找 `=== capture selftest` 那几段）。
+
+### 10.4 还没做
+
+- `damage` 增量（每帧整块）
+- cursor session（`create_pointer_cursor_session` 报 unsupported，光标已在图里）

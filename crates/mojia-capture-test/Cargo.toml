@@ -13,6 +13,9 @@ path = "src/main.rs"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+# dmabuf 目标：客户端要自己用 gbm 分配一块 dmabuf 交给合成器
+gbm = "0.18"
+drm = "0.14"
 memmap2 = "0.9"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

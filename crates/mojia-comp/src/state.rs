@@ -185,6 +185,12 @@ pub struct Mojia {
         String,
         smithay::reexports::wayland_protocols::ext::image_copy_capture::v1::server::ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1,
     )>,
+    /// 截图用的 dmabuf 设备（dev_t）与可渲染格式/修饰符。
+    ///
+    /// `ext-image-copy-capture` 要把它们广播给客户端：客户端必须在这块设备上、
+    /// 用这些格式分配 dmabuf，我们才导得进来。
+    pub capture_dmabuf_device: Option<u64>,
+    pub capture_dmabuf_formats: Vec<smithay::backend::allocator::Format>,
     /// 夜灯是否走**真 gamma LUT**（DRM 后端且成功拿到 CRTC 时才是 true）。
     ///
     /// 为 true 时 `scene` 不再叠加暖色 —— 否则等于同一件事做两遍，
@@ -440,6 +446,8 @@ impl Mojia {
             idle_timeout: None,
             night_light: 0,
             foreign_toplevel_list: None,
+            capture_dmabuf_device: None,
+            capture_dmabuf_formats: Vec::new(),
             capture_sessions: Vec::new(),
             pointer_settings: ipc::PointerSettings::default(),
             touchpad_settings: ipc::PointerSettings::default(),

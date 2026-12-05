@@ -59,7 +59,8 @@ fn main() {
         } else {
             icc::Target::Output
         };
-        icc::run(target, &path);
+        let dmabuf = args.iter().any(|arg| arg == "--dmabuf");
+        icc::run(target, &path, dmabuf);
         return;
     }
 

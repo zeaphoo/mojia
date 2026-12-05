@@ -264,6 +264,25 @@ fn send_constraints(state: &Mojia, session: &ExtImageCopyCaptureSessionV1, kind:
     session.buffer_size(size.0 as u32, size.1 as u32);
     session.shm_format(wl_shm::Format::Argb8888);
     session.shm_format(wl_shm::Format::Xrgb8888);
+
+    // dmabuf：告诉客户端"在哪块设备上分配、哪些格式/修饰符能当渲染目标"。
+    // 拿不到渲染节点（比如嵌套后端在纯 GLX 环境里）就只给 shm —— 协议允许。
+    if let Some(device) = state.capture_dmabuf_device {
+        session.dmabuf_device(device.to_ne_bytes().to_vec());
+        // 按 fourcc 归组，一条 format 事件带一组 modifier
+        let mut grouped: std::collections::HashMap<u32, Vec<u8>> = std::collections::HashMap::new();
+        for format in &state.capture_dmabuf_formats {
+            // `Format.modifier` 是 `DrmModifier`（不是 Option）；`Invalid` 就是 LINEAR
+            let modifier = u64::from(format.modifier);
+            grouped
+                .entry(format.code as u32)
+                .or_default()
+                .extend_from_slice(&modifier.to_ne_bytes());
+        }
+        for (code, modifiers) in grouped {
+            session.dmabuf_format(code, modifiers);
+        }
+    }
     session.done();
 }
 
@@ -329,6 +348,57 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, FrameData> for Mojia {
     }
 }
 
+/// dmabuf 目标：直接渲染进去，然后 transform / damage / ready。
+fn capture_into_dmabuf_frame(
+    state: &mut Mojia,
+    frame: &ExtImageCopyCaptureFrameV1,
+    source: &SourceKind,
+    dmabuf: &smithay::backend::allocator::dmabuf::Dmabuf,
+) {
+    use smithay::backend::allocator::Buffer as _;
+
+    let Some(backend) = state.backend.clone() else {
+        frame.failed(FailureReason::Unknown);
+        return;
+    };
+    let (width, height) = (dmabuf.width() as i32, dmabuf.height() as i32);
+
+    let result = match source {
+        SourceKind::Output(output) => {
+            let Some(geometry) = state.space.output_geometry(output) else {
+                frame.failed(FailureReason::Unknown);
+                return;
+            };
+            let region = Rectangle::<i32, Logical>::new(
+                (0, 0).into(),
+                Size::from((geometry.size.w, geometry.size.h)),
+            );
+            backend.capture_region_to_dmabuf(state, region, dmabuf)
+        }
+        SourceKind::Toplevel(identifier) => {
+            let Some(window) = state.window_by_foreign_identifier(identifier) else {
+                frame.failed(FailureReason::Unknown);
+                return;
+            };
+            backend.capture_window_to_dmabuf(state, &window, dmabuf)
+        }
+    };
+
+    match result {
+        Ok(()) => {
+            frame.transform(
+                smithay::reexports::wayland_server::protocol::wl_output::Transform::Normal,
+            );
+            frame.damage(0, 0, width, height);
+            frame.ready();
+        }
+        Err(err) => {
+            tracing::debug!(%err, "ext-image-copy-capture：dmabuf 渲染失败");
+            frame.failed(FailureReason::Unknown);
+        }
+    }
+}
+
 /// 渲染 → 拷进客户端 buffer → transform / damage / ready。
 fn capture_into_frame(
     state: &mut Mojia,
@@ -337,6 +407,12 @@ fn capture_into_frame(
     buffer: &WlBuffer,
 ) {
     use smithay::wayland::shm;
+
+    // dmabuf 路径：省掉"读回 + memcpy"，客户端直接拿到纹理
+    if let Ok(dmabuf) = smithay::wayland::dmabuf::get_dmabuf(buffer) {
+        capture_into_dmabuf_frame(state, frame, source, dmabuf);
+        return;
+    }
 
     let info = shm::with_buffer_contents(buffer, |_ptr, _len, data| {
         (data.width, data.height, data.format, data.stride)

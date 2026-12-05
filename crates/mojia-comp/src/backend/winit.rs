@@ -39,6 +39,26 @@ impl BackendHandle for WinitHandle {
         }
     }
 
+    fn capture_window_to_dmabuf(
+        &self,
+        state: &mut Mojia,
+        window: &smithay::desktop::Window,
+        dmabuf: &Dmabuf,
+    ) -> Result<(), String> {
+        let mut backend_ref = self
+            .0
+            .try_borrow_mut()
+            .map_err(|_| "渲染器正忙".to_string())?;
+        let bound = backend_ref.bind();
+        match bound {
+            Ok((renderer, framebuffer)) => {
+                drop(framebuffer);
+                crate::backend::capture_window_into_dmabuf(renderer, state, window, dmabuf)
+            }
+            Err(err) => Err(format!("绑定渲染器失败：{err}")),
+        }
+    }
+
     fn capture_window(
         &self,
         state: &mut Mojia,
@@ -179,13 +199,17 @@ pub fn init(
     {
         let mut backend_ref = backend.borrow_mut();
         let renderer = backend_ref.renderer();
-        let (dmabuf_state, dmabuf_global, dmabuf_feedback) =
+        let (dmabuf_state, dmabuf_global, dmabuf_feedback, capture_targets) =
             crate::backend::init_dmabuf(renderer, &state.display_handle);
         // 注意：wl_drm（ImportEgl::bind_wl_display）需要 smithay 的 use_system_lib 特性，
         // 且只对老 Mesa 客户端有用；现代客户端走 linux-dmabuf 即可。
         state.dmabuf_state = dmabuf_state;
         state.dmabuf_global = Some(dmabuf_global);
         state.dmabuf_feedback = dmabuf_feedback;
+        if let Some((device, formats)) = capture_targets {
+            state.capture_dmabuf_device = Some(device);
+            state.capture_dmabuf_formats = formats;
+        }
     }
 
     // ---- 光标 ----

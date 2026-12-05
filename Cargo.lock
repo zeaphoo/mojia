@@ -906,6 +906,8 @@ dependencies = [
  "drm-fourcc",
  "gbm-sys",
  "libc",
+ "wayland-backend",
+ "wayland-server",
 ]
 
 [[package]]
@@ -1743,6 +1745,8 @@ dependencies = [
 name = "mojia-capture-test"
 version = "0.1.0"
 dependencies = [
+ "drm",
+ "gbm",
  "libc",
  "memmap2",
  "tracing",
@@ -3773,7 +3777,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8eab23fefc9e41f8e841df4a9c707e8a8c4ed26e944ef69297184de2785e3be"
 dependencies = [
  "dlib",
+ "libc",
  "log",
+ "memoffset",
  "once_cell",
  "pkg-config",
 ]

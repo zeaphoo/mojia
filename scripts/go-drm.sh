@@ -39,7 +39,28 @@ echo "log   : $LOG"
 echo "report: scripts/drm-report.sh"
 echo
 
-# 3) 交给 drm-session.sh（它负责: 会话总线 / 看门狗 / XDG_RUNTIME_DIR / --drm --shell）
+# 3) 截图自检（可选）：等合成器起来后跑两种截图路径，结果追加进日志
+if [ -n "${MOJIA_CAPTURE_SELFTEST:-}" ]; then
+    (
+        sleep 6
+        BIN=./target/debug/mojia-capture-test
+        if [ -x "$BIN" ]; then
+            {
+                echo "=== capture selftest: shm ==="
+                WAYLAND_DISPLAY="${MOJIA_SOCKET:-mojia-0}" "$BIN" \
+                    --icc-toplevel /tmp/selftest-shm.ppm \
+                    --app-id "$MOJIA_CAPTURE_SELFTEST" 2>&1
+                echo "=== capture selftest: dmabuf ==="
+                WAYLAND_DISPLAY="${MOJIA_SOCKET:-mojia-0}" "$BIN" \
+                    --icc-toplevel /tmp/selftest-dmabuf.ppm \
+                    --app-id "$MOJIA_CAPTURE_SELFTEST" --dmabuf 2>&1
+                echo "=== capture selftest done ==="
+            } >> "$LOG" 2>&1
+        fi
+    ) &
+fi
+
+# 4) 交给 drm-session.sh（它负责: 会话总线 / 看门狗 / XDG_RUNTIME_DIR / --drm --shell）
 MOJIA_SNAPSHOT="$SHOTS" \
 MOJIA_SNAPSHOT_EVERY="${MOJIA_SNAPSHOT_EVERY:-60}" \
 # 默认 info：debug 级别的指针/唤出日志实测 300+ 行/秒（一分钟 5MB），

@@ -1525,6 +1525,21 @@ impl crate::backend::BackendHandle for DrmHandle {
         }
     }
 
+    fn capture_window_to_dmabuf(
+        &self,
+        state: &mut crate::state::Mojia,
+        window: &smithay::desktop::Window,
+        dmabuf: &smithay::backend::allocator::dmabuf::Dmabuf,
+    ) -> Result<(), String> {
+        let mut runtime = self
+            .runtime
+            .try_borrow_mut()
+            .map_err(|_| "渲染器正忙（稍后重试）".to_string())?;
+        runtime.prepare_capture_context()?;
+        let renderer = &mut runtime.renderer;
+        crate::backend::capture_window_into_dmabuf(renderer, state, window, dmabuf)
+    }
+
     fn capture_window(
         &self,
         state: &mut crate::state::Mojia,
@@ -1776,11 +1791,15 @@ pub fn init(
 
     // ---- 5) dmabuf 全局（客户端要零拷贝）----
     {
-        let (dmabuf_state, dmabuf_global, dmabuf_feedback) =
+        let (dmabuf_state, dmabuf_global, dmabuf_feedback, capture_targets) =
             crate::backend::init_dmabuf(&mut renderer, &state.display_handle);
         state.dmabuf_state = dmabuf_state;
         state.dmabuf_global = Some(dmabuf_global);
         state.dmabuf_feedback = dmabuf_feedback;
+        if let Some((device, formats)) = capture_targets {
+            state.capture_dmabuf_device = Some(device);
+            state.capture_dmabuf_formats = formats;
+        }
     }
 
     // ---- 6) 光标（还没有输入，先有个箭头）----

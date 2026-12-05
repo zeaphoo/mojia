@@ -64,11 +64,15 @@ struct State {
     size: Option<(u32, u32)>,
     shm_formats: Vec<u32>,
     constraints_done: bool,
+    /// dmabuf 设备（dev_t）
+    dmabuf_device: Option<u64>,
+    /// fourcc → modifiers
+    dmabuf_formats: Vec<(u32, Vec<u64>)>,
     ready: bool,
     failed: Option<u32>,
 }
 
-pub fn run(target: Target, path: &str) {
+pub fn run(target: Target, path: &str, use_dmabuf: bool) {
     let connection = Connection::connect_to_env().expect("连不上 Wayland");
     let (globals, mut queue) = registry_queue_init::<State>(&connection).expect("读全局失败");
     let qh = queue.handle();
@@ -135,7 +139,66 @@ pub fn run(target: Target, path: &str) {
     let shm = globals
         .bind::<wl_shm::WlShm, _, _>(&qh, 1..=1, ())
         .expect("没有 wl_shm");
-    let (buffer, mmap) = create_buffer(&shm, &qh, width, height);
+
+    // dmabuf 模式：客户端自己分配、自己提交（合成器直接往里画）
+    let (buffer, mmap) = if use_dmabuf {
+        println!(
+            "合成器广播的 dmabuf：device={:?} formats={:?}",
+            state.dmabuf_device.map(|dev| format!("{dev:#x}")),
+            state.dmabuf_formats
+        );
+        let device = state.dmabuf_device.expect("合成器没广播 dmabuf_device");
+        let (fourcc, modifiers) = state
+            .dmabuf_formats
+            .iter()
+            .find(|(fourcc, _)| *fourcc == drm::buffer::DrmFourcc::Argb8888 as u32)
+            .or_else(|| state.dmabuf_formats.first())
+            .expect("合成器没广播任何 dmabuf 格式");
+        let (fourcc, modifiers) = (*fourcc, modifiers.clone());
+        let modifier = modifiers.first().copied().unwrap_or(0);
+        let node = drm::node::DrmNode::from_dev_id(device)
+            .map_err(|err| eprintln!("dev_t 转节点失败：{err}"))
+            .ok()
+            .and_then(|node| node.dev_path())
+            .expect("拿不到 dmabuf 设备节点路径");
+        println!(
+            "分配 dmabuf：node={} fourcc={:#x} modifier={:#x} {width}x{height}",
+            node.display(),
+            fourcc,
+            modifier
+        );
+        let (fd, stride, modifier, _) = create_dmabuf_buffer(&node, fourcc, modifier, width, height)
+            .unwrap_or_else(|| panic!("分配 dmabuf 失败"));
+        let dmabuf = globals
+            .bind::<wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, _, _>(
+                &qh, 1..=3, (),
+            )
+            .expect("没有 zwp_linux_dmabuf_v1");
+        let params = dmabuf.create_params(&qh, ());
+        params.add(
+            fd.as_fd(),
+            0,
+            0,
+            stride,
+            (modifier >> 32) as u32,
+            (modifier & 0xffff_ffff) as u32,
+        );
+        // `create` 直接返回已构造的 wl_buffer（另一位是 `create_immed`）
+        let buffer = params.create_immed(
+            width as i32,
+            height as i32,
+            fourcc,
+            wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::Flags::empty(),
+            &qh,
+            (),
+        );
+        params.destroy();
+        // dmabuf 没有 CPU 映射：拿一个空 mmap 占位（后面用临时目录写 PPM 时跳过）
+        (buffer, None)
+    } else {
+        let (buffer, mmap) = create_buffer(&shm, &qh, width, height);
+        (buffer, Some(mmap))
+    };
 
     let frame = session.create_frame(&qh, ());
     frame.attach_buffer(&buffer);
@@ -156,8 +219,14 @@ pub fn run(target: Target, path: &str) {
         std::process::exit(3);
     }
 
-    write_ppm(path, &mmap, width, height);
-    println!("已保存 {path} ({width}x{height})");
+    if use_dmabuf {
+        println!("dmabuf 截图成功：{width}x{height}（像素在 GPU 缓冲里，不落盘）");
+        let _ = path;
+    } else {
+        let mmap = mmap.as_ref().expect("shm 模式应该有映射");
+        write_ppm(path, mmap, width, height);
+        println!("已保存 {path} ({width}x{height})");
+    }
 
     frame.destroy();
     session.destroy();
@@ -249,6 +318,20 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for State {
             SessionEvent::BufferSize { width, height } => state.size = Some((width, height)),
             SessionEvent::ShmFormat { format } => {
                 state.shm_formats.push(format.into_result().map(|f| f as u32).unwrap_or(0))
+            }
+            SessionEvent::DmabufDevice { device } => {
+                let mut bytes = [0u8; 8];
+                bytes[..device.len().min(8)].copy_from_slice(&device[..device.len().min(8)]);
+                state.dmabuf_device = Some(u64::from_ne_bytes(bytes));
+            }
+            SessionEvent::DmabufFormat { format, modifiers } => {
+                let mut list = Vec::new();
+                for chunk in modifiers.chunks_exact(8) {
+                    let mut bytes = [0u8; 8];
+                    bytes.copy_from_slice(chunk);
+                    list.push(u64::from_ne_bytes(bytes));
+                }
+                state.dmabuf_formats.push((format, list));
             }
             SessionEvent::Done => state.constraints_done = true,
             SessionEvent::Stopped => eprintln!("session 被合成器停掉了（窗口没了？）"),
@@ -404,6 +487,77 @@ impl Dispatch<wayland_client::protocol::wl_shm_pool::WlShmPool, ()> for State {
         _state: &mut Self,
         _proxy: &wayland_client::protocol::wl_shm_pool::WlShmPool,
         _event: wayland_client::protocol::wl_shm_pool::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+// ---------------------------------------------------------------- dmabuf 目标
+//
+// dmabuf 比 shm 多两步：先在**合成器广播的那块设备**上分配缓冲区（带上它广播的
+// 格式与修饰符），再用 `zwp_linux_dmabuf_v1` 包成 `wl_buffer` 提交。
+// 好处是合成器可以直接把窗口画进去，省掉"读回内存 + memcpy"。
+
+/// 用 gbm 在渲染节点上分配一块 dmabuf，并包成 wl_buffer。
+pub fn create_dmabuf_buffer(
+    node: &std::path::Path,
+    fourcc: u32,
+    modifier: u64,
+    width: u32,
+    height: u32,
+) -> Option<(std::os::fd::OwnedFd, u32, u64, u64)> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(node)
+        .ok()?;
+    let fd: std::os::fd::OwnedFd = file.into();
+    let gbm = gbm::Device::new(fd.try_clone().ok()?)
+        .map_err(|err| eprintln!("gbm 设备打开失败：{err}"))
+        .ok()?;
+
+    let format = gbm::Format::try_from(fourcc).ok()?;
+    let modifier = if modifier == 0 {
+        drm::buffer::DrmModifier::Linear
+    } else {
+        drm::buffer::DrmModifier::from(modifier)
+    };
+    let surface = gbm
+        .create_surface_with_modifiers::<()>(width, height, format, std::iter::once(modifier))
+        .map_err(|err| eprintln!("gbm 分配 surface 失败：{err}"))
+        .ok()?;
+    // SAFETY: 这块 buffer 只有我们在用，没人会同时往里画
+    let bo = unsafe { surface.lock_front_buffer() }
+        .map_err(|err| eprintln!("gbm lock buffer 失败：{err}"))
+        .ok()?;
+    let stride = bo.stride();
+    // gbm 的 BufferObject 能 dup 出 dmabuf 的 fd
+    let fd = bo
+        .fd()
+        .map_err(|err| eprintln!("gbm 取 fd 失败：{err}"))
+        .ok()?;
+    Some((fd, stride, u64::from(modifier), u64::from(width)))
+}
+
+impl Dispatch<wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, ()> for State {
+    fn event(
+        _state: &mut Self,
+        _proxy: &wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+        _event: wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, ()> for State {
+    fn event(
+        _state: &mut Self,
+        _proxy: &wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1,
+        _event: wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::Event,
         _data: &(),
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
