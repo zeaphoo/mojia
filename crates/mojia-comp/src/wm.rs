@@ -1336,6 +1336,7 @@ impl Mojia {
             .any(|c| c.role == crate::components::ShellRole::Panel && c.mapped);
         tracing::info!(
             frames = self.frames_committed,
+            commits = self.client_commits,
             pending_flip,
             needs_redraw = self.needs_redraw,
             windows = self.windows.len(),

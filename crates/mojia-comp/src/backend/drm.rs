@@ -2126,6 +2126,9 @@ impl DrmRuntime {
             }
         }
 
+        // **发 frame callbacks**（以前从来没发过，见 scene::send_frame_callbacks 的注释）
+        crate::scene::send_frame_callbacks(state, &out.output, now);
+
         out.pending_flip = true;
         out.frames += 1;
         state.frames_committed += 1;
@@ -2658,10 +2661,21 @@ pub fn init(
     event_loop
         .handle()
         .insert_source(timer, move |_, _, state| {
-            // 8ms 后再来一次（脏了才画，空闲时只是空转一次回调）
+            // 4ms 后再来一次（脏了才画，空闲时只是空转一次回调）
             let again = TimeoutAction::ToDuration(std::time::Duration::from_millis(4));
             if !state.needs_redraw {
-                return again;
+                // **有人等 frame callback 就得再出一帧**。
+                //
+                // 客户端（GTK）改了界面之后会调 `wl_surface.frame()` 要回调，
+                // 但**不会**提交 buffer —— 所以合成器这边看起来"没有脏区"。
+                // 不去主动看一眼的话：客户端永远等不到回调 → 再也不重绘 →
+                // 桌面冻在第一帧（真机 4K 上表现为 `frames` 不增长）。
+                if crate::scene::has_pending_frames(state) {
+                    tracing::debug!("有客户端在等 frame callback，主动出一帧");
+                    state.needs_redraw = true;
+                } else {
+                    return again;
+                }
             }
             if let Ok(mut runtime) = for_frames_timer.try_borrow_mut() {
                 // **上一次页翻转还没回来就别抢着画**：这时不消费脏标记，

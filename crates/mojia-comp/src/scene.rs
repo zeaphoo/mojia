@@ -464,6 +464,73 @@ fn push_layers(
     }
 }
 
+/// 给这块输出上**所有**客户端表面发 frame callback。
+///
+/// 以前我们**从来没发过**。后果是致命但很隐蔽：GTK 的帧时钟（`GdkFrameClock`）
+/// 就是等 `wl_surface.frame` 回调才允许重绘 —— 不发 → 客户端只画出**第一帧**
+/// 就再也不更新。屏幕上桌面"看起来正常"（第一帧就在那儿），实际上时钟、CPU 指示
+/// 全是冻的，合成器这边表现为 `frames` 不再增长、`needs_redraw=false`。
+///
+/// 真机上（4K + nvidia + dmabuf）这个坑比嵌套后端明显得多，所以一直没暴露。
+pub fn send_frame_callbacks(
+    state: &crate::state::Mojia,
+    output: &smithay::output::Output,
+    now: std::time::Instant,
+) {
+    // `send_frame` 收 `impl Into<Duration>`：直接给"会话启动以来的时长"，
+    // smithay 内部会换成协议要的毫秒时间戳。
+    let time = now.saturating_duration_since(state.start_time);
+    use smithay::desktop::layer_map_for_output;
+
+    let primary = |_surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+                   _states: &smithay::wayland::compositor::SurfaceData| {
+        Some(output.clone())
+    };
+    // `throttle = ZERO`：不节流。我们本来就是"有脏才画"，再压一层没有意义，
+    // 反而会让客户端等更久。
+    for window in state.space.elements() {
+        window.send_frame(output, time, Some(std::time::Duration::ZERO), primary);
+    }
+    // 组件（面板/Dock…）在 `space` 里也有，但 `elements()` 只给普通窗口的
+    // 迭代顺序；这里补一遍，避免漏发。
+    for component in &state.components {
+        component
+            .window
+            .send_frame(output, time, Some(std::time::Duration::ZERO), primary);
+    }
+    for layer in layer_map_for_output(output).layers() {
+        layer.send_frame(output, time, Some(std::time::Duration::ZERO), primary);
+    }
+}
+
+/// 还有客户端在等 frame callback 吗（等 = 它想重绘，我们必须再出一帧）。
+///
+/// 判据是表面缓存状态里的 `frame_callbacks` 非空。只看根表面：GTK 的帧时钟挂在
+/// 根表面上，subsurface 只是跟着走。
+pub fn has_pending_frames(state: &crate::state::Mojia) -> bool {
+    use smithay::{
+        reexports::wayland_server::protocol::wl_surface::WlSurface,
+        wayland::{
+            compositor::{with_states, SurfaceAttributes},
+            seat::WaylandFocus,
+        },
+    };
+
+    fn waiting(surface: &WlSurface) -> bool {
+        with_states(surface, |states| {
+            let mut cached = states.cached_state.get::<SurfaceAttributes>();
+            !cached.current().frame_callbacks.is_empty()
+                || !cached.pending().frame_callbacks.is_empty()
+        })
+    }
+
+    let check = |window: &smithay::desktop::Window| -> bool {
+        window.wl_surface().map(|surface| waiting(&surface)).unwrap_or(false)
+    };
+    state.space.elements().any(check)
+        || state.components.iter().any(|component| check(&component.window))
+}
+
 /// 组件的绘制顺序（下 → 上）
 const COMPONENT_ORDER: [crate::components::ShellRole; 7] = [
     crate::components::ShellRole::Panel,

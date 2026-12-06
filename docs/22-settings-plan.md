@@ -4095,3 +4095,62 @@ vblank 事件源没了（`§69` 那类老毛病）。如果 `frames` 在增长�
 - `no panic / Gdk fatal in the shell log`（扫 `panicked at` / `Gdk-Message`）
 
 失败时会直接把 Shell 日志最后三行贴出来 —— 不用再去翻文件。
+
+---
+
+## 85. 从来没发过 `wl_surface.frame` 回调（这是"桌面冻住"的根因）
+
+心跳把范围缩到"**客户端不提交 buffer**"：`mapped=3 panel_mapped=true ctl_clients=1`
+但 `frames` 不动。于是去查协议实现 —— 一个刺眼的发现：
+
+```sh
+grep -rni "frame_callback|send_frame" crates/mojia-comp/src   # → 什么都没有
+```
+
+**我们从来没给任何客户端发过 frame callback。** 而 GTK4 的帧时钟
+（`GdkFrameClock`）就是靠它驱动重绘的：客户端改界面 → 调 `wl_surface.frame()`
+要回调 → 回调到了才真正画。不发回调 = 客户端画完第一帧就永远等下去。
+
+这也解释了为什么这个坑藏了这么久：
+
+- 嵌套后端（winit/llvmpipe）里 GTK 会走别的路径强制重绘，看起来正常；
+- 真机（4K + nvidia + dmabuf）上它就稳稳地冻住 —— **屏幕停在一张"正常"的桌面上**，
+  没有报错、没有崩溃，只有时钟和 CPU 指示不再变化。
+
+### 85.1 修法
+
+`scene::send_frame_callbacks()`：每块屏渲染完，给它上面**所有**窗口、Shell 组件、
+layer surface 发 `send_frame`（throttle = ZERO，我们本来就是"有脏才画"，再压一层没意义）。
+
+`scene::has_pending_frames()`：还有客户端在等回调吗（表面缓存状态里的
+`frame_callbacks` 非空）。
+
+DRM 的 4ms 定时器里加一条：没有脏区但**有人等回调** → 主动标脏出一帧
+（`debug!` 打一条"有客户端在等 frame callback，主动出一帧"）。
+嵌套后端同样加了一个 20ms 的"叫醒"定时器。
+
+于是循环闭合：客户端要回调 → 我们出一帧并发回调 → 客户端画 → commit → 我们又出一帧。
+
+### 85.2 顺带加的诊断：`commits`
+
+心跳多了 `commits`（累计收到的 `wl_surface.commit` 次数）。和 `frames` 一起看，
+"画面冻住"立刻能定位到是哪一段：
+
+| 现象 | 结论 |
+|---|---|
+| `commits` 涨、`frames` 不涨 | 我们的脏区/渲染路径坏了 |
+| `commits` 也不涨 | 客户端自己没在画（等 frame callback / 被别的机制卡住） |
+
+自检也据此分开报错，不再只有一句"screen frozen"。
+
+### 85.3 期望
+
+真机上重跑：
+
+```
+心跳 frames=.. commits=..   ← 两个都要涨
+```
+
+如果 `commits` 仍然不涨，日志里会出现
+`有客户端在等 frame callback，主动出一帧` —— 那说明客户端等到了回调却没画，
+下一步就查 GTK 那边的 buffer 分配（dmabuf）去了。

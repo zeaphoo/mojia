@@ -219,6 +219,12 @@ pub struct Mojia {
     pub locked_since: Option<Instant>,
     /// 累计**已提交**的帧数（跨输出）。心跳日志用它判断"画面还在动吗"。
     pub frames_committed: u64,
+    /// 累计收到多少**客户端提交**（`wl_surface.commit`）。
+    ///
+    /// 和 `frames_committed` 一起看就能定位"画面冻住"是哪一段的问题：
+    /// - commits 在涨、frames 不涨 → 是我们的脏区/渲染路径坏了
+    /// - commits 不涨 → 客户端自己没在画（GTK 帧时钟没被叫醒 / 等 frame callback）
+    pub client_commits: u64,
     /// 调试钩子 `MOJIA_SCREEN_OFF_TEST=<秒>`：到点强制熄屏、3 秒后自动亮回来
     /// （只触发一次）。真机验证 DPMS 用，免得让人干等空闲超时。
     pub debug_screen_off_done: bool,
@@ -491,6 +497,7 @@ impl Mojia {
             screen_off: false,
             locked_since: None,
             frames_committed: 0,
+            client_commits: 0,
             debug_screen_off_done: false,
             last_activity: Instant::now(),
             idle_inhibit_manager: None,

@@ -50,6 +50,7 @@ impl CompositorHandler for Mojia {
             }
 
             if let Some(window) = self.window_for_surface(&root) {
+                self.client_commits += 1;
                 window.on_commit();
 
                 // Shell 组件：标题里带 token 的窗口在这里被"提升"（首次提交才知道标题）

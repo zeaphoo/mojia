@@ -315,6 +315,26 @@ pub fn init(
     let output_for_events = output.clone();
     let mut frame_count: u64 = 0;
 
+    // frame callback 的"叫醒"定时器。
+    //
+    // 和 DRM 后端同一个道理：客户端要了 `wl_surface.frame` 回调但没提交 buffer 时，
+    // 合成器这边看不到脏区。20ms 看一眼（嵌套后端只是开发用，够快就行）。
+    {
+        use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+        let timer = Timer::from_duration(std::time::Duration::from_millis(20));
+        let _ = event_loop.handle().insert_source(timer, |_, _, state: &mut Mojia| {
+            let again = TimeoutAction::ToDuration(std::time::Duration::from_millis(20));
+            if !state.needs_redraw && crate::scene::has_pending_frames(state) {
+                tracing::debug!("有客户端在等 frame callback，主动出一帧");
+                state.needs_redraw = true;
+                if let Some(backend) = state.backend.clone() {
+                    backend.request_repaint();
+                }
+            }
+            again
+        });
+    }
+
     event_loop.handle().insert_source(winit_source, move |event, _, state| {
         match event {
             WinitEvent::Resized { size, scale_factor } => {
@@ -491,6 +511,11 @@ pub fn init(
                 };
 
                 if rendered {
+                    crate::scene::send_frame_callbacks(
+                        state,
+                        &output_for_events,
+                        std::time::Instant::now(),
+                    );
                     state.frames_committed += 1;
                     let submitted = {
                         let mut backend_ref = backend.borrow_mut();

@@ -133,6 +133,7 @@ hb_frames=$(printf '%s\n' "$clean" | grep "心跳 frames=" | tail -2 | grep -o "
 hb_mapped=$(printf '%s\n' "$clean" | grep "心跳 frames=" | tail -1 | grep -o "mapped=[0-9]*" | cut -d= -f2)
 hb_panel=$(printf '%s\n' "$clean" | grep "心跳 frames=" | tail -1 | grep -o "panel_mapped=[a-z]*" | cut -d= -f2)
 hb_clients=$(printf '%s\n' "$clean" | grep "心跳 frames=" | tail -1 | grep -o "ctl_clients=[0-9]*" | cut -d= -f2)
+hb_commits=$(printf '%s\n' "$clean" | grep "心跳 frames=" | tail -1 | grep -o "commits=[0-9]*" | cut -d= -f2)
 hb_count=$(printf '%s\n' "$clean" | grep -c "心跳 frames=")
 first_frame=$(printf '%s\n' "$hb_frames" | head -1)
 last_frame=$(printf '%s\n' "$hb_frames" | tail -1)
@@ -143,7 +144,14 @@ elif [ -n "$first_frame" ] && [ -n "$last_frame" ] && [ "$last_frame" -gt "$firs
     ok "screen alive: frames $first_frame -> $last_frame (panel repaints)"
 else
     bad "screen frozen: frames stayed at ${last_frame:-?} (compositor loop alive, nothing rendered)"
-    note "components mapped=${hb_mapped:-?} panel_mapped=${hb_panel:-?}"
+    note "components mapped=${hb_mapped:-?} panel_mapped=${hb_panel:-?} client commits=${hb_commits:-?}"
+    if [ "${hb_commits:-0}" -gt 0 ] 2>/dev/null; then
+        note "clients ARE committing but we did not render -> our damage/render path is broken"
+    else
+        note "clients are NOT committing -> the client (GTK) frame clock is stalled"
+        note "we now send wl_surface.frame callbacks; if this persists, check for"
+        note "  '有客户端在等 frame callback' lines in the log"
+    fi
     if [ "${hb_panel:-false}" != "true" ]; then
         note "the panel itself was never mapped -> nothing can repaint"
         note "check the panel window: $(printf '%s\n' "$shell_clean" | grep -c "枚举显示器") monitor enum(s) in the shell log"
