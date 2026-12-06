@@ -1306,6 +1306,39 @@ impl Mojia {
         self.mark_dirty();
     }
 
+    /// 心跳：每 5 秒报一次"主循环还活着吗、画面还在动吗"。
+    ///
+    /// 为什么需要：真机上出现过一个症状 —— 首帧之后 `frames` 不再增长，
+    /// 但屏幕停在最后一帧，看起来"正常"。日志里没有任何错误，只有"帧循环在跑"
+    /// 那条 60 帧/5 秒的报告不再出现。这条心跳**不管有没有渲染都打**，所以
+    /// "主循环活着但画面卡住"和"主循环死了"能分开。
+    pub fn heartbeat_tick(&mut self) {
+        static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        let now = std::time::Instant::now();
+        {
+            let mut last = LAST.lock().unwrap_or_else(|err| err.into_inner());
+            if let Some(last_at) = *last {
+                if now.duration_since(last_at) < std::time::Duration::from_secs(5) {
+                    return;
+                }
+            }
+            *last = Some(now);
+        }
+        let pending_flip = self
+            .backend
+            .as_ref()
+            .map(|backend| backend.pending_flip())
+            .unwrap_or(false);
+        tracing::info!(
+            frames = self.frames_committed,
+            pending_flip,
+            needs_redraw = self.needs_redraw,
+            windows = self.windows.len(),
+            components = self.components.len(),
+            "心跳"
+        );
+    }
+
     /// 调试钩子：`MOJIA_SCREEN_OFF_TEST=<秒>` → 到点熄屏，3 秒后自动亮回来。
     ///
     /// 为什么要它：真机验证 DPMS 得干等 `screen-blank-delay`（最短 1 分钟起步），

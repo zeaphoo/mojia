@@ -88,6 +88,9 @@ pub trait BackendHandle {
     /// 所以同一个函数两个方向都用。
     fn compensate_transform(&self, transform: smithay::utils::Transform) -> smithay::utils::Transform;
 
+    /// 还有没有未完成的页翻转（诊断用：一直 true = vblank 没回来，画面已经卡住）
+    fn pending_flip(&self) -> bool;
+
     /// 显示器电源（DPMS）。`on = false` 就是熄屏。
     ///
     /// DRM 后端写 connector 的 `DPMS` 属性（真关背光/信号）；嵌套后端做不到，

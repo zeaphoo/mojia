@@ -217,6 +217,8 @@ pub struct Mojia {
     pub screen_off: bool,
     /// 什么时候锁的屏（锁屏期间的"最后活动"基准：熄屏计时要用）
     pub locked_since: Option<Instant>,
+    /// 累计**已提交**的帧数（跨输出）。心跳日志用它判断"画面还在动吗"。
+    pub frames_committed: u64,
     /// 调试钩子 `MOJIA_SCREEN_OFF_TEST=<秒>`：到点强制熄屏、3 秒后自动亮回来
     /// （只触发一次）。真机验证 DPMS 用，免得让人干等空闲超时。
     pub debug_screen_off_done: bool,
@@ -488,6 +490,7 @@ impl Mojia {
             screen_blank_delay: None,
             screen_off: false,
             locked_since: None,
+            frames_committed: 0,
             debug_screen_off_done: false,
             last_activity: Instant::now(),
             idle_inhibit_manager: None,

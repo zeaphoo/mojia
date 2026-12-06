@@ -3992,3 +3992,54 @@ RESULT: PASS -- session came up cleanly
 
 `显示器配置已应用 outputs=1` 这一条尤其值得看：它说明"每屏配置"在真机上真的
 落地了（以前因为名字对不上，一直静默跳过）。
+
+---
+
+## 83. `frames=2`：心跳日志，把"画面卡住"变成可判定的
+
+真机自检全绿之后，盯上一个数字：**25 秒的会话只提交了 2 帧**。
+对照嵌套会话（20 秒 12+ 帧，面板 CPU/内存指示每 2 秒刷一次），这个数字不对。
+
+麻烦在于：屏幕停在最后一帧时**看起来是正常的**（桌面就在那儿），
+日志里也没有任何错误 —— 只有"帧循环在跑"那条报告不再出现。而那条报告
+本身就是"有帧才打"，所以"没有帧"和"卡住了"分不开。
+
+### 83.1 心跳
+
+`Mojia::heartbeat_tick()`（1 秒 tick 里调，每 5 秒真打一条）**不管有没有渲染都打**：
+
+```
+INFO mojia_comp::wm: 心跳 frames=9  pending_flip=false needs_redraw=false windows=0 components=3
+INFO mojia_comp::wm: 心跳 frames=11 pending_flip=false needs_redraw=false windows=0 components=3
+INFO mojia_comp::wm: 心跳 frames=13 pending_flip=false needs_redraw=false windows=0 components=3
+```
+
+四个字段各自回答一个"卡在哪"：
+
+| 字段 | 含义 | 卡住时的样子 |
+|---|---|---|
+| `frames` | 累计已提交帧数 | 不增长 = 没在出帧 |
+| `pending_flip` | 有没有未完成的页翻转 | 一直 true = **vblank 没回来** |
+| `needs_redraw` | 有没有待画的脏区 | 一直 true = 有人标脏但没人画 |
+| `components` | 组件数（面板/Dock） | 变 0 = Shell 掉线 |
+
+**主循环死了**（心跳根本不出现）和**主循环活着但画面卡住**（心跳有、frames 不动）
+现在能直接分开 —— 这两种情况的下一步完全不同。
+
+### 83.2 自检加了一项"画面还在动吗"
+
+判据：Shell 的 CPU/内存指示每 2 秒刷一次 → 心跳之间 frames **必须**增长（5 秒 ≥ 1 帧）。
+
+```
+PASS  screen alive: frames 11 -> 13 (panel repaints)
+```
+
+失败时直接给出最可能的原因（`pending_flip=true` 的心跳条数、"vblank 停了"）。
+
+### 83.3 这也解释了 `frames=2`
+
+如果重跑后心跳显示 `frames` 不增长、且 `pending_flip=true`，那就是首帧之后
+vblank 事件源没了（`§69` 那类老毛病）。如果 `frames` 在增长、只是 60 帧那条
+报告没出现，那 `frames=2` 只是"空闲时几乎不画"的正常表现（每分钟一帧都有）。
+
+这条日志以后所有 VT 自检都留着看 —— 比屏幕截图便宜，而且能自动化。

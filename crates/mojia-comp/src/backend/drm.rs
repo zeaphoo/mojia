@@ -2128,6 +2128,7 @@ impl DrmRuntime {
 
         out.pending_flip = true;
         out.frames += 1;
+        state.frames_committed += 1;
         if out.flipped {
             // 每 60 帧打一条**或者每 5 秒至少一条**。
             //
@@ -2289,6 +2290,14 @@ impl crate::backend::BackendHandle for DrmHandle {
         let size = item.size_i32();
         let renderer = &mut runtime.renderer;
         crate::backend::capture_into_dmabuf(renderer, state, output, size, dmabuf)
+    }
+
+    fn pending_flip(&self) -> bool {
+        match self.runtime.try_borrow() {
+            Ok(runtime) => runtime.outputs.iter().any(|out| out.pending_flip),
+            // 渲染正忙 = 大概率有一次翻转在飞
+            Err(_) => true,
+        }
     }
 
     fn set_dpms(&self, _state: &mut crate::state::Mojia, on: bool) {

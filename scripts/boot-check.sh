@@ -125,6 +125,25 @@ else
     note "(idle desktop only repaints ~1 fps; the loop log now fires every 5s)" 
 fi
 
+# 3.3b 画面还在动吗（心跳里的 frames 必须增长）
+#
+# 判据：Shell 的 CPU/内存指示每 2 秒刷一次 → 每 5 秒至少一帧。
+# 心跳**不管有没有渲染都打**，所以"主循环活着但画面卡住"能单独看出来。
+hb_frames=$(printf '%s\n' "$clean" | grep "心跳 frames=" | tail -2 | grep -o "frames=[0-9]*" | cut -d= -f2)
+hb_count=$(printf '%s\n' "$clean" | grep -c "心跳 frames=")
+first_frame=$(printf '%s\n' "$hb_frames" | head -1)
+last_frame=$(printf '%s\n' "$hb_frames" | tail -1)
+if [ "$hb_count" -lt 2 ]; then
+    bad "screen liveness: only $hb_count heartbeat(s) -- session too short?"
+    note "heartbeat fires every 5s; BOOT_SECONDS=${BOOT_SECONDS} should give >= 4"
+elif [ -n "$first_frame" ] && [ -n "$last_frame" ] && [ "$last_frame" -gt "$first_frame" ] 2>/dev/null; then
+    ok "screen alive: frames $first_frame -> $last_frame (panel repaints)"
+else
+    bad "screen frozen: frames stayed at ${last_frame:-?} (compositor loop alive, nothing rendered)"
+    note "check for a stuck page flip: $(printf '%s\n' "$clean" | grep -c "pending_flip=true") heartbeats with pending_flip=true"
+    note "common cause: vblank events stopped after the first flip"
+fi
+
 # 3.4 Shell 起来了 & 枚举到显示器
 if [ -n "$shell_clean" ] && printf '%s\n' "$shell_clean" | grep -q "枚举显示器"; then
     monitors=$(printf '%s\n' "$shell_clean" | grep -o "monitors=[0-9]*" | tail -1 | cut -d= -f2)

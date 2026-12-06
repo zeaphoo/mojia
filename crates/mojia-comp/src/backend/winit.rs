@@ -171,6 +171,11 @@ impl BackendHandle for WinitHandle {
         }
     }
 
+    fn pending_flip(&self) -> bool {
+        // 嵌套后端是"渲染完就算"，没有 in-flight flip
+        false
+    }
+
     fn set_dpms(&self, _state: &mut Mojia, on: bool) {
         // 嵌套后端做不到真熄屏（窗口是宿主的）。熄屏时 scene 不画东西 +
         // 清屏色换成纯黑，观感上就是黑屏；碰键鼠立刻恢复。
@@ -486,6 +491,7 @@ pub fn init(
                 };
 
                 if rendered {
+                    state.frames_committed += 1;
                     let submitted = {
                         let mut backend_ref = backend.borrow_mut();
                         backend_ref.submit(Some(&[Rectangle::from_size(size)]))
