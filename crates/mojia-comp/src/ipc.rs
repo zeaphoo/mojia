@@ -301,6 +301,14 @@ impl ControlServer {
         }
     }
 
+    /// 现在有多少个控制面客户端连着（正常 = 1，就是 Shell）。
+    ///
+    /// 心跳里报它：Shell 崩了/被杀了，这个数会变 0，而组件窗口还挂在
+    /// `components` 里（僵尸）—— 那时候屏幕就是"冻住的桌面"。
+    pub fn client_count(&self) -> usize {
+        self.clients.lock().map(|clients| clients.len()).unwrap_or(0)
+    }
+
     fn broadcast(&self, message: String) {
         let mut clients = self.clients.lock().unwrap();
         clients.retain(|sender| sender.send(message.clone()).is_ok());

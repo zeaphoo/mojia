@@ -1329,12 +1329,24 @@ impl Mojia {
             .as_ref()
             .map(|backend| backend.pending_flip())
             .unwrap_or(false);
+        let mapped = self.components.iter().filter(|c| c.mapped).count();
+        let panel_mapped = self
+            .components
+            .iter()
+            .any(|c| c.role == crate::components::ShellRole::Panel && c.mapped);
         tracing::info!(
             frames = self.frames_committed,
             pending_flip,
             needs_redraw = self.needs_redraw,
             windows = self.windows.len(),
             components = self.components.len(),
+            mapped,
+            panel_mapped,
+            ctl_clients = self
+                .control
+                .as_ref()
+                .map(|control| control.client_count())
+                .unwrap_or(0),
             "心跳"
         );
     }

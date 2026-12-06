@@ -413,8 +413,25 @@ impl Mojia {
             crate::convert::point_from_mj(rect.loc())
         };
         self.space.map_element(window.clone(), location, false);
+        let first_map = self
+            .component_for(window)
+            .map(|c| !c.mapped)
+            .unwrap_or(false);
         if let Some(component) = self.component_mut(window) {
             component.mapped = true;
+        }
+        if first_map {
+            // 启动自检要看"桌面上到底有没有东西"：这是那一刻的硬证据
+            let (role, rect, output) = self
+                .component_for(window)
+                .map(|c| (c.role.name(), c.rect, c.output.clone()))
+                .unwrap_or(("?", rect, None));
+            tracing::info!(
+                role,
+                %rect,
+                output = output.as_deref().unwrap_or("-"),
+                "组件已上屏（mapped）"
+            );
         }
         if let Some(role) = self.component_for(window).map(|c| c.role) {
             if role.wants_activated() {

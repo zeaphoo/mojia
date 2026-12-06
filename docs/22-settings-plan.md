@@ -4043,3 +4043,55 @@ vblank 事件源没了（`§69` 那类老毛病）。如果 `frames` 在增长�
 报告没出现，那 `frames=2` 只是"空闲时几乎不画"的正常表现（每分钟一帧都有）。
 
 这条日志以后所有 VT 自检都留着看 —— 比屏幕截图便宜，而且能自动化。
+
+---
+
+## 84. `frames` 卡住 = Shell 掉线（把"冻住的桌面"变成可判定的）
+
+心跳第一版在真机上给出：
+
+```
+心跳 frames=8 pending_flip=false needs_redraw=false windows=0 components=3
+（连续 5 条，frames 一直是 8）
+```
+
+三个事实合起来排除了"渲染卡死"：没有 in-flight flip、没有待画脏区、组件计数还是 3。
+也就是说**没有人在标脏** —— 而嵌套会话同时刻是 5 秒 2~3 帧（面板 CPU/内存每 2 秒刷）。
+
+剩下的解释只有一个：**Shell 进程没了**。组件窗口还挂在 `components` 里（僵尸），
+屏幕上停着它死前的最后一帧 —— 于是桌面"看起来正常"，实际是张照片。
+
+（顺带说明为什么以前查不出来：`spawn_shell()` 里 `child.spawn()` 的返回值被丢掉了，
+合成器从来没有观察过 Shell 的退出。）
+
+### 84.1 心跳多两个字段
+
+```
+心跳 frames=13 pending_flip=false needs_redraw=false windows=0 \
+     components=3 mapped=3 panel_mapped=true ctl_clients=1
+```
+
+| 字段 | 掉线时的样子 |
+|---|---|
+| `mapped` | 组件有没有真的上屏（认成组件 ≠ 画出来） |
+| `panel_mapped` | 面板本身画出来没有（false = 屏幕上一个像素都没画） |
+| `ctl_clients` | 控制面客户端数（正常 = 1；**0 = Shell 没了**） |
+
+`ctl_clients` 是关键：它由 `ControlServer` 的连接表算出来，和"窗口还在不在"无关，
+所以 Shell 一崩就能立刻看见。
+
+### 84.2 组件上屏也打日志
+
+`组件已上屏（mapped） role=panel rect=1280x34+0+0 output=mojia-0`
+
+"认成组件"（`提升为 Shell 组件`）和"画出来"（这一条）是两件事：
+前者只说明标题解析对了，后者说明 configure 落地、surface 真的 map 了。
+自检 accordingly 加了一项。
+
+### 84.3 自检新增三项
+
+- `screen alive: frames 11 -> 14`（心跳间 frames 必须涨）
+- `shell still attached to the control socket`（`ctl_clients >= 1`）
+- `no panic / Gdk fatal in the shell log`（扫 `panicked at` / `Gdk-Message`）
+
+失败时会直接把 Shell 日志最后三行贴出来 —— 不用再去翻文件。

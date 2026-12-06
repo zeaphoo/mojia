@@ -130,6 +130,9 @@ fi
 # 判据：Shell 的 CPU/内存指示每 2 秒刷一次 → 每 5 秒至少一帧。
 # 心跳**不管有没有渲染都打**，所以"主循环活着但画面卡住"能单独看出来。
 hb_frames=$(printf '%s\n' "$clean" | grep "心跳 frames=" | tail -2 | grep -o "frames=[0-9]*" | cut -d= -f2)
+hb_mapped=$(printf '%s\n' "$clean" | grep "心跳 frames=" | tail -1 | grep -o "mapped=[0-9]*" | cut -d= -f2)
+hb_panel=$(printf '%s\n' "$clean" | grep "心跳 frames=" | tail -1 | grep -o "panel_mapped=[a-z]*" | cut -d= -f2)
+hb_clients=$(printf '%s\n' "$clean" | grep "心跳 frames=" | tail -1 | grep -o "ctl_clients=[0-9]*" | cut -d= -f2)
 hb_count=$(printf '%s\n' "$clean" | grep -c "心跳 frames=")
 first_frame=$(printf '%s\n' "$hb_frames" | head -1)
 last_frame=$(printf '%s\n' "$hb_frames" | tail -1)
@@ -140,8 +143,23 @@ elif [ -n "$first_frame" ] && [ -n "$last_frame" ] && [ "$last_frame" -gt "$firs
     ok "screen alive: frames $first_frame -> $last_frame (panel repaints)"
 else
     bad "screen frozen: frames stayed at ${last_frame:-?} (compositor loop alive, nothing rendered)"
-    note "check for a stuck page flip: $(printf '%s\n' "$clean" | grep -c "pending_flip=true") heartbeats with pending_flip=true"
-    note "common cause: vblank events stopped after the first flip"
+    note "components mapped=${hb_mapped:-?} panel_mapped=${hb_panel:-?}"
+    if [ "${hb_panel:-false}" != "true" ]; then
+        note "the panel itself was never mapped -> nothing can repaint"
+        note "check the panel window: $(printf '%s\n' "$shell_clean" | grep -c "枚举显示器") monitor enum(s) in the shell log"
+    else
+        note "check for a stuck page flip: $(printf '%s\n' "$clean" | grep -c "pending_flip=true") heartbeats with pending_flip=true"
+        note "common cause: vblank events stopped after the first flip"
+    fi
+fi
+
+# 3.3c Shell 还连着控制面吗（掉了 = 面板冻在最后一帧，桌面看起来"正常"）
+if [ "${hb_clients:-0}" -ge 1 ] 2>/dev/null; then
+    ok "shell still attached to the control socket"
+else
+    bad "shell is gone (ctl_clients=${hb_clients:-?}) -- the desktop is a frozen picture"
+    note "shell log tail:"
+    printf '%s\n' "$shell_clean" | tail -3 | sed 's/^/        /'
 fi
 
 # 3.4 Shell 起来了 & 枚举到显示器
@@ -151,6 +169,16 @@ if [ -n "$shell_clean" ] && printf '%s\n' "$shell_clean" | grep -q "枚举显示
 else
     bad "shell did not enumerate monitors (see $SHELL_LOG)"
     note "is org.mojia.Shell taken by a leftover process? pkill -x mojia-shell"
+fi
+
+# 3.4b 组件真的上屏了吗（"认成组件"不等于"画出来了"）
+mapped=$(printf '%s\n' "$clean" | grep -c "组件已上屏")
+if [ "$mapped" -ge 2 ]; then
+    ok "components mapped: $mapped"
+    printf '%s\n' "$clean" | grep "组件已上屏" | sed 's/.*role=/      role=/' | cut -c1-92
+else
+    bad "components mapped: $mapped (expected >= 2: panel + dock)"
+    note "promoted but never mapped -> configure 没落地（客户端一直等尺寸）"
 fi
 
 # 3.5 面板 / Dock 被认成组件（这是"桌面上有东西"的硬证据）
@@ -169,6 +197,15 @@ if [ -n "$shell_clean" ] && [ "$missing" -eq 0 ]; then
 else
     bad "org.mojia.* schemas NOT found ($missing warnings) -- settings will silently do nothing"
     note "drm-session.sh sources scripts/env.sh; run from the repo root, or install data/schemas"
+fi
+
+# 3.6b Shell 日志里有没有崩溃/GTK 致命错误
+crashed=$(printf '%s\n' "$shell_clean" | grep -cE "panicked at|thread .main. panicked|Gdk-Message")
+if [ "$crashed" -eq 0 ]; then
+    ok "no panic / Gdk fatal in the shell log"
+else
+    bad "shell log has $crashed panic/Gdk lines"
+    printf '%s\n' "$shell_clean" | grep -E "panicked at|Gdk-Message" | head -2 | sed 's/^/        /'
 fi
 
 # 3.7 每屏配置下发并落地（多输出的关键链路）

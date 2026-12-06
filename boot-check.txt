@@ -1,5 +1,5 @@
 === 1/3 seat & driver ===
-2026-12-06T05:58:25.150096Z  INFO mojia_comp::backend::drm: libseat 会话状态 active=true
+2026-12-06T06:25:04.601006Z  INFO mojia_comp::backend::drm: libseat 会话状态 active=true
 OK   libseat session ready (seat = seat0)
   opened via libseat · master=true · EGL/GLES ready · 672 dmabuf formats
 OK   1 GPU(s), 4 connector(s), 1 connected
@@ -10,7 +10,10 @@ GPU driver: nvidia
 === 3/3 verdict ===
 PASS  outputs mapped: 1
 PASS  first frame flipped (modeset done)
-PASS  frame loop running (frames=2)
+PASS  frame loop running (frames=8)
+FAIL  screen frozen: frames stayed at 8 (compositor loop alive, nothing rendered)
+      check for a stuck page flip: 0 heartbeats with pending_flip=true
+      common cause: vblank events stopped after the first flip
 PASS  shell up, monitors=1 (one panel each)
 PASS  components promoted: 3 (panel + dock expected)
       role="panel" output="mojia-drm-HDMI-A-1" rect=3840x34+0+0 sized=false
@@ -19,7 +22,7 @@ PASS  components promoted: 3 (panel + dock expected)
 PASS  org.mojia.* schemas visible to the shell
 PASS  显示器配置已应用 outputs=1
 
-RESULT: PASS -- session came up cleanly
+RESULT: FAIL -- 1 check(s) failed
 
 full log: /home/ubuntu/mojia-boot.log
 shell   : /home/ubuntu/mojia-shell.log
