@@ -88,6 +88,12 @@ pub trait BackendHandle {
     /// 所以同一个函数两个方向都用。
     fn compensate_transform(&self, transform: smithay::utils::Transform) -> smithay::utils::Transform;
 
+    /// 显示器电源（DPMS）。`on = false` 就是熄屏。
+    ///
+    /// DRM 后端写 connector 的 `DPMS` 属性（真关背光/信号）；嵌套后端做不到，
+    /// 只能靠 scene 画黑（`state.screen_off` 让场景不画东西）。
+    fn set_dpms(&self, state: &mut crate::state::Mojia, on: bool);
+
     /// 应用一批输出配置改动（分辨率/刷新率/位置/变换/缩放/开关）。
     ///
     /// 能改到什么程度是后端的责任：DRM 能真的重新 modeset（`DrmSurface::use_mode`），

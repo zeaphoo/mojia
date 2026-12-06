@@ -1,8 +1,14 @@
 //! 电源：自动锁屏 + 电池状态。
 //!
-//! 自动锁屏的真源是 `org.gnome.desktop.session.idle-delay`（uint32 秒）——
-//! `mojia-shell/src/idle.rs` 订阅它并下发给合成器，所以这里改完立刻生效。
-//! 息屏（DPMS）还没做，等合成器补，界面上不假装能配。
+//! 两件事都是"读 gsettings → Shell 下发 → 合成器执行"：
+//!
+//! | 项 | 键 | 合成器做什么 |
+//! |---|---|---|
+//! | 自动锁屏 | `org.gnome.desktop.session idle-delay`（复用 GNOME 的键） | 到点 `set_locked(true)` |
+//! | 熄屏 | `org.mojia.wm screen-blank-delay` | 到点写 connector 的 `DPMS` 属性（真关信号） |
+//!
+//! 两者**独立**：熄屏只是省电（碰键鼠就回来），锁屏才要密码。所以可以
+//! "锁屏 5 分钟 / 熄屏 1 分钟"，也可以单独关掉其中一个。
 
 use std::path::Path;
 
@@ -22,19 +28,31 @@ const IDLE_PRESETS: &[(i32, &str)] = &[
     (1800, "30 分钟"),
 ];
 
+/// 熄屏预设：0 = 从不（默认）。最短 1 分钟 —— 更短会让人以为"屏幕坏了"。
+const BLANK_PRESETS: &[(i32, &str)] = &[
+    (0, "从不"),
+    (60, "1 分钟"),
+    (120, "2 分钟"),
+    (300, "5 分钟"),
+    (600, "10 分钟"),
+    (1800, "30 分钟"),
+];
+
 pub fn build(ctx: &Ctx) -> gtk::ScrolledWindow {
     let (scrolled, content) = widget::page();
 
     widget::pane_header(
         &content,
         "电源",
-        "空闲多久之后锁屏，以及电池状态。数值来自 dconf（idle-delay），\
-         改完立刻作用到正在运行的会话。",
+        "空闲之后锁屏、关屏幕，以及电池状态。两项独立：熄屏只是省电（碰键鼠就回来），\
+         锁屏才要密码。数值存在 dconf，改完立刻作用到正在运行的会话。",
     );
 
     let section = panes::section("power", "power").expect("catalog 与 panes 必须一致");
     let card = widget::section(&content, section.title_zh, section.description_zh);
     widget::int_presets_row(ctx, widget::key("power.idle-delay"), &card, IDLE_PRESETS);
+    // 熄屏：默认 0（从不）。DPMS 写失败时合成器会退回"画黑"，日志里写明原因。
+    widget::int_presets_row(ctx, widget::key("power.screen-blank-delay"), &card, BLANK_PRESETS);
 
     for (title, value) in battery_facts(Path::new("/sys/class/power_supply")) {
         card.append(&widget::info_row(&title, &value));

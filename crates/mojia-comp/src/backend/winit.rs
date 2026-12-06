@@ -171,6 +171,12 @@ impl BackendHandle for WinitHandle {
         }
     }
 
+    fn set_dpms(&self, _state: &mut Mojia, on: bool) {
+        // 嵌套后端做不到真熄屏（窗口是宿主的）。熄屏时 scene 不画东西 +
+        // 清屏色换成纯黑，观感上就是黑屏；碰键鼠立刻恢复。
+        info!(on, "嵌套后端没有 DPMS，只能画黑");
+    }
+
     fn compensate_transform(&self, transform: Transform) -> Transform {
         // **嵌套后端也要补偿**：它的 `Output` 一样挂 `Flipped180`（见下面的
         // `change_current_state`）。一开始我以为只有 DRM 需要，结果 Shell 一启动
@@ -462,14 +468,14 @@ pub fn init(
                                 custom,
                             );
 
+                            // 熄屏（嵌套后端做不到真 DPMS）→ 纯黑
+                            let clear = if state.screen_off {
+                                [0.0, 0.0, 0.0, 1.0]
+                            } else {
+                                CLEAR_COLOR
+                            };
                             damage_tracker
-                                .render_output(
-                                    renderer,
-                                    &mut framebuffer,
-                                    0,
-                                    &elements,
-                                    CLEAR_COLOR,
-                                )
+                                .render_output(renderer, &mut framebuffer, 0, &elements, clear)
                                 .is_ok()
                         }
                         Err(err) => {

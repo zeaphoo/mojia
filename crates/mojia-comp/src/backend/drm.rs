@@ -1129,6 +1129,51 @@ impl GammaController {
     }
 }
 
+/// 写 connector 的 `DPMS` 属性（= 真熄屏）。
+///
+/// ## 为什么自己写、不用 smithay
+///
+/// `DrmSurface` 把 CRTC/plane 包得很好，但**没有** DPMS 的接口（wlroots 有
+/// `wlr_output_set_dpms`）。我们走的是 legacy 提交路径（`drmModeSetCrtc`），
+/// 所以用同样是 legacy 的 `drmModeConnectorSetProperty` 改 `DPMS` 属性，
+/// 两边语义一致。
+///
+/// 属性名和取值都不是猜的：从内核报的 connector 属性表里按名字找 `DPMS`，
+/// 再按枚举名找 `On` / `Off` —— 不同驱动给的原始数值不一定一样。
+fn set_connector_dpms(
+    card: &Card,
+    connector: ConnectorHandle,
+    on: bool,
+) -> Result<(), String> {
+    use smithay::reexports::drm::control::{property, Device as _};
+
+    let props = card
+        .get_properties(connector)
+        .map_err(|err| format!("读 connector 属性失败：{err}"))?;
+    let wanted = if on { "On" } else { "Off" };
+    for (handle, _value) in props.iter() {
+        let info = card
+            .get_property(*handle)
+            .map_err(|err| format!("读属性 {handle:?} 失败：{err}"))?;
+        if info.name().to_bytes() != b"DPMS" {
+            continue;
+        }
+        let property::ValueType::Enum(values) = info.value_type() else {
+            return Err("DPMS 不是枚举属性（内核给的类型不对？）".into());
+        };
+        let (raws, names) = values.values();
+        for (raw, value) in raws.iter().zip(names.iter()) {
+            if value.name().to_bytes() == wanted.as_bytes() {
+                card.set_property(connector, *handle, *raw)
+                    .map_err(|err| format!("写 DPMS={wanted} 失败：{err}"))?;
+                return Ok(());
+            }
+        }
+        return Err(format!("DPMS 属性里没有取值 {wanted}"));
+    }
+    Err("这个 connector 没有 DPMS 属性".into())
+}
+
 /// 一个**正在被合成**的输出（一个 connector + 一个 CRTC + 一块 gbm_surface）。
 ///
 /// 拆出来是为了热插拔：显示器拔掉时把整个 `DrmOutput` drop 掉即可，
@@ -1139,6 +1184,10 @@ struct DrmOutput {
     output: smithay::output::Output,
     /// connector 名（`HDMI-A-1`），拔插时用它和 sysfs 对账
     connector: String,
+    /// 内核里这个连接器的 handle：写 `DPMS` 属性要用（`DrmSurface` 没暴露 DPMS）
+    connector_handle: ConnectorHandle,
+    /// 这块屏现在是熄屏状态（DPMS off）。熄屏期间不渲染、不提交 flip。
+    dpms_off: bool,
     size: (u16, u16),
     damage: smithay::backend::renderer::damage::OutputDamageTracker,
     /// 是否已经做过 modeset（之后一律 page_flip）
@@ -1303,6 +1352,8 @@ impl DrmRuntime {
             source,
             output,
             connector: info.connector.clone(),
+            connector_handle: info.connector_handle,
+            dpms_off: false,
             size: (width, height),
             damage,
             flipped: false,
@@ -1509,6 +1560,50 @@ impl DrmRuntime {
         crate::backend::snapshot_frame(&mut self.renderer, state, &output, size, path)
     }
 
+    /// 熄屏 / 亮屏：逐块屏写 `DPMS` 属性。
+    ///
+    /// 熄屏期间这块屏不再渲染、不再提交 flip（省电，也避免和 DPMS 抢 CRTC）。
+    /// 亮屏时把 `flipped` 清掉 —— 下一帧走完整的 modeset 而不是 page_flip，
+    /// 因为熄屏后 CRTC 状态已经被动过了。
+    fn set_dpms(&mut self, on: bool) {
+        let card = match self.control_fd.try_clone().map(Card) {
+            Ok(card) => card,
+            Err(err) => {
+                tracing::warn!(%err, "熄屏：dup fd 失败");
+                return;
+            }
+        };
+        for out in self.outputs.iter_mut() {
+            if out.dpms_off == !on {
+                continue;
+            }
+            match set_connector_dpms(&card, out.connector_handle, on) {
+                Ok(()) => {
+                    out.dpms_off = !on;
+                    if on {
+                        // 亮回来：下一帧必须重新 modeset（CRTC 状态被动过）
+                        out.flipped = false;
+                        out.pending_flip = false;
+                        out.held = None;
+                    }
+                    tracing::info!(
+                        connector = %out.connector,
+                        on,
+                        "DPMS 已切换"
+                    );
+                }
+                Err(err) => {
+                    // 写不了就明确说清：屏幕会保持原状（不是"关了但其实没关"）
+                    tracing::warn!(
+                        connector = %out.connector,
+                        %err,
+                        "DPMS 切换失败，屏幕保持原状"
+                    );
+                }
+            }
+        }
+    }
+
     /// 应用一批输出配置改动（`wlr-output-management` 的 `apply`）。
     ///
     /// 这里是我们**唯一**会真的动 KMS 模式的地方：
@@ -1713,8 +1808,9 @@ impl DrmRuntime {
         // 而 DRM 这边以前漏了：于是打开动画永远不结束——窗口一直按"92% 缩放的
         // target"渲染，每帧都算"还在动"，`needs_redraw` 一直为真。
         // 表现就是"整屏每帧重绘 + 界面一直像在动画里"，鼠标一动更明显（lag）。
-        // 动画推进每帧一次（不是每屏一次）；有动画就继续标脏
-        if state.tick_animations(std::time::Instant::now()) {
+        // 动画推进每帧一次（不是每屏一次）；有动画就继续标脏。
+        // 熄屏时不推进：否则动画会一直标脏，黑屏上还要每帧重绘。
+        if !state.screen_off && state.tick_animations(std::time::Instant::now()) {
             state.mark_dirty();
         }
 
@@ -1763,6 +1859,12 @@ impl DrmRuntime {
         let Some(out) = self.outputs.get_mut(index) else {
             return Ok(());
         };
+        // 真 DPMS off 了就别画：CRTC 不接受提交，画了也是白耗 GPU。
+        // 注意只判 `dpms_off`：嵌套后端 / DPMS 写失败时 `screen_off` 仍然要画一帧
+        // 全黑（scene 已经空、清屏色是纯黑），否则屏幕会停在最后一帧。
+        if out.dpms_off {
+            return Ok(());
+        }
         if out.pending_flip {
             return Ok(());
         }
@@ -1872,9 +1974,11 @@ impl DrmRuntime {
                 .renderer
                 .bind(&mut out.source.egl_surface)
                 .map_err(|err| format!("绑定 EGL 表面失败：{err}"))?;
+            // 熄屏时清屏色用纯黑（场景本身已经不画东西了）
+            let clear = if state.screen_off { [0.0, 0.0, 0.0, 1.0] } else { CLEAR_COLOR };
             let result = out
                 .damage
-                .render_output(&mut self.renderer, &mut target, age, &elements, CLEAR_COLOR)
+                .render_output(&mut self.renderer, &mut target, age, &elements, clear)
                 .map_err(|err| format!("渲染失败：{err}"))?;
             if let Some(damage) = result.damage {
                 for rect in damage {
@@ -2167,6 +2271,14 @@ impl crate::backend::BackendHandle for DrmHandle {
         let size = item.size_i32();
         let renderer = &mut runtime.renderer;
         crate::backend::capture_into_dmabuf(renderer, state, output, size, dmabuf)
+    }
+
+    fn set_dpms(&self, _state: &mut crate::state::Mojia, on: bool) {
+        let Ok(mut runtime) = self.runtime.try_borrow_mut() else {
+            tracing::warn!("熄屏时渲染器正忙，忽略这一次切换");
+            return;
+        };
+        runtime.set_dpms(on);
     }
 
     fn compensate_transform(&self, transform: smithay::utils::Transform) -> smithay::utils::Transform {
@@ -2467,6 +2579,8 @@ pub fn init(
             source,
             output: output.clone(),
             connector: target.connector.clone(),
+            connector_handle: target.connector_handle,
+            dpms_off: false,
             size: (width, height),
             damage,
             flipped: false,

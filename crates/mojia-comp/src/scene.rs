@@ -268,6 +268,15 @@ where
     let space = &state.space;
     let components = state;
 
+    // ---- 熄屏：什么都不画（只剩清屏色）----
+    //
+    // DRM 后端这里其实不会走到（`dpms_off` 直接不渲染），但嵌套后端和
+    // "DPMS 写失败退回"的路径要靠它 —— 否则屏幕会停在最后一帧，看起来
+    // 像卡住了而不是熄屏。
+    if state.screen_off {
+        return Vec::new();
+    }
+
     // ---- 0) 锁屏：只画锁屏界面，别的一概不画 ----
     //
     // 判据是 `state.locked`（合成器权威）而不是"有没有锁屏窗口"：锁屏进程崩了

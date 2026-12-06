@@ -208,6 +208,18 @@ pub struct Mojia {
     pub gamma_dirty: bool,
     /// 调试钩子 `MOJIA_SCREENSHOT_AFTER` 是否已经触发过（只触发一次）
     pub debug_screenshot_sent: bool,
+    /// 空闲多久熄屏（秒；`None` = 从不）。Shell 读 `org.mojia.wm screen-blank-delay` 下发。
+    ///
+    /// 和锁屏**独立**：锁屏是安全（要密码），熄屏是省电（碰一下鼠标就回来，
+    /// 没锁的话也不会问你密码）。
+    pub screen_blank_delay: Option<u32>,
+    /// 屏幕现在是黑的（DPMS off / 嵌套后端画黑）
+    pub screen_off: bool,
+    /// 什么时候锁的屏（锁屏期间的"最后活动"基准：熄屏计时要用）
+    pub locked_since: Option<Instant>,
+    /// 调试钩子 `MOJIA_SCREEN_OFF_TEST=<秒>`：到点强制熄屏、3 秒后自动亮回来
+    /// （只触发一次）。真机验证 DPMS 用，免得让人干等空闲超时。
+    pub debug_screen_off_done: bool,
     /// 最后一次收到输入的时间（空闲检测用）
     pub last_activity: Instant,
     // ---- 日常协议（见 handlers/protocols.rs）----
@@ -473,6 +485,10 @@ impl Mojia {
             night_light_gamma: false,
             gamma_dirty: true,
             debug_screenshot_sent: false,
+            screen_blank_delay: None,
+            screen_off: false,
+            locked_since: None,
+            debug_screen_off_done: false,
             last_activity: Instant::now(),
             idle_inhibit_manager: None,
             idle_notifier: None,

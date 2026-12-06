@@ -299,9 +299,12 @@ const POWER_SECTIONS: &[SectionDef] = &[SectionDef::new(
     "power",
     "空闲与电池",
     "Idle & Battery",
-    "自动锁屏读 org.gnome.desktop.session.idle-delay（Shell 订阅后下发给合成器）。\
-     息屏（DPMS）还要等合成器支持。",
-    "Auto-lock reads org.gnome.desktop.session.idle-delay. DPMS blanking awaits compositor support.",
+    "自动锁屏读 org.gnome.desktop.session.idle-delay（复用 GNOME 的键），熄屏读\
+     org.mojia.wm screen-blank-delay。两者都由 Shell 读、下发给合成器：锁屏要密码，\
+     熄屏只是关显示器（DPMS），碰键鼠就回来。",
+    "Auto-lock reuses org.gnome.desktop.session.idle-delay; blanking reads \
+     org.mojia.wm screen-blank-delay. Both are read by the shell and pushed to the \
+     compositor: locking asks for a password, blanking just cuts the display (DPMS).",
 )];
 
 const NOTIFICATIONS_SECTIONS: &[SectionDef] = &[SectionDef::new(

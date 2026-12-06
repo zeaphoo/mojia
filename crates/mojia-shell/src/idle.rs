@@ -55,3 +55,42 @@ pub fn watch_idle_delay(client: Client) {
         glib::ControlFlow::Continue
     });
 }
+
+const SCHEMA_WM: &str = "org.mojia.wm";
+const BLANK_KEY: &str = "screen-blank-delay";
+
+/// 跟踪"空闲多久熄屏"（`org.mojia.wm screen-blank-delay`，秒，0 = 从不）。
+///
+/// 和锁屏分开是因为它们是两件事：熄屏省电（碰键鼠就回来），锁屏安全（要密码）。
+/// 用户可以只要其中一个。
+pub fn watch_screen_blank(client: Client) {
+    let Some(schema) = gtk::gio::SettingsSchemaSource::default()
+        .and_then(|source| source.lookup(SCHEMA_WM, true))
+    else {
+        warn!("找不到 {SCHEMA_WM}，熄屏未启用");
+        client.request(&Request::SetScreenBlank { seconds: 0 });
+        return;
+    };
+    let settings = gtk::gio::Settings::new_full(&schema, None::<&gtk::gio::SettingsBackend>, None);
+
+    let push = {
+        let client = client.clone();
+        move |settings: &gtk::gio::Settings| {
+            let seconds = settings.uint(BLANK_KEY);
+            info!(seconds, "下发熄屏超时");
+            client.request(&Request::SetScreenBlank { seconds });
+        }
+    };
+
+    push(&settings);
+    let push_for_signal = push.clone();
+    settings.connect_changed(Some(BLANK_KEY), move |settings, _| {
+        push_for_signal(settings);
+    });
+
+    // gio::Settings 的信号需要它活着
+    crate::timers::forever(Duration::from_secs(3600), move || {
+        let _ = (&settings, &push);
+        glib::ControlFlow::Continue
+    });
+}

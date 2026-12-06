@@ -33,6 +33,10 @@ impl Mojia {
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
         // 任何输入都重置空闲计时（包括锁定期间的输入：锁屏里动鼠标不该算"我走了"）
         self.last_activity = std::time::Instant::now();
+        // 熄屏时碰任何键鼠都**立刻**亮回来（和 GNOME 一样，不用等空闲逻辑）
+        if self.screen_off {
+            self.set_screen_off(false);
+        }
         // 同时告诉 ext-idle-notify 的客户端"用户还在"
         self.notify_activity();
         match event {

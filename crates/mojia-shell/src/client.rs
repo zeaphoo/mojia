@@ -68,6 +68,8 @@ pub enum Request {
     Unlock,
     /// 空闲多少秒自动锁定（0 = 关闭）。Shell 读 gsettings 后下发。
     SetIdleTimeout { seconds: u32 },
+    /// 空闲多少秒熄屏（0 = 从不）。和锁屏独立：熄屏碰键鼠就回来。
+    SetScreenBlank { seconds: u32 },
     /// Dock 自动隐藏策略：never / intelligent / always
     SetDockAutohide { mode: String },
     /// 夜灯色温（K；0 = 关）。Shell 读 `org.mojia.wm` 后下发。

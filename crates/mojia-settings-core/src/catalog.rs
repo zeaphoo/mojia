@@ -266,6 +266,19 @@ static STATIC_KEYS: &[KeyDef] = &[
         "How many settings results the overview lists at most.",
         ["search", "limit", "results", "搜索", "上限", "条数"]
     ),
+    // ---- 电源 › 熄屏 ------------------------------------------------------
+    key_in!(
+        SCHEMA_WM,
+        "power.screen-blank-delay", "power", "power", "screen-blank-delay",
+        ValueType::Int { min: 0, max: 7200, step: 60 }, DefaultValue::Int(0),
+        &[AppliedBy::Comp, AppliedBy::Shell],
+        "熄屏", "Screen blank",
+        "空闲多久关掉显示器（DPMS）。和锁屏独立：熄屏碰一下键鼠就回来；\
+         0 = 从不。默认关着 —— 写屏失败时不会让人对着黑屏干等。",
+        "Turn the display off after this much idle time (DPMS). Independent from locking: \
+         any input wakes it. 0 = never, which is the default.",
+        ["blank", "dpms", "screen off", "display off", "power", "熄屏", "关屏", "黑屏", "省电"]
+    ),
     // ---- 显示器 › 排列与缩放 ----------------------------------------------
     key_in!(
         SCHEMA_WM,

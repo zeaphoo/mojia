@@ -3749,3 +3749,87 @@ comp 日志       → 显示器配置已应用 outputs=1
 org.mojia.wm` 可清。
 
 **没验的**：两块真实显示器各用不同分辨率/缩放。要真机。
+
+---
+
+## 80. 空闲熄屏（DPMS）
+
+多输出做完之后，"哪块屏该关"才有意义，所以这一件排在最后。
+
+### 80.1 熄屏 ≠ 锁屏
+
+| | 锁屏 | 熄屏 |
+|---|---|---|
+| 目的 | 安全（离开工位不让人看） | 省电（显示器别一直亮着） |
+| 回来时要什么 | **密码** | 碰一下键鼠 |
+| 键 | `org.gnome.desktop.session idle-delay`（复用 GNOME） | `org.mojia.wm screen-blank-delay` |
+
+两者独立，可以只要一个、也可以用不同的超时。默认熄屏是 **0（从不）** ——
+写屏失败时不该让人对着黑屏干等，用户自己开。
+
+### 80.2 DRM 侧：写 connector 的 `DPMS` 属性
+
+`DrmSurface` 把 CRTC/plane 包得很好，但**没有** DPMS 接口（wlroots 有
+`wlr_output_set_dpms`）。我们走的是 legacy 提交路径（`drmModeSetCrtc`），所以
+用同样是 legacy 的 `drmModeConnectorSetProperty` 改 `DPMS` 属性，语义一致。
+
+属性名和取值**不是猜的**：
+
+```rust
+props = card.get_properties(connector)      // 内核报的属性表
+info  = card.get_property(handle)           // 按名字找 "DPMS"
+values.values()                             // 按枚举名找 "On" / "Off"
+card.set_property(connector, handle, raw)   // 用内核给的原始数值写
+```
+
+不同驱动给的原始数值不一定一样，所以按**名字**匹配而不是写死数字。
+
+熄屏期间：这块屏**不渲染、不提交 flip**（CRTC 不接受提交，画了也白耗 GPU），
+动画也不推进。亮屏时把 `flipped` 清掉 —— 下一帧走完整 modeset 而不是 page_flip，
+因为熄屏后 CRTC 状态已经被动过了。
+
+写失败（驱动没这个属性 / ioctl 拒绝）→ 明确 warn，屏幕**保持原状**，绝不假装关了。
+
+### 80.3 嵌套后端：做不到真熄屏
+
+`winit` 后端没有 DPMS 可写，只能"画黑"：scene 在 `screen_off` 时返回空元素列表，
+清屏色换成纯黑，动画不推进 → 黑屏之后**不再重绘**（不然每帧都在画一张全黑图）。
+碰键鼠立刻恢复。日志里写明"嵌套后端没有 DPMS，只能画黑"，不假装。
+
+### 80.4 判定逻辑抽成纯函数
+
+`should_blank(idle, delay, inhibited, already_off)`：四个事实决定熄不熄。
+拆出来是因为"差一秒不熄、到点才熄""看视频时绝不熄""已经黑了别重复设"
+这三种边界**必须**能测，而不是靠人盯屏幕等一分钟。3 个单测覆盖。
+
+### 80.5 实测（xvfb，嵌套）
+
+```
+INFO mojia_shell::idle: 下发熄屏超时 seconds=60
+INFO mojia_comp::wm:    熄屏超时已设置 seconds=60
+INFO mojia_comp::wm:    调试钩子：强制熄屏
+INFO mojia_comp::wm:    屏幕电源 off=true
+INFO mojia_comp::backend::winit: 嵌套后端没有 DPMS，只能画黑 on=false
+INFO mojia_comp::wm:    调试钩子：强制亮屏
+INFO mojia_comp::wm:    屏幕电源 off=false
+```
+
+熄屏窗口内截一张整屏：整幅是清屏色、**没有任何窗口/面板**（确认场景真的空了）。
+
+### 80.6 真机怎么验：`scripts/dpms-check.sh`
+
+```sh
+# 在 Ctrl+Alt+F3 的文本 VT 上，以普通用户：
+cd ~/workspace/mojia && scripts/dpms-check.sh
+```
+
+它用 `MOJIA_SCREEN_OFF_TEST=<秒>` 起一次 DRM 会话（默认第 20 秒熄屏、第 23 秒亮回），
+然后从日志里读结论，输出 ASCII 的 PASS/FAIL：
+
+- `PASS DPMS off` / `PASS DPMS on`：属性真的写进去了
+- `FAIL ... reason: this connector has no DPMS property`：驱动不支持（例如 vkms）
+- `FAIL ... reason: 写 DPMS=Off 失败：...`：ioctl 被拒（权限/会话状态）
+
+看门狗设成"亮屏后 10 秒"，脚本自己结束，你回到原来的桌面。
+
+**没验的**：真机上的 DPMS（需要跑上面那条脚本）。

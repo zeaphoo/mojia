@@ -237,6 +237,7 @@ fn main() {
         let screenshot = screenshot::ScreenshotOverlay::new(app);
         portal::spawn_service();
         idle::watch_idle_delay(shell_client.clone());
+        idle::watch_screen_blank(shell_client.clone());
         keybindings::install(shell_client.clone());
         workspaces::watch(shell_client.clone());
         nightlight::watch(shell_client.clone());

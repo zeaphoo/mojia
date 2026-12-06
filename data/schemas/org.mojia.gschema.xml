@@ -259,6 +259,11 @@
       <default>2700</default>
       <summary>夜灯色温（K，越低越暖）</summary>
     </key>
+    <key name="screen-blank-delay" type="u">
+      <range min="0" max="7200"/>
+      <default>0</default>
+      <summary>空闲多久熄屏（秒；0 = 从不）</summary>
+    </key>
     <key name="display-monitors" type="s">
       <default>'*=auto,normal,1.0'</default>
       <summary>每块屏的分辨率/方向/缩放（`*` 是所有屏的默认值）</summary>

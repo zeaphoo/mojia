@@ -950,6 +950,13 @@ impl Mojia {
                 tracing::info!(dynamic, count, total = self.workspaces.count(), "工作区模式已设置");
                 self.publish_state();
             }
+            ipc::Request::SetScreenBlank { seconds } => {
+                self.screen_blank_delay = (seconds > 0).then_some(seconds);
+                tracing::info!(seconds, "熄屏超时已设置");
+                if self.screen_blank_delay.is_none() && self.screen_off {
+                    self.set_screen_off(false);
+                }
+            }
             ipc::Request::SetDisplayConfig { outputs } => {
                 self.apply_display_config(&outputs);
             }
@@ -1235,22 +1242,95 @@ impl Mojia {
     /// 注意：**锁屏时不重新锁**，而且把计时基准推开 —— 否则用户在锁屏界面
     /// 输密码输到一半，超时到了会再"锁"一次（看起来像闪一下）。
     pub fn check_idle(&mut self) {
-        let Some(timeout) = self.idle_timeout else {
-            return;
-        };
-        if self.locked {
-            self.last_activity = std::time::Instant::now();
-            return;
-        }
-        // 有客户端在抑制空闲（看视频/演示/游戏）就绝不动锁屏 —— 之前没有这条，
+        // 有客户端在抑制空闲（看视频/演示/游戏）就绝不动锁屏/熄屏 —— 之前没有这条，
         // 结果"看视频看到一半被锁屏"是必然会发生的。
         if self.idle_inhibited() {
             self.last_activity = std::time::Instant::now();
+            if self.screen_off {
+                self.set_screen_off(false);
+            }
             return;
         }
-        if self.last_activity.elapsed() >= timeout {
-            tracing::info!(?timeout, "空闲超时，自动锁定");
-            self.set_locked(true);
+
+        // 锁屏时把计时基准推开：否则用户在锁屏界面输密码输到一半会再"锁"一次。
+        // 但**熄屏照样要能触发** —— 锁屏后屏幕一直亮着是纯浪费电。
+        if self.locked {
+            let idle = self.lock_elapsed();
+            self.maybe_blank(idle);
+            self.last_activity = std::time::Instant::now();
+            return;
+        }
+
+        let idle = self.last_activity.elapsed();
+        if let Some(timeout) = self.idle_timeout {
+            if idle >= timeout {
+                tracing::info!(?timeout, "空闲超时，自动锁定");
+                self.set_locked(true);
+                // 锁屏后再走一次熄屏判定（可能两个超时是同一个值）
+                self.maybe_blank(idle);
+            }
+        }
+        self.maybe_blank(idle);
+    }
+
+    /// 空闲够久就熄屏（`screen_blank_delay` 为 `None` / 0 时什么都不做）。
+    fn maybe_blank(&mut self, idle: std::time::Duration) {
+        let inhibited = self.idle_inhibited();
+        if !should_blank(idle, self.screen_blank_delay, inhibited, self.screen_off) {
+            return;
+        }
+        tracing::info!(idle_secs = idle.as_secs(), "空闲超时，熄屏");
+        self.set_screen_off(true);
+    }
+
+    /// 屏幕黑了多久（锁屏期间用：锁定时刻就是"最后一次活动"）
+    fn lock_elapsed(&self) -> std::time::Duration {
+        self.locked_since
+            .map(|since| since.elapsed())
+            .unwrap_or_default()
+    }
+
+    /// 熄屏 / 亮屏。**幂等**：同一个状态重复调用什么都不做。
+    ///
+    /// - DRM：写 connector 的 `DPMS` 属性（真的关信号）
+    /// - 嵌套：做不到，只能让 scene 画黑（碰键鼠立刻恢复，本来就是测试后端）
+    pub fn set_screen_off(&mut self, off: bool) {
+        if self.screen_off == off {
+            return;
+        }
+        self.screen_off = off;
+        tracing::info!(off, "屏幕电源");
+        if let Some(backend) = self.backend.clone() {
+            backend.set_dpms(self, !off);
+        }
+        self.mark_dirty();
+    }
+
+    /// 调试钩子：`MOJIA_SCREEN_OFF_TEST=<秒>` → 到点熄屏，3 秒后自动亮回来。
+    ///
+    /// 为什么要它：真机验证 DPMS 得干等 `screen-blank-delay`（最短 1 分钟起步），
+    /// 而且"熄屏后动鼠标能不能亮回来"这一步没人愿意被锁在外面等。有了它，
+    /// `scripts/dpms-check.sh` 可以自己跑完并给结论。
+    pub fn debug_dpms_tick(&mut self) {
+        let Ok(spec) = std::env::var("MOJIA_SCREEN_OFF_TEST") else { return };
+        if self.debug_screen_off_done {
+            return;
+        }
+        let Ok(seconds) = spec.trim().parse::<u64>() else { return };
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let started = *START.get_or_init(std::time::Instant::now);
+        let elapsed = started.elapsed();
+
+        if !self.screen_off && elapsed >= std::time::Duration::from_secs(seconds) {
+            tracing::info!("调试钩子：强制熄屏");
+            self.set_screen_off(true);
+            // 熄屏后把"最后一次活动"往后推，免得空闲逻辑立刻又判定一次
+            self.last_activity = std::time::Instant::now();
+        } else if self.screen_off && elapsed >= std::time::Duration::from_secs(seconds + 3) {
+            tracing::info!("调试钩子：强制亮屏");
+            self.set_screen_off(false);
+            self.debug_screen_off_done = true;
+            self.last_activity = std::time::Instant::now();
         }
     }
 
@@ -1265,6 +1345,9 @@ impl Mojia {
             return;
         }
         self.locked = locked;
+        // 锁屏期间"最后活动"不是用户在打字，而是"刚锁上的那一刻"——
+        // 熄屏计时从这时算起，否则锁屏后一直不黑屏。
+        self.locked_since = locked.then(std::time::Instant::now);
         tracing::info!(locked, "锁定状态变化");
 
         if locked {
@@ -2001,6 +2084,19 @@ mod tests {
     }
 }
 
+/// 空闲判定：该不该熄屏（纯函数，单测用）。
+///
+/// 参数就四个事实：已经空闲多久、设定多少秒、有没有被抑制、现在是不是已经黑了。
+/// 把它从 `maybe_blank` 里拆出来，是因为"多等一秒就熄屏"这种边界**必须**能测，
+/// 而不是靠人盯着屏幕等一分钟。
+fn should_blank(idle: std::time::Duration, delay_secs: Option<u32>, inhibited: bool, already_off: bool) -> bool {
+    let Some(delay) = delay_secs else { return false };
+    if delay == 0 || inhibited || already_off {
+        return false;
+    }
+    idle >= std::time::Duration::from_secs(u64::from(delay))
+}
+
 /// 两块矩形的交集面积（0 = 不相交）
 fn intersection_area(a: &MjRect, b: &MjRect) -> i64 {
     let x0 = a.x.max(b.x);
@@ -2047,12 +2143,33 @@ fn pick_output_area(areas: &[MjRect], rect: MjRect, pointer: Option<(i32, i32)>)
 
 #[cfg(test)]
 mod multi_output_tests {
-    use super::{intersection_area, pick_output_area};
+    use super::{intersection_area, pick_output_area, should_blank};
     use mojia_geom::Rect as MjRect;
 
     /// 两块 1280×800 并排（扩展桌面），主输出扣掉面板 32px
     fn side_by_side() -> Vec<MjRect> {
         vec![MjRect::new(0, 32, 1280, 728), MjRect::new(1280, 0, 1280, 760)]
+    }
+
+    #[test]
+    fn blank_only_after_delay() {
+        use std::time::Duration;
+        // 没设置 / 设为 0 = 从不
+        assert!(!should_blank(Duration::from_secs(9999), None, false, false));
+        assert!(!should_blank(Duration::from_secs(9999), Some(0), false, false));
+        // 差一秒不熄，正好到点才熄
+        assert!(!should_blank(Duration::from_secs(59), Some(60), false, false));
+        assert!(should_blank(Duration::from_secs(60), Some(60), false, false));
+        assert!(should_blank(Duration::from_secs(61), Some(60), false, false));
+    }
+
+    #[test]
+    fn blank_respects_inhibit_and_already_off() {
+        use std::time::Duration;
+        // 看视频/演示时不熄屏
+        assert!(!should_blank(Duration::from_secs(9999), Some(60), true, false));
+        // 已经黑了就别重复设（`set_screen_off` 本身幂等，但别每秒打日志）
+        assert!(!should_blank(Duration::from_secs(9999), Some(60), false, true));
     }
 
     #[test]

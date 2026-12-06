@@ -118,6 +118,9 @@ pub enum Request {
     /// 设置空闲多久自动锁定（秒；0 = 关闭）。由 Shell 读 `org.gnome.desktop.session`
     /// 的 `idle-delay` 后下发 —— 配置的唯一真相在 gsettings（DR-4）。
     SetIdleTimeout { seconds: u32 },
+    /// 空闲多久**熄屏**（秒；0 = 从不）。Shell 读 `org.mojia.wm` 的
+    /// `screen-blank-delay` 后下发。和锁屏独立：锁屏是安全，熄屏是省电。
+    SetScreenBlank { seconds: u32 },
     /// 夜灯色温（K）。0 或 >= 6500 = 关。Shell 读 `org.mojia.wm` 后下发。
     SetNightLight { temperature: u32 },
     /// 指针/触控板设置。Shell 读 `org.gnome.desktop.peripherals.{mouse,touchpad}`
