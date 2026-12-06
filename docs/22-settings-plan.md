@@ -3519,3 +3519,93 @@ WARN 显示器配置应用失败 err=mojia-0 没有 1024x768 这个模式
 **没验的**：DRM 上的真 modeset（`use_mode`）和 90°/270° 旋转后画面是否正、
 坐标是否跟着转。这两件必须上真机（`wlr-randr`/设置中心都行），
 `docs/22 §74.4` 的清单里记着。
+
+---
+
+## 77. 多输出的地基：每块屏有自己的工作区
+
+### 77.1 为什么先做这个
+
+三条待办互相之间是**依赖**关系，不是一个批次：
+
+```
+多输出（输出模型）
+├── 空闲息屏 / DPMS      → 没有多输出只能"全部关掉"，有了才知道哪块屏该关
+├── 每屏独立设置          → display.* 现在只作用于主输出；多输出后是 outputs/<connector>/scale
+└── wlr-output-power     → 协议本身就是 per-output 的
+```
+
+所以顺序是先做"输出模型"，否则后面三件都要返工。
+
+### 77.2 模型层（`mojia-wm`）：窗口属于哪块屏
+
+以前只有一个 `work_area()`（取第一个输出）。现在：
+
+| 方法 | 语义 |
+|---|---|
+| `output_areas()` | 每块屏各自的工作区（几何 − layer 独占区 − 组件独占区） |
+| `work_area()` | **主输出**的工作区（布局类代码用：面板/Dock 放哪） |
+| `output_area_for(rect)` | 一个窗口该落进哪块屏：**交集面积最大** → 指针所在 → 主输出 |
+
+两个细节：
+
+1. **面板/Dock 只扣主输出**。Shell 只建一份组件，第二块屏若上下也各空一条，
+   看起来像 bug。所以 `component_reserved()` 只对主输出生效。
+2. **交集为 0 时跟着指针**。窗口在两块屏之间拖动时交集是 0，此时"跟指针走"
+   才符合直觉；指针也不在任何一块里（刚插拔完）就选最近的那块。
+
+`pick_output_area()` / `intersection_area()` 是纯函数，7 个单测覆盖：
+并排布局选屏、跨界取大面积、无交集退回指针、空输出列表。
+
+### 77.3 渲染层（`DrmRuntime`）：`Option<DrmOutput>` → `Vec<DrmOutput>`
+
+这是这次改动最大的一处：
+
+- **每块屏一个 `DrmOutput`**：自己的 gbm_surface、damage tracker、in-flight flip
+- `render()` 保留"每帧一次"的活（`frames_total`、窗口自检、gamma、动画推进、快照），
+  然后 `for index in 0..outputs.len()` 调 `render_output(state, index)`
+- 一块屏渲染失败**不拖死别的屏**（拔线瞬间那块 CRTC 没了）
+- **vblank 按 CRTC 找屏**（`out.surface.crtc() == crtc`），不再假设只有一块
+- 帧定时器的"上一次还没翻回来"改成 `outputs.iter().any(|o| o.pending_flip)`
+- 热插拔从"摘掉唯一输出/接上一个"改成**逐连接器对账**：谁断了摘谁，谁新插接谁
+- 新屏的位置 = **已有输出的最右边**（扩展桌面，不再镜像到 (0,0)）
+
+### 77.4 顺手修掉两个真 bug
+
+**（1）嵌套后端的桌面会上下颠倒**
+
+`display.*` 接线（§76）之后，Shell 一启动就下发 `display-transform=normal`。
+当时 `winit::compensate_transform` 是恒等（我以为翻转补偿只有 DRM 需要），
+结果内部方向被改成 `Normal`，嵌套会话整个桌面倒过来。
+
+根因：`Flipped180` 不是"DRM 专属"——**两个后端的 `Output` 都挂 `Flipped180`**
+（`winit.rs` 的 `change_current_state` 里写死的）。所以补偿必须两个后端都做。
+
+**（2）多输出时截图会截错屏**
+
+`capture_region()` 以前只有 `region` 参数，而 `wlr-screencopy` 的区域是
+**输出内部坐标**。有两块屏时，(0,0) 属于第一块，想让二号屏截图就会去截一号屏。
+
+现在接口带上 `output`：`capture_region(state, output, region, include_cursor)`，
+DRM 侧按 `Output` 找到对应 `DrmOutput`、并把它自己的 EGL surface 设为 current
+（`prepare_capture_context_for(index)`）。`wlr-screencopy` / `ext-image-copy-capture`
+两条路都改了。
+
+### 77.5 单屏回归（xvfb）
+
+```
+[0] mojia-0 enabled=true pos=(0, 0) transform=normal scale=1.00
+快照：面板在顶部、Dock 在底部（方向正确）
+截图回归：15021 字节 PNG，内容正常
+渲染顺序自检：4 帧，两条绘制路径逐字节一致
+```
+
+### 77.6 还没做的（下一步按依赖排）
+
+1. **第二块屏上的 Shell 组件**：现在面板/Dock 只在主输出；第二块屏没有面板
+   （可以接受，但要在文档里说清，别让人以为是 bug）
+2. **每屏独立设置**：`display.*` 三个键升级成 `outputs/<connector>/…`（要先把
+   gsettings 的 relocatable schema 设计好）
+3. **空闲息屏 / DPMS**：多输出之后才能"哪块屏该关"；DRM 侧要写 connector 的
+   `DPMS` 属性（`DrmSurface` 没暴露，得自己用 drm crate 设）
+4. 真机验证：拔插第二块屏、`wlr-randr` 排左右顺序

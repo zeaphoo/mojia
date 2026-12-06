@@ -101,9 +101,12 @@ impl BackendHandle for WinitHandle {
     fn capture_region(
         &self,
         state: &mut Mojia,
+        output: &smithay::output::Output,
         region: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
         include_cursor: bool,
     ) -> Result<crate::backend::CaptureFrame, String> {
+        // 嵌套后端只有一块屏：`output` 参数用不上，但保留签名一致
+        let _ = output;
         let mut backend_ref = self
             .0
             .try_borrow_mut()
@@ -136,9 +139,11 @@ impl BackendHandle for WinitHandle {
     fn capture_region_to_dmabuf(
         &self,
         state: &mut Mojia,
+        output: &smithay::output::Output,
         _region: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
         dmabuf: &Dmabuf,
     ) -> Result<(), String> {
+        let _ = output;
         let mut backend_ref = self
             .0
             .try_borrow_mut()
@@ -167,8 +172,12 @@ impl BackendHandle for WinitHandle {
     }
 
     fn compensate_transform(&self, transform: Transform) -> Transform {
-        // 嵌套后端没有那个"GL 帧缓冲上下颠倒"的问题，不需要补偿
-        transform
+        // **嵌套后端也要补偿**：它的 `Output` 一样挂 `Flipped180`（见下面的
+        // `change_current_state`）。一开始我以为只有 DRM 需要，结果 Shell 一启动
+        // 就把 `display-transform=normal` 推下来 —— 内部方向被改成 Normal，
+        // 整个桌面在嵌套会话里上下颠倒。教训：这类"渲染约定"和后端无关，
+        // 两个后端必须走同一条换算。
+        crate::backend::flip_compose(transform)
     }
 
     fn apply_output_changes(
@@ -195,7 +204,12 @@ impl BackendHandle for WinitHandle {
             }
             let location = output.current_location();
             let position = change.position.unwrap_or((location.x, location.y));
-            let transform = change.transform.unwrap_or_else(|| output.current_transform());
+            // 用户方向 → 内部方向（和 DRM 一样要复合一层翻转）
+            let transform = crate::backend::flip_compose(
+                change
+                    .transform
+                    .unwrap_or_else(|| crate::backend::flip_compose(output.current_transform())),
+            );
             let scale = change
                 .scale
                 .map(OutputScale::Fractional)

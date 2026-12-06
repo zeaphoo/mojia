@@ -56,9 +56,13 @@ pub trait BackendHandle {
     ///
     /// `include_cursor`：`wlr-screencopy` 的 `overlay_cursor` 位。`grim` 默认不带，
     /// GNOME 的截图也不带 —— 截出来的图里有个冻住的光标是"这张图过期了"的错觉。
+    ///
+    /// `output`：截哪块屏（多输出时**必须**按名字挑，不能默认第一块）；
+    /// `region` 是**这块输出内部的逻辑坐标**（`wlr-screencopy` 的语义就是这样）。
     fn capture_region(
         &self,
         state: &mut crate::state::Mojia,
+        output: &smithay::output::Output,
         region: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
         include_cursor: bool,
     ) -> Result<CaptureFrame, String>;
@@ -67,6 +71,7 @@ pub trait BackendHandle {
     fn capture_region_to_dmabuf(
         &self,
         state: &mut crate::state::Mojia,
+        output: &smithay::output::Output,
         region: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
         dmabuf: &Dmabuf,
     ) -> Result<(), String>;

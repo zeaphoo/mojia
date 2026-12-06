@@ -1169,17 +1169,20 @@ impl DrmOutput {
 
 /// 合成器本体（一台 GPU 一个）。
 ///
-/// 目前同一时刻只用**一个**输出：我们的窗口管理（`mojia-wm`）还是单输出模型
-/// （`work_area()` 取第一个输出），多输出要先设计"窗口属于哪个输出"。
-/// 但结构上已经是 `Option<DrmOutput>` —— 拔掉显示器就是 `None`，
-/// 插回来再建一个，而不是让整个合成器卡死。
+/// 支持**多输出扩展桌面**（不是镜像）：每块屏一个 `DrmOutput`、各自一块
+/// gbm_surface、各自的 damage tracker 与页翻转。"窗口属于哪个输出"由
+/// `mojia_wm` 的 `output_area_for()` 决定（交集面积最大的那块屏）。
 struct DrmRuntime {
     renderer: GlesRenderer,
     gbm: GbmDevice<Arc<OwnedFd>>,
     drm: smithay::backend::drm::DrmDevice,
     /// 只用来读 connector 列表（热插拔对账）
     control_fd: Arc<OwnedFd>,
-    output: Option<DrmOutput>,
+    /// 正在被合成的输出（**可以有多块屏**：扩展桌面，不是镜像）。
+    ///
+    /// 拔掉显示器就从这里摘掉一个，插上就 push 一个；一块都没有时是空 vec
+    /// （不是 `None` —— 早期版本用 `Option`，多输出的第一个坑就是这个类型）。
+    outputs: Vec<DrmOutput>,
     /// damage 跟踪用的 buffer age（0 = 每帧整屏重绘）
     damage_age: usize,
     /// 上一次报错的时间（同一类错误 2 秒内只打一次）
@@ -1222,10 +1225,20 @@ impl DrmRuntime {
             .create_surface(crtc, mode, &[info.connector_handle])
             .map_err(|err| format!("create_surface 失败：{err}"))?;
 
-        // 输出放在 `space` 的哪里：目前只支持一个输出，插上第二个会**镜像**到
-        // 同一个位置（(0,0)）—— 叠加显示同一幅画面。真正的"扩展桌面"要等
-        // 窗口管理支持多输出（见 `DrmRuntime` 的注释）。
-        let position = (0, 0);
+        // 输出放在 `space` 的哪里：**排在最右边**（扩展桌面）。
+        //
+        // 以前是固定 (0,0)，第二块屏就变成镜像 —— 两块屏叠在一起显示同一幅画面。
+        // 现在按"已有输出的最右边缘"往后排：插上第二块屏 = 桌面变宽。
+        // 想改排列顺序/位置，用 `wlr-randr`（`zwlr_output_manager_v1` 支持 set_position）。
+        let position = self
+            .outputs
+            .iter()
+            .filter_map(|out| {
+                let geo = state.space.output_geometry(&out.output)?;
+                Some((geo.loc.x + geo.size.w, geo.loc.y))
+            })
+            .max_by_key(|(x, _)| *x)
+            .unwrap_or((0, 0));
 
         let output_mode = OutputMode {
             size: smithay::utils::Size::from((i32::from(width), i32::from(height))),
@@ -1278,7 +1291,14 @@ impl DrmRuntime {
             "输出已接管并映射到 space"
         );
 
-        self.output = Some(DrmOutput {
+        // 已经有一块屏在跑时，把**新**屏报清楚位置（排查"窗口跑到屏幕外"很有用）
+        let total: i32 = self
+            .outputs
+            .iter()
+            .filter_map(|out| state.space.output_geometry(&out.output))
+            .map(|geo| geo.size.w)
+            .sum();
+        self.outputs.push(DrmOutput {
             surface,
             source,
             output,
@@ -1293,15 +1313,27 @@ impl DrmRuntime {
             last_vblank: None,
             held: None,
         });
+        if !self.outputs.is_empty() {
+            info!(
+                outputs = self.outputs.len(),
+                position_x = position.0,
+                desktop_width = total + i32::from(width),
+                "多输出：桌面已加宽"
+            );
+        }
         Ok(())
     }
 
-    /// 把当前输出摘掉（显示器拔了 / VT 不再给我们这个 CRTC）。
-    fn detach_output(&mut self, state: &mut crate::state::Mojia, why: &str) {
-        let Some(out) = self.output.take() else { return };
+    /// 摘掉一个输出（显示器拔了 / VT 不再给我们这个 CRTC）。
+    fn detach_output(&mut self, state: &mut crate::state::Mojia, connector: &str, why: &str) {
+        let Some(index) = self.outputs.iter().position(|out| out.connector == connector) else {
+            return;
+        };
+        let out = self.outputs.remove(index);
         warn!(
             connector = %out.connector,
             reason = why,
+            remaining = self.outputs.len(),
             "输出已摘除"
         );
         state.space.unmap_output(&out.output);
@@ -1323,30 +1355,45 @@ impl DrmRuntime {
         };
         let connectors = read_outputs(&card);
 
-        // 1) 现在的输出还在不在？
-        if let Some(out) = self.output.as_ref() {
-            let alive = connectors.iter().any(|info| {
-                info.connector == out.connector && info.connected && info.mode.is_some()
-            });
+        let usable = |info: &OutputInfo| {
+            info.connected && info.crtc_handle.is_some() && info.mode.is_some()
+        };
+
+        // 1) 已经接上的输出还有没有活着？逐块检查（多屏时可能只拔了一块）
+        let attached: Vec<String> = self.outputs.iter().map(|out| out.connector.clone()).collect();
+        for connector in attached {
+            let alive = connectors
+                .iter()
+                .any(|info| info.connector == connector && usable(info));
             if !alive {
-                self.detach_output(state, "connector 断开");
+                self.detach_output(state, &connector, "connector 断开");
             }
         }
 
-        // 2) 没有输出就挑一个接上
-        if self.output.is_none() {
-            let candidate = connectors
-                .iter()
-                .find(|info| info.connected && info.crtc_handle.is_some() && info.mode.is_some())
-                .cloned();
-            match candidate {
-                Some(info) => match self.attach_output(state, &info, paused) {
-                    Ok(()) => info!(connector = %info.connector, "热插拔：接上新输出"),
-                    Err(err) => tracing::error!(connector = %info.connector, %err, "热插拔：接管输出失败"),
-                },
-                None => info!("热插拔：当前没有可用输出（等显示器插上）"),
+        // 2) 还没接上的连接器逐个接（**不再只接一个**：两块屏都要接管）
+        let mut attached_now: Vec<String> =
+            self.outputs.iter().map(|out| out.connector.clone()).collect();
+        for info in connectors.iter().filter(|info| usable(info)) {
+            if attached_now.iter().any(|name| name == &info.connector) {
+                continue;
+            }
+            match self.attach_output(state, info, paused.clone()) {
+                Ok(()) => {
+                    info!(connector = %info.connector, outputs = self.outputs.len(), "热插拔：接上新输出");
+                    attached_now.push(info.connector.clone());
+                }
+                Err(err) => {
+                    tracing::error!(connector = %info.connector, %err, "热插拔：接管输出失败")
+                }
             }
         }
+        if self.outputs.is_empty() {
+            info!("热插拔：当前没有可用输出（等显示器插上）");
+        }
+
+        // 3) 工作区几何变了（多了一块屏）：吸附/最大化窗口要按各屏重算
+        state.refresh_work_area();
+        state.mark_dirty();
 
         // 绑定着 wlr-output-management 的客户端（wdisplays / 设置中心）要跟着变：
         // 拔掉的头发 `finished`，新插上的建头，然后发新 serial
@@ -1430,7 +1477,12 @@ impl DrmRuntime {
     /// 离屏渲染（创建纹理 / 上传 / 读回）都要求 current context 是我们自己的 ——
     /// 上一帧 `finish()` 的 cleanup 会切成 surfaceless（§42/§43）。
     fn prepare_capture_context(&mut self) -> Result<(), String> {
-        let Some(out) = self.output.as_ref() else {
+        self.prepare_capture_context_for(0)
+    }
+
+    /// 把 EGL context 切到第 `index` 块屏的 surface 上（离屏渲染之前必须做）。
+    fn prepare_capture_context_for(&mut self, index: usize) -> Result<(), String> {
+        let Some(out) = self.outputs.get(index) else {
             return Err("没有输出（显示器拔了？）".into());
         };
         // SAFETY: 主线程独占这个 context
@@ -1449,7 +1501,7 @@ impl DrmRuntime {
         path: &std::path::Path,
     ) -> Result<(), String> {
         self.prepare_capture_context()?;
-        let Some(out) = self.output.as_ref() else {
+        let Some(out) = self.outputs.first() else {
             return Err("没有输出（显示器拔了？）".into());
         };
         let output = out.output.clone();
@@ -1481,13 +1533,30 @@ impl DrmRuntime {
             .map_err(|err| format!("dup fd 失败：{err}"))?;
         let connectors = read_outputs(&card);
 
-        let Some(mut out) = self.output.take() else {
+        if self.outputs.is_empty() {
             return Err("没有输出（显示器拔了？）".into());
-        };
-        let result = self.apply_to_output(state, &mut out, changes, &connectors);
-        // 无论成败都装回去：输出丢了就什么都没了
-        self.output = Some(out);
-        result
+        }
+
+        // 逐块屏处理：每块都**先取出、改完再放回**（改模式要同时借 renderer）
+        let mut errors: Vec<String> = Vec::new();
+        for index in 0..self.outputs.len() {
+            let mut out = self.outputs.remove(index);
+            let result = self.apply_to_output(state, &mut out, changes, &connectors);
+            let connector = out.connector.clone();
+            self.outputs.insert(index, out);
+            if let Err(err) = result {
+                // 别人家屏的改动不该让"我们这块"也失败：记下来继续处理剩下的
+                if err.starts_with("没有这个名字的输出") {
+                    continue;
+                }
+                errors.push(format!("{connector}: {err}"));
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
     }
 
     fn apply_to_output(
@@ -1499,14 +1568,17 @@ impl DrmRuntime {
     ) -> Result<(), String> {
         use smithay::output::{Mode as OutputMode, Scale as OutputScale};
 
-        for change in changes {
-            if change.output_name != out.output.name() {
-                // 单输出模型：别的名字的改动落不了地，明确报错而不是假装成功
-                return Err(format!(
-                    "这个后端现在只驱动一个输出，改不了 {}",
-                    change.output_name
-                ));
-            }
+        // 只挑**点名这块屏**的改动；别的屏的由别人处理。
+        // （`output_name` 是 `Output::name()`，先精确比，再按连接器后缀比 —— 客户端
+        //  从 `zwlr_output_head_v1.name` 拿到的是连接器名，和 `Output::name()`
+        //  差一个 `mojia-drm-` 前缀。）
+        let mine = out.output.name();
+        let my_connector = out.connector.clone();
+        for change in changes.iter().filter(|change| {
+            change.output_name == mine
+                || change.output_name == my_connector
+                || mine.ends_with(&format!("-{}", change.output_name))
+        }) {
             if !change.enabled {
                 return Err("拒绝关掉唯一的输出（会黑屏且无法用键盘恢复）".into());
             }
@@ -1609,23 +1681,11 @@ impl DrmRuntime {
 impl DrmRuntime {
     /// 渲染一帧并把它翻上屏。
     fn render(&mut self, state: &mut crate::state::Mojia) -> Result<(), String> {
-        use smithay::{
-            backend::{
-                allocator::dmabuf::AsDmabuf,
-                renderer::{element::AsRenderElements, Bind},
-            },
-            utils::{Physical, Rectangle, Scale, Size, Transform},
-        };
-
-        // 会话被挂起（VT 切走）时什么都不画
-        if self
-            .output
-            .as_ref()
-            .map(|out| out.source.is_paused())
-            .unwrap_or(true)
-        {
+        // 一块屏都没有（显示器全拔了）就什么都不画
+        if self.outputs.is_empty() {
             return Ok(());
         }
+
         self.frames_total += 1;
         // 窗口自检（周期性）放在拿 `out` 之前：它要 &mut self，和 out 的借用冲突
         self.audit_windows(state);
@@ -1653,7 +1713,10 @@ impl DrmRuntime {
         // 而 DRM 这边以前漏了：于是打开动画永远不结束——窗口一直按"92% 缩放的
         // target"渲染，每帧都算"还在动"，`needs_redraw` 一直为真。
         // 表现就是"整屏每帧重绘 + 界面一直像在动画里"，鼠标一动更明显（lag）。
-        let animating = state.tick_animations(std::time::Instant::now());
+        // 动画推进每帧一次（不是每屏一次）；有动画就继续标脏
+        if state.tick_animations(std::time::Instant::now()) {
+            state.mark_dirty();
+        }
 
         // 快照：自己看帧，别让用户描述屏幕
         if let Some(path) = crate::backend::snapshot_path(self.frames_total) {
@@ -1665,7 +1728,39 @@ impl DrmRuntime {
         // **一次只能有一个 in-flight flip**：上一次的 vblank 还没来就再提交，
         // KMS 会直接返回 EBUSY（实测日志里刷满 "Device or resource busy"，
         // 屏幕停在旧帧上——看起来就是"点了没反应、窗口不出现"）。
-        let Some(out) = self.output.as_mut() else {
+
+        // ---- 多输出：每块屏各自渲染、各自页翻转 ----
+        //
+        // 每块屏有自己的 gbm_surface / damage tracker / in-flight flip，互不影响。
+        // 一块屏出错（例如拔线瞬间 CRTC 没了）不该拖死别的屏。
+        for index in 0..self.outputs.len() {
+            if let Err(err) = self.render_output(state, index) {
+                tracing::warn!(index, %err, "渲染这块输出失败");
+            }
+        }
+        Ok(())
+    }
+
+    /// 渲染**一块**输出并翻上屏。
+    fn render_output(&mut self, state: &mut crate::state::Mojia, index: usize) -> Result<(), String> {
+        use smithay::{
+            backend::{
+                allocator::dmabuf::AsDmabuf,
+                renderer::{element::AsRenderElements, Bind},
+            },
+            utils::{Physical, Rectangle, Scale, Size, Transform},
+        };
+
+        // 会话被挂起（VT 切走）时这块屏什么都不画
+        if self
+            .outputs
+            .get(index)
+            .map(|out| out.source.is_paused())
+            .unwrap_or(true)
+        {
+            return Ok(());
+        }
+        let Some(out) = self.outputs.get_mut(index) else {
             return Ok(());
         };
         if out.pending_flip {
@@ -1919,10 +2014,6 @@ impl DrmRuntime {
             }
         }
 
-        if animating {
-            state.mark_dirty();
-        }
-
         out.pending_flip = true;
         out.frames += 1;
         if out.flipped {
@@ -2029,6 +2120,7 @@ impl crate::backend::BackendHandle for DrmHandle {
     fn capture_region(
         &self,
         state: &mut crate::state::Mojia,
+        output: &smithay::output::Output,
         region: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
         include_cursor: bool,
     ) -> Result<crate::backend::CaptureFrame, String> {
@@ -2037,18 +2129,25 @@ impl crate::backend::BackendHandle for DrmHandle {
             .runtime
             .try_borrow_mut()
             .map_err(|_| "渲染器正忙（稍后重试）".to_string())?;
-        runtime.prepare_capture_context()?;
-        let (output, size) = match runtime.output.as_ref() {
-            Some(out) => (out.output.clone(), out.size_i32()),
-            None => return Err("没有输出（显示器拔了？）".into()),
+        // 多输出：**按名字**挑屏（区域坐标是这块屏内部的，不能拿全局坐标去猜）
+        let index = runtime
+            .outputs
+            .iter()
+            .position(|item| &item.output == output)
+            .ok_or_else(|| format!("没有这块输出：{}", output.name()))?;
+        runtime.prepare_capture_context_for(index)?;
+        let Some(item) = runtime.outputs.get(index) else {
+            return Err("没有输出（显示器拔了？）".into());
         };
+        let size = item.size_i32();
         let renderer = &mut runtime.renderer;
-        crate::backend::capture_region_frame(renderer, state, &output, size, region, include_cursor)
+        crate::backend::capture_region_frame(renderer, state, output, size, region, include_cursor)
     }
 
     fn capture_region_to_dmabuf(
         &self,
         state: &mut crate::state::Mojia,
+        output: &smithay::output::Output,
         _region: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
         dmabuf: &smithay::backend::allocator::dmabuf::Dmabuf,
     ) -> Result<(), String> {
@@ -2056,13 +2155,18 @@ impl crate::backend::BackendHandle for DrmHandle {
             .runtime
             .try_borrow_mut()
             .map_err(|_| "渲染器正忙（稍后重试）".to_string())?;
-        runtime.prepare_capture_context()?;
-        let (output, size) = match runtime.output.as_ref() {
-            Some(out) => (out.output.clone(), out.size_i32()),
-            None => return Err("没有输出（显示器拔了？）".into()),
+        let index = runtime
+            .outputs
+            .iter()
+            .position(|item| &item.output == output)
+            .ok_or_else(|| format!("没有这块输出：{}", output.name()))?;
+        runtime.prepare_capture_context_for(index)?;
+        let Some(item) = runtime.outputs.get(index) else {
+            return Err("没有输出（显示器拔了？）".into());
         };
+        let size = item.size_i32();
         let renderer = &mut runtime.renderer;
-        crate::backend::capture_into_dmabuf(renderer, state, &output, size, dmabuf)
+        crate::backend::capture_into_dmabuf(renderer, state, output, size, dmabuf)
     }
 
     fn compensate_transform(&self, transform: smithay::utils::Transform) -> smithay::utils::Transform {
@@ -2358,7 +2462,7 @@ pub fn init(
         drm: drm_device,
         control_fd: fd_for_control,
         // 首次接管：直接装好（热插拔走 `attach_output`，两条路共用同一段代码）
-        output: Some(DrmOutput {
+        outputs: vec![DrmOutput {
             surface,
             source,
             output: output.clone(),
@@ -2372,7 +2476,7 @@ pub fn init(
             pending_flip: false,
             last_vblank: None,
             held: None,
-        }),
+        }],
         // 默认 **0**（每帧整屏重画）。`age=N` 的语义是"这块 buffer 上一次被写是
         // N 帧前"，而我们用的是 gbm_surface 自己的 buffer 池，NVIDIA 的 EGL 会
         // 分配不止 2 块——写死 2 会漏画，屏幕上就是**光标拖影**（实测过）。
@@ -2420,12 +2524,7 @@ pub fn init(
             if let Ok(mut runtime) = for_frames_timer.try_borrow_mut() {
                 // **上一次页翻转还没回来就别抢着画**：这时不消费脏标记，
                 // 等 vblank 到了下一 tick 再画。
-                if runtime
-                    .output
-                    .as_ref()
-                    .map(|out| out.pending_flip)
-                    .unwrap_or(false)
-                {
+                if runtime.outputs.iter().any(|out| out.pending_flip) {
                     return again;
                 }
                 // **必须消费掉脏标记**。以前漏了这一行，`needs_redraw` 永远是 true
@@ -2464,21 +2563,20 @@ pub fn init(
                     };
                     {
                         let now = std::time::Instant::now();
-                        if let Some(out) = runtime.output.as_mut() {
-                            if out.surface.crtc() != crtc {
-                                // 不是我们正在用的那个 CRTC（比如刚拔掉的输出）：
-                                // 忽略，别去清别人的 in-flight 标记
-                                return;
-                            }
-                            out.pending_flip = false;
-                            if let Some(last) = out.last_vblank {
-                                out.stats.vblank_ms += now.duration_since(last).as_millis();
-                                out.stats.vblanks += 1;
-                            }
-                            out.last_vblank = Some(now);
-                        } else {
+                        // 多输出：vblank 是按 CRTC 来的，找到对应那块屏清标记
+                        let Some(out) =
+                            runtime.outputs.iter_mut().find(|out| out.surface.crtc() == crtc)
+                        else {
+                            // 刚拔掉的输出（或者不是我们用的 CRTC）：忽略，
+                            // 别去清别人的 in-flight 标记
                             return;
+                        };
+                        out.pending_flip = false;
+                        if let Some(last) = out.last_vblank {
+                            out.stats.vblank_ms += now.duration_since(last).as_millis();
+                            out.stats.vblanks += 1;
                         }
+                        out.last_vblank = Some(now);
                     }
                     if !state.needs_redraw {
                         return;

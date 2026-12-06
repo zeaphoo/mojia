@@ -46,6 +46,8 @@ pub struct FrameData {
     pub output_size: smithay::utils::Size<i32, Logical>,
     /// `overlay_cursor`：要不要把光标烤进图里（协议里客户端说了算）
     pub include_cursor: bool,
+    /// 截哪块屏。**多输出时区域坐标是这块屏内部的**，所以必须把屏一起带上。
+    pub output: Output,
 }
 
 impl FrameData {
@@ -155,6 +157,7 @@ fn create_frame(
             region,
             output_size: geo.size,
             include_cursor,
+            output: output.clone(),
         },
     );
 
@@ -223,7 +226,7 @@ fn capture_into(
             return Err("dmabuf 目前只支持整输出截图（区域截图请用 shm）".into());
         }
         let dmabuf = dmabuf.clone();
-        backend.capture_region_to_dmabuf(state, data.region, &dmabuf)?;
+        backend.capture_region_to_dmabuf(state, &data.output, data.region, &dmabuf)?;
         let elapsed = state.start_time.elapsed();
         let secs = elapsed.as_secs();
         frame.flags(zwlr_screencopy_frame_v1::Flags::empty());
@@ -237,7 +240,7 @@ fn capture_into(
     }
 
     // 后端可能正好在渲染（借用冲突），这时候失败让客户端重试即可
-    let capture = backend.capture_region(state, data.region, data.include_cursor)?;
+    let capture = backend.capture_region(state, &data.output, data.region, data.include_cursor)?;
 
     // 时间戳：协议要 CLOCK_MONOTONIC 的秒 + 纳秒；用进程启动以来的时间近似
     let elapsed = state.start_time.elapsed();

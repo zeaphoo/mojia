@@ -338,8 +338,10 @@ impl Mojia {
     // ---------------------------------------------------------------- 吸附
 
     pub fn snap_window(&mut self, id: WindowId, zone: SnapZone) {
-        // 用工作区（扣掉面板/Dock 的独占区）而不是整个输出
-        let mut output = self.work_area();
+        // 用**这个窗口所在那块屏**的工作区（扣掉面板/Dock 的独占区）。
+        // 以前这里一律用主输出：多屏时在二号屏上最大化，窗口会跳到一号屏。
+        let own_rect = self.entry(id).map(|entry| entry.managed.rect).unwrap_or_default();
+        let mut output = self.output_area_for(own_rect);
 
         // X11 窗口的标题栏是我们画的（在客户区上方）：吸附时给它留出这一条，
         // 否则最大化后标题栏会跑到工作区外面、看不见也点不到。
@@ -672,37 +674,60 @@ impl Mojia {
 impl Mojia {
     // ---------------------------------------------------------------- 工作区几何
 
-    /// 工作区 = 输出减去所有 layer surface 的独占区（面板、Dock）。
-    pub fn work_area(&self) -> MjRect {
+    /// 每个输出各自的工作区 = 输出几何 − 该输出上 layer surface 的独占区 − 组件独占区。
+    ///
+    /// **多输出的地基**。以前只有 `work_area()`（取第一个输出），于是：
+    /// 插第二块屏只能镜像（因为"窗口该去哪个工作区"没有答案）。
+    ///
+    /// 返回的顺序就是 `space.outputs()` 的顺序（第一个是主输出）。
+    pub fn output_areas(&self) -> Vec<(smithay::output::Output, MjRect)> {
         use smithay::desktop::layer_map_for_output;
 
-        let Some(output) = self.space.outputs().next().cloned() else {
-            return MjRect::new(0, 0, 1280, 800);
-        };
-        let Some(geometry) = self.space.output_geometry(&output) else {
-            return MjRect::new(0, 0, 1280, 800);
-        };
-
-        // 注意：non_exclusive_zone 是相对输出的坐标
-        let zone = {
-            let map = layer_map_for_output(&output);
-            map.non_exclusive_zone()
-        };
-
-        // layer surface 的独占区（如果将来接入 layer-shell 客户端）
-        let mut x = geometry.loc.x + zone.loc.x;
-        let mut y = geometry.loc.y + zone.loc.y;
-        let mut w = zone.size.w.max(1);
-        let mut h = zone.size.h.max(1);
-
-        // 我们自己 Shell 的组件（面板 / Dock）
+        let primary = self.space.outputs().next().cloned();
+        // 面板/Dock 只有**一份**（Shell 只在一号屏上建），所以只扣主输出的高度。
+        // 别的屏吃满整块 —— 否则第二块屏上下各空一条，看起来像 bug。
         let (top, bottom) = self.component_reserved();
-        y += top;
-        h -= top + bottom;
-        let _ = &mut x;
-        let _ = &mut w;
 
-        MjRect::new(x, y, w.max(1), h.max(1))
+        self.space
+            .outputs()
+            .filter_map(|output| {
+                let geometry = self.space.output_geometry(output)?;
+                // 注意：`non_exclusive_zone` 是**相对输出**的坐标
+                let zone = layer_map_for_output(output).non_exclusive_zone();
+
+                let mut y = geometry.loc.y + zone.loc.y;
+                let mut h = zone.size.h.max(1);
+                if Some(output) == primary.as_ref() {
+                    y += top;
+                    h -= top + bottom;
+                }
+                let x = geometry.loc.x + zone.loc.x;
+                let w = zone.size.w.max(1);
+                Some((output.clone(), MjRect::new(x, y, w, h.max(1))))
+            })
+            .collect()
+    }
+
+    /// 工作区（**主输出**）。布局类代码（面板/Dock 放哪）用它。
+    pub fn work_area(&self) -> MjRect {
+        self.output_areas()
+            .first()
+            .map(|(_, area)| *area)
+            .unwrap_or_else(|| MjRect::new(0, 0, 1280, 800))
+    }
+
+    /// 一个窗口（用它当前的矩形）该落进哪块屏的工作区。
+    ///
+    /// 规则：**交集面积最大**的那块；都不相交（窗口正在两块屏之间移动）时用
+    /// 指针所在的那块；指针也没有就退回主输出。
+    pub fn output_area_for(&self, rect: MjRect) -> MjRect {
+        let areas: Vec<MjRect> = self.output_areas().into_iter().map(|(_, area)| area).collect();
+        let pointer = self
+            .seat
+            .get_pointer()
+            .map(|pointer| pointer.current_location())
+            .map(|point| (point.x.round() as i32, point.y.round() as i32));
+        pick_output_area(&areas, rect, pointer).unwrap_or_else(|| self.work_area())
     }
 
     /// layer surface 的独占区变了（面板显示/隐藏、Dock 出现）→ 重排吸附/最大化窗口
@@ -736,15 +761,16 @@ impl Mojia {
             }
         }
 
-        let area = self.work_area();
-        let affected: Vec<WindowId> = self
+        // 每个窗口按**它自己那块屏**的工作区重算：多屏时二号屏上的最大化窗口
+        // 不该跑到一号屏去。先收集（要 &self 才能查屏），再改。
+        let affected: Vec<(WindowId, MjRect)> = self
             .windows
             .iter()
             .filter(|entry| !entry.managed.is_floating())
-            .map(|entry| entry.id)
+            .map(|entry| (entry.id, self.output_area_for(entry.managed.rect)))
             .collect();
 
-        for id in affected {
+        for (id, area) in affected {
             if let Some(entry) = self.entry_mut(id) {
                 entry.managed.rect = match entry.managed.kind {
                     WindowKind::Snapped(zone) => zone.rect(area),
@@ -1952,5 +1978,112 @@ mod tests {
         // 未知值退回 Normal，不猜
         assert_eq!(parse_user_transform("flipped90"), Transform::Normal);
         assert_eq!(parse_user_transform(""), Transform::Normal);
+    }
+}
+
+/// 两块矩形的交集面积（0 = 不相交）
+fn intersection_area(a: &MjRect, b: &MjRect) -> i64 {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = (a.x + a.w).min(b.x + b.w);
+    let y1 = (a.y + a.h).min(b.y + b.h);
+    let w = (x1 - x0).max(0) as i64;
+    let h = (y1 - y0).max(0) as i64;
+    w * h
+}
+
+/// 挑一个窗口该落进哪块工作区（纯函数，便于单测）。
+///
+/// 优先级：**交集面积最大** → 指针所在那块 → 第一块（主输出）。
+/// 第二条是必需的：窗口拖到两块屏中间时交集是 0，此时"跟着指针走"才符合直觉。
+fn pick_output_area(areas: &[MjRect], rect: MjRect, pointer: Option<(i32, i32)>) -> Option<MjRect> {
+    let best = areas
+        .iter()
+        .map(|area| (intersection_area(area, &rect), area))
+        .filter(|(overlap, _)| *overlap > 0)
+        .max_by_key(|(overlap, _)| *overlap);
+    if let Some((_, area)) = best {
+        return Some(*area);
+    }
+    if let Some((px, py)) = pointer {
+        if let Some(area) = areas
+            .iter()
+            .find(|area| px >= area.x && px < area.x + area.w && py >= area.y && py < area.y + area.h)
+        {
+            return Some(*area);
+        }
+        // 指针也不在任何一块里（刚插拔完）：选离它最近的那块的边界内
+        let nearest = areas.iter().min_by_key(|area| {
+            let dx = (px - (area.x + area.w / 2)).abs() as i64;
+            let dy = (py - (area.y + area.h / 2)).abs() as i64;
+            dx * dx + dy * dy
+        });
+        if let Some(area) = nearest {
+            return Some(*area);
+        }
+    }
+    areas.first().copied()
+}
+
+#[cfg(test)]
+mod multi_output_tests {
+    use super::{intersection_area, pick_output_area};
+    use mojia_geom::Rect as MjRect;
+
+    /// 两块 1280×800 并排（扩展桌面），主输出扣掉面板 32px
+    fn side_by_side() -> Vec<MjRect> {
+        vec![MjRect::new(0, 32, 1280, 728), MjRect::new(1280, 0, 1280, 760)]
+    }
+
+    #[test]
+    fn intersection_area_is_zero_when_apart() {
+        let a = MjRect::new(0, 0, 100, 100);
+        let b = MjRect::new(200, 0, 100, 100);
+        assert_eq!(intersection_area(&a, &b), 0);
+    }
+
+    #[test]
+    fn intersection_area_counts_overlap() {
+        let a = MjRect::new(0, 0, 100, 100);
+        let b = MjRect::new(50, 50, 100, 100);
+        assert_eq!(intersection_area(&a, &b), 50 * 50);
+    }
+
+    #[test]
+    fn window_on_first_output_stays_there() {
+        let areas = side_by_side();
+        let window = MjRect::new(100, 100, 400, 300);
+        assert_eq!(pick_output_area(&areas, window, None), Some(areas[0]));
+    }
+
+    #[test]
+    fn window_on_second_output_picks_second() {
+        let areas = side_by_side();
+        let window = MjRect::new(1400, 100, 400, 300);
+        assert_eq!(pick_output_area(&areas, window, None), Some(areas[1]));
+    }
+
+    #[test]
+    fn straddling_window_picks_bigger_overlap() {
+        let areas = side_by_side();
+        // 大部分在二号屏上（跨度 1200..2000，交叠 80 像素在 1 号屏）
+        let window = MjRect::new(1200, 100, 800, 400);
+        assert_eq!(pick_output_area(&areas, window, None), Some(areas[1]));
+    }
+
+    #[test]
+    fn no_overlap_falls_back_to_pointer() {
+        let areas = side_by_side();
+        // 完全在两块之间（y 超出）——交集 0
+        let window = MjRect::new(100, 2000, 400, 300);
+        assert_eq!(pick_output_area(&areas, window, Some((1400, 400))), Some(areas[1]));
+        assert_eq!(pick_output_area(&areas, window, Some((100, 400))), Some(areas[0]));
+        // 指针也没有：退回主输出
+        assert_eq!(pick_output_area(&areas, window, None), Some(areas[0]));
+    }
+
+    #[test]
+    fn empty_output_list_yields_none() {
+        assert_eq!(pick_output_area(&[], MjRect::new(0, 0, 10, 10), None), None);
     }
 }
