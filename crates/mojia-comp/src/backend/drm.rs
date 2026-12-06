@@ -2013,6 +2013,7 @@ impl crate::backend::BackendHandle for DrmHandle {
         &self,
         state: &mut crate::state::Mojia,
         region: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
+        include_cursor: bool,
     ) -> Result<crate::backend::CaptureFrame, String> {
         // 渲染器在 RefCell 里：渲染进行中拿不到，这时只能回 failed 让客户端重试
         let mut runtime = self
@@ -2025,7 +2026,7 @@ impl crate::backend::BackendHandle for DrmHandle {
             None => return Err("没有输出（显示器拔了？）".into()),
         };
         let renderer = &mut runtime.renderer;
-        crate::backend::capture_region_frame(renderer, state, &output, size, region)
+        crate::backend::capture_region_frame(renderer, state, &output, size, region, include_cursor)
     }
 
     fn capture_region_to_dmabuf(

@@ -1977,6 +1977,7 @@ dependencies = [
  "tracing-subscriber",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-wlr",
  "zbus 6.5.0",
 ]
 

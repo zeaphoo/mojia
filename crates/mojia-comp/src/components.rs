@@ -46,6 +46,8 @@ pub enum ShellRole {
     Notifications,
     /// 底部居中的 OSD（音量/亮度提示），不占工作区、不拿焦点
     Osd,
+    /// 截图选区覆盖层：全屏、拿键盘（Esc/回车）、不改工作区
+    Screenshot,
     Lock,
 }
 
@@ -58,6 +60,7 @@ impl ShellRole {
             "switcher" => Some(ShellRole::Switcher),
             "notifications" => Some(ShellRole::Notifications),
             "osd" => Some(ShellRole::Osd),
+            "screenshot" => Some(ShellRole::Screenshot),
             "lock" => Some(ShellRole::Lock),
             _ => None,
         }
@@ -71,18 +74,22 @@ impl ShellRole {
             ShellRole::Switcher => "switcher",
             ShellRole::Notifications => "notifications",
             ShellRole::Osd => "osd",
+            ShellRole::Screenshot => "screenshot",
             ShellRole::Lock => "lock",
         }
     }
 
     /// 尺寸由合成器决定（面板/全屏层）
     pub fn fixed_size(self) -> bool {
-        matches!(self, ShellRole::Panel | ShellRole::Overview | ShellRole::Lock)
+        matches!(
+            self,
+            ShellRole::Panel | ShellRole::Overview | ShellRole::Lock | ShellRole::Screenshot
+        )
     }
 
     /// 需要键盘焦点（概览的搜索框、锁屏的密码框）
     pub fn wants_keyboard(self) -> bool {
-        matches!(self, ShellRole::Overview | ShellRole::Lock)
+        matches!(self, ShellRole::Overview | ShellRole::Lock | ShellRole::Screenshot)
     }
 
     /// 需要 `xdg_toplevel` 的 activated 状态
@@ -176,7 +183,7 @@ impl Mojia {
         let output = self.output_rect();
         Some(match role {
             ShellRole::Panel => Rect::new(output.x, output.y, output.w, PANEL_HEIGHT),
-            ShellRole::Overview | ShellRole::Lock => output,
+            ShellRole::Overview | ShellRole::Lock | ShellRole::Screenshot => output,
             ShellRole::Dock => {
                 if client.w <= 0 || client.h <= 0 {
                     return None;

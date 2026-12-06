@@ -21,6 +21,8 @@ gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 serde_json = "1"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+# 截图（wlr-screencopy）：和合成器那边的服务端实现是同一份协议定义
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 memmap2 = "0.9"
 libc = "0.2"
 async-channel = "2"

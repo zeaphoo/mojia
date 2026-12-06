@@ -102,6 +102,7 @@ impl BackendHandle for WinitHandle {
         &self,
         state: &mut Mojia,
         region: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
+        include_cursor: bool,
     ) -> Result<crate::backend::CaptureFrame, String> {
         let mut backend_ref = self
             .0
@@ -125,6 +126,7 @@ impl BackendHandle for WinitHandle {
                     &output,
                     (size.w, size.h),
                     region,
+                    include_cursor,
                 )
             }
             Err(err) => Err(format!("绑定渲染器失败：{err}")),

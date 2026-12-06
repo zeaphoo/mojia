@@ -122,6 +122,11 @@
       <summary>退出会话</summary>
       <description>JSON/GSettings 风格的 accelerator 数组；Mojia 只使用第一条。</description>
     </key>
+    <key name="screenshot" type="as">
+      <default>['Print']</default>
+      <summary>截图</summary>
+      <description>交互截图：拖选区，回车 = 整屏，Esc 取消。裸 Print（GNOME 的写法）。</description>
+    </key>
     <key name="move-to-side-w" type="as">
       <default>['&lt;Super&gt;Left']</default>
       <summary>左半屏</summary>

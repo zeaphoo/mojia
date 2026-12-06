@@ -31,6 +31,16 @@ impl Accelerator {
     pub fn has_modifier(&self) -> bool {
         self.mods & (mods::CTRL | mods::ALT | mods::SUPER) != 0
     }
+
+    /// 不带修饰键也安全吗？
+    ///
+    /// 普通字母/数字**必须**带修饰键，否则打字就会被当成快捷键（`a` 关窗口）。
+    /// 但 `Print` 和功能键本来就是"按一下做一件事"的，GNOME 的截图默认就是
+    /// 裸 `<Print>` —— 这类键允许没有修饰键。
+    pub fn modifierless_ok(&self) -> bool {
+        self.key == 0xff61 // Print
+            || (0xffbe..=0xffc9).contains(&self.key) // F1..F12
+    }
 }
 
 /// 一个可绑定的动作。
@@ -46,6 +56,8 @@ pub enum KeyAction {
     ToggleOverview,
     LockScreen,
     QuitSession,
+    /// 交互截图：拖选区截一块（Shell 负责界面，合成器只转发按键）
+    Screenshot,
     SnapLeft,
     SnapRight,
     Maximize,
@@ -160,7 +172,7 @@ const WS_MOVE_DEFAULTS: [&[&str]; 9] = [
 pub const ACTIONS_NOT_IN_GNOME: &[KeyAction] = &[KeyAction::LockScreen, KeyAction::QuitSession];
 
 /// 全部动作，顺序即界面顺序。
-pub const ACTIONS: &[KeyAction] = &[KeyAction::CloseWindow, KeyAction::MinimizeWindow, KeyAction::SwitchWindows, KeyAction::SwitchWindowsBackward, KeyAction::ToggleOverview, KeyAction::LockScreen, KeyAction::QuitSession, KeyAction::SnapLeft, KeyAction::SnapRight, KeyAction::Maximize, KeyAction::Unmaximize, KeyAction::PrevWorkspace, KeyAction::NextWorkspace, KeyAction::SwitchWorkspace(1), KeyAction::SwitchWorkspace(2), KeyAction::SwitchWorkspace(3), KeyAction::SwitchWorkspace(4), KeyAction::SwitchWorkspace(5), KeyAction::SwitchWorkspace(6), KeyAction::SwitchWorkspace(7), KeyAction::SwitchWorkspace(8), KeyAction::SwitchWorkspace(9), KeyAction::MoveToWorkspace(1), KeyAction::MoveToWorkspace(2), KeyAction::MoveToWorkspace(3), KeyAction::MoveToWorkspace(4), KeyAction::MoveToWorkspace(5), KeyAction::MoveToWorkspace(6), KeyAction::MoveToWorkspace(7), KeyAction::MoveToWorkspace(8), KeyAction::MoveToWorkspace(9)];
+pub const ACTIONS: &[KeyAction] = &[KeyAction::CloseWindow, KeyAction::MinimizeWindow, KeyAction::SwitchWindows, KeyAction::SwitchWindowsBackward, KeyAction::ToggleOverview, KeyAction::LockScreen, KeyAction::QuitSession, KeyAction::Screenshot, KeyAction::SnapLeft, KeyAction::SnapRight, KeyAction::Maximize, KeyAction::Unmaximize, KeyAction::PrevWorkspace, KeyAction::NextWorkspace, KeyAction::SwitchWorkspace(1), KeyAction::SwitchWorkspace(2), KeyAction::SwitchWorkspace(3), KeyAction::SwitchWorkspace(4), KeyAction::SwitchWorkspace(5), KeyAction::SwitchWorkspace(6), KeyAction::SwitchWorkspace(7), KeyAction::SwitchWorkspace(8), KeyAction::SwitchWorkspace(9), KeyAction::MoveToWorkspace(1), KeyAction::MoveToWorkspace(2), KeyAction::MoveToWorkspace(3), KeyAction::MoveToWorkspace(4), KeyAction::MoveToWorkspace(5), KeyAction::MoveToWorkspace(6), KeyAction::MoveToWorkspace(7), KeyAction::MoveToWorkspace(8), KeyAction::MoveToWorkspace(9)];
 
 impl KeyAction {
     /// gsettings 键名，也是 IPC 里的动作名。
@@ -173,6 +185,7 @@ impl KeyAction {
             Self::ToggleOverview => "toggle-overview",
             Self::LockScreen => "lock-screen",
             Self::QuitSession => "quit-session",
+            Self::Screenshot => "screenshot",
             Self::SnapLeft => "move-to-side-w",
             Self::SnapRight => "move-to-side-e",
             Self::Maximize => "toggle-maximized",
@@ -194,6 +207,7 @@ impl KeyAction {
             Self::ToggleOverview => "keyboard.toggle-overview",
             Self::LockScreen => "keyboard.lock-screen",
             Self::QuitSession => "keyboard.quit-session",
+            Self::Screenshot => "keyboard.screenshot",
             Self::SnapLeft => "keyboard.move-to-side-w",
             Self::SnapRight => "keyboard.move-to-side-e",
             Self::Maximize => "keyboard.toggle-maximized",
@@ -214,6 +228,7 @@ impl KeyAction {
             Self::ToggleOverview => "概览",
             Self::LockScreen => "锁定屏幕",
             Self::QuitSession => "退出会话",
+            Self::Screenshot => "截图",
             Self::SnapLeft => "左半屏",
             Self::SnapRight => "右半屏",
             Self::Maximize => "最大化",
@@ -239,6 +254,7 @@ impl KeyAction {
             Self::ToggleOverview => "Overview",
             Self::LockScreen => "Lock Screen",
             Self::QuitSession => "Quit Session",
+            Self::Screenshot => "Screenshot",
             Self::SnapLeft => "Snap Left",
             Self::SnapRight => "Snap Right",
             Self::Maximize => "Maximize",
@@ -268,6 +284,7 @@ impl KeyAction {
             Self::ToggleOverview => "打开/关闭概览（应用网格 + 窗口缩略图）。",
             Self::LockScreen => "锁定后需要密码才能回来。",
             Self::QuitSession => "退出整个合成器会话（调试用）。",
+            Self::Screenshot => "拖一块区域截图；回车 = 整屏，Esc 取消。存到图片目录并复制到剪贴板。",
             Self::SnapLeft | Self::SnapRight => "吸附到半屏。",
             Self::Maximize => "最大化或还原。",
             Self::Unmaximize => "取消最大化 / 吸附。",
@@ -286,6 +303,7 @@ impl KeyAction {
             Self::ToggleOverview => "Open or close the overview (app grid + window thumbnails).",
             Self::LockScreen => "Requires a password to come back.",
             Self::QuitSession => "Quit the whole compositor session (debugging).",
+            Self::Screenshot => "Drag to pick a region; Enter = whole screen, Esc cancels. Saves to Pictures and copies to the clipboard.",
             Self::SnapLeft | Self::SnapRight => "Snap to the half screen.",
             Self::Maximize => "Maximize or restore.",
             Self::Unmaximize => "Undo maximize / snap.",
@@ -305,6 +323,8 @@ impl KeyAction {
             Self::ToggleOverview => &["<Super>a"],
             Self::LockScreen => &["<Super>l"],
             Self::QuitSession => &["<Super>Escape"],
+            // 裸 `Print`（不带尖括号）：GNOME 的写法，尖括号里只放修饰键
+            Self::Screenshot => &["Print"],
             Self::SnapLeft => &["<Super>Left"],
             Self::SnapRight => &["<Super>Right"],
             Self::Maximize => &["<Super>Up"],
@@ -334,6 +354,8 @@ impl KeyAction {
             Self::SwitchWorkspace(n) => (WM, WS_SWITCH_IDS[n.clamp(1, 9) as usize - 1]),
             Self::MoveToWorkspace(n) => (WM, WS_MOVE_IDS[n.clamp(1, 9) as usize - 1]),
             Self::ToggleOverview => (SHELL, "toggle-overview"),
+            // GNOME 的截图入口（`<Shift><Primary>s`）；我们默认用 `<Print>`
+            Self::Screenshot => (SHELL, "show-screenshot-ui"),
             // GNOME 把这两个放在 gsd 的 media-keys / mutter 里，语义也对不上
             Self::LockScreen | Self::QuitSession => return None,
         })
@@ -517,7 +539,11 @@ mod tests {
             for accel in action.default_accels() {
                 let parsed = parse_accel(accel)
                     .unwrap_or_else(|| panic!("{} 的默认键 {accel} 解析不了", action.id()));
-                assert!(parsed.has_modifier(), "{} 的默认键 {accel} 没有修饰键", action.id());
+                assert!(
+                    parsed.has_modifier() || parsed.modifierless_ok(),
+                    "{} 的默认键 {accel} 没有修饰键，也不是 Print/功能键",
+                    action.id()
+                );
             }
         }
     }

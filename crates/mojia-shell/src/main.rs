@@ -23,6 +23,7 @@ mod portal;
 mod search;
 mod surface;
 mod switcher;
+mod screenshot;
 mod thumbnail;
 mod timers;
 mod tray;
@@ -167,6 +168,8 @@ fn main() {
         let notifications =
             notifications::NotificationCenter::new(app, notification_store.clone());
         let lock_screen = lock::LockScreen::new(app, shell_client.clone());
+        // 截图覆盖层：按 `<Print>` 时由合成器转发过来
+        let screenshot = screenshot::ScreenshotOverlay::new(app);
         portal::spawn_service();
         idle::watch_idle_delay(shell_client.clone());
         keybindings::install(shell_client.clone());
@@ -191,6 +194,7 @@ fn main() {
         let overview_update = Rc::clone(&overview);
         let lock_update = Rc::clone(&lock_screen);
         let osd_update = Rc::clone(&osd);
+        let screenshot_update = Rc::clone(&screenshot);
         glib::spawn_future_local(async move {
             while let Ok(message) = snapshots.recv().await {
                 match message {
@@ -214,6 +218,7 @@ fn main() {
                         tracing::debug!(key, "媒体键");
                         osd_update.handle_media_key(&key);
                     }
+                    ShellMessage::Screenshot => screenshot_update.begin(),
                 }
             }
             // 合成器没了（退出/崩溃）：Shell 必须跟着退。
@@ -228,6 +233,16 @@ fn main() {
     });
 
     app.run();
+}
+
+/// 发一条桌面通知（走我们自己的 `org.freedesktop.Notifications` 守护，
+/// 所以它最后会变成 Shell 自己画的那个气泡，而不是被别的桌面吞掉）。
+pub fn notify_simple(summary: &str, body: &str) {
+    let Some(app) = gtk::gio::Application::default() else { return };
+    let notification = gtk::gio::Notification::new(summary);
+    notification.set_body(Some(body));
+    // id 为空 = 不替换任何已有通知
+    app.send_notification(None, &notification);
 }
 
 fn install_style(_app: &gtk::Application) {

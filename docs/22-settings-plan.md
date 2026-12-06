@@ -3412,3 +3412,24 @@ deadline 永远轮不到检查 —— 探针第一次跑就挂死了。wayland-c
    调同一份 `Mojia::apply_output_changes`（**和协议那条路共用**，不写第二份）
 
 接之前这一页继续只读 —— 点了没反应比没有更糟。
+
+---
+
+## 75. 键盘页多了一个动作：截图（`<Print>`）
+
+截图这件事之前只有协议、没有入口。现在 `KeyAction::Screenshot` 进入共用动作清单
+（`mojia-settings-core::keymap`），三个进程同时看到它：
+
+| 进程 | 用途 |
+|---|---|
+| 设置中心 | 键盘页里出现「截图」一行，可以录制新键 / 恢复默认 |
+| `mojia-shell` | 下发键位、执行截图 UI |
+| `mojia-comp` | 匹配真实按键 → 控制面 `ServerMessage::Screenshot` |
+
+默认键是**裸 `Print`**（GNOME 的写法）。这里踩了一个解析器的坑：`<Print>`
+会被当成"未知修饰键"（尖括号里只放修饰键），必须写 `Print`。顺带给
+`Accelerator` 加了 `modifierless_ok()`：普通字母/数字**必须**带修饰键
+（否则打字就会被当成快捷键），但 `Print` 和 `F1..F12` 允许不带 —— 测试
+也相应放宽，不再要求"每个默认键都有修饰键"。
+
+实现与实测见 docs/15-capture-plan.md §12。

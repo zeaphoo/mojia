@@ -539,3 +539,78 @@ let age = out.source.egl_surface.buffer_age().unwrap_or(0);
 `OutputDamageTracker`。**必须在 `renderer.bind(egl_surface)` 之前问**（bind 拿走
 可变借用）。60 帧统计里 `age_avg=` 就是这一批帧的实际平均年龄 —— 大于 0 说明
 伤害跟踪在生效（不再是整屏重绘）。
+
+---
+
+## 12. 截图有了"人的入口"：`<Print>` → 拖选区 → 存盘 + 剪贴板
+
+前面 11 节全在讲**协议**（`wlr-screencopy` / `ext-image-copy-capture`）。协议通了
+之后仍然有个尴尬的事实：**桌上没有任何一个地方能按一下截图**。这一节补的是
+那个入口。
+
+### 12.1 分工：合成器转发，Shell 做界面
+
+| 谁 | 干什么 |
+|---|---|
+| `mojia-comp` | 匹配 `<Print>`（`KeyAction::Screenshot`）→ 控制面 `ServerMessage::Screenshot` |
+| `mojia-shell` | 截整屏 → 显示覆盖层 → 拖选区 → 裁剪 → 存 PNG → 写剪贴板 → 通知 |
+
+合成器自己不截：选区要拖、按 Esc/回车、写 PNG、碰剪贴板 —— 全是 GTK 的活。
+它只负责"有人按了截图键"这一个事实。
+
+### 12.2 **先截屏，再显示覆盖层**
+
+顺序反过来就一定截到自己那张全屏覆盖层（半透明黑 + 选区边框）。所以：
+
+```
+按 Print → 工作线程截整屏（这时桌面上什么都没加）
+       → 覆盖层把这张图铺上去（压暗 40%）→ 用户拖选区（拖的是本地图上的一块）
+       → 松手 → 裁剪 → 存盘 + 剪贴板
+```
+
+好处：拖动零延迟（全在本地图上）；中途 Esc 不留任何文件；点击而不拖动 = 取消
+（GNOME 也是这个行为），回车 = 整屏。
+
+### 12.3 顺手修掉一个协议实现错误：`overlay_cursor`
+
+第一版截出来的图里**中间有个冻住的光标**。原因：`render_scene_into_texture`
+无条件把 `pointer_element` 画进去，而 `wlr-screencopy` 的 `overlay_cursor`
+参数被标成了 `overlay_cursor: _`（忽略了）。
+
+现在这个位是真的实现了（`capture_region(state, region, include_cursor)`）：
+
+- `wlr-screencopy`：按客户端的 `overlay_cursor` 走（`grim` 默认 0 = 不含光标）
+- `ext-image-copy-capture`：**永远不含光标** —— 光标是单独的 cursor session
+- `MOJIA_SNAPSHOT` 快照：含光标（那是给人看"屏幕现在长什么样"的调试图）
+
+### 12.4 图形细节
+
+- 覆盖层是**第 8 个 Shell 组件角色**（`mojia:<token>:screenshot`）：全屏、
+  拿键盘（Esc/回车）、画在概览之上、**锁屏之下**（锁屏时不该有人能截屏）
+- 选区坐标换算：图是**物理像素**，GTK 给的是逻辑坐标，按 `图宽/控件宽` 换算
+  （缩放 1.25 时两者不同，不换算就会截偏）
+- 存到 `<图片目录>/截图/Screenshot from 2026-12-06 10-44-13.png`
+  （GNOME 的命名规则，文件管理器里排序天然按时间）
+
+### 12.5 无头会话怎么测（因为自动化里没人能按 Print）
+
+两个调试钩子，只用于回归：
+
+```
+MOJIA_SCREENSHOT_AFTER=4          # 合成器启动 4 秒后自己发一次截图请求
+MOJIA_SCREENSHOT_AUTO=full        # Shell 拿到整屏就落盘（=x,y,w,h 则裁那块）
+MOJIA_SCREENSHOT_DIR=/tmp/out     # 存到别处，别污染 ~/图片
+```
+
+xvfb 实测：
+
+```
+INFO mojia_comp::wm: 截图请求：交给 Shell 做选区界面
+INFO mojia_shell::screenshot: 截图：整屏已抓到 width=1280 height=800
+INFO mojia_shell::screenshot: 截图已保存 path=/tmp/shots-out/截图/Screenshot from ...png
+```
+
+- 整屏：1280×800 PNG，内容真的是桌面（面板/时钟/Dock），**没有光标**
+- `MOJIA_SCREENSHOT_AUTO=200,200,400,300` → PNG 头里 `width=400 height=300`
+
+裁剪本身是纯函数 `crop()`，三个单测：正常矩形 / 拖出边界夹取 / 零尺寸。

@@ -156,6 +156,8 @@ pub enum ServerMessage {
     Lock { locked: bool },
     /// 媒体键：`volume-up` / `volume-down` / `mute`
     MediaKey { key: String },
+    /// 请求交互截图（`<Print>` 或面板菜单）：Shell 负责选区界面、保存、剪贴板
+    Screenshot,
 }
 
 /// 每个连接的写端
@@ -261,6 +263,14 @@ impl ControlServer {
         match serde_json::to_string(&ServerMessage::MediaKey { key: key.to_string() }) {
             Ok(message) => self.broadcast(message),
             Err(err) => warn!(%err, "序列化媒体键失败"),
+        }
+    }
+
+    /// 请求 Shell 做一次交互截图
+    pub fn publish_screenshot(&self) {
+        match serde_json::to_string(&ServerMessage::Screenshot) {
+            Ok(message) => self.broadcast(message),
+            Err(err) => warn!(%err, "序列化截图请求失败"),
         }
     }
 

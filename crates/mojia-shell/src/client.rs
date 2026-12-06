@@ -134,6 +134,8 @@ enum ServerMessage {
     MediaKey {
         key: String,
     },
+    /// 合成器转发 `<Print>`：请 Shell 做一次交互截图
+    Screenshot,
 }
 
 /// 从合成器收到的消息
@@ -153,6 +155,8 @@ pub enum ShellMessage {
     MediaKey {
         key: String,
     },
+    /// 合成器转发 `<Print>`：请 Shell 做一次交互截图
+    Screenshot,
 }
 
 /// 控制面 socket 路径（与合成器同规则）
@@ -215,6 +219,11 @@ impl Client {
                                 }
                                 Ok(ServerMessage::MediaKey { key }) => {
                                     if sender.send_blocking(ShellMessage::MediaKey { key }).is_err() {
+                                        break;
+                                    }
+                                }
+                                Ok(ServerMessage::Screenshot) => {
+                                    if sender.send_blocking(ShellMessage::Screenshot).is_err() {
                                         break;
                                     }
                                 }

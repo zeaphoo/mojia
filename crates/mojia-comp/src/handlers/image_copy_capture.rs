@@ -677,7 +677,8 @@ fn capture_into_frame(
                 (0, 0).into(),
                 Size::from((geometry.size.w, geometry.size.h)),
             );
-            backend.capture_region(state, region)
+            // 光标走单独的 cursor session，不烤进帧里
+            backend.capture_region(state, region, false)
         }
         SourceKind::Toplevel(identifier) => {
             let Some(window) = state.window_by_foreign_identifier(identifier) else {

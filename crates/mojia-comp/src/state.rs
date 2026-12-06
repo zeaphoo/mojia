@@ -206,6 +206,8 @@ pub struct Mojia {
     pub night_light_gamma: bool,
     /// 需要把当前色温重新写进 gamma 表（色温变了 / 刚拿到 master）
     pub gamma_dirty: bool,
+    /// 调试钩子 `MOJIA_SCREENSHOT_AFTER` 是否已经触发过（只触发一次）
+    pub debug_screenshot_sent: bool,
     /// 最后一次收到输入的时间（空闲检测用）
     pub last_activity: Instant,
     // ---- 日常协议（见 handlers/protocols.rs）----
@@ -464,6 +466,7 @@ impl Mojia {
             input_devices: Vec::new(),
             night_light_gamma: false,
             gamma_dirty: true,
+            debug_screenshot_sent: false,
             last_activity: Instant::now(),
             idle_inhibit_manager: None,
             idle_notifier: None,

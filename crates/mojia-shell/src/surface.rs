@@ -17,6 +17,8 @@ pub enum Role {
     Notifications,
     /// 底部居中的 OSD（音量提示）
     Osd,
+    /// 截图选区覆盖层（全屏、拿键盘）
+    Screenshot,
     /// 锁屏（M4 下一步用它替换普通窗口角色）
     #[allow(dead_code)]
     Lock,
@@ -31,6 +33,7 @@ impl Role {
             Role::Switcher => "switcher",
             Role::Notifications => "notifications",
             Role::Osd => "osd",
+            Role::Screenshot => "screenshot",
             Role::Lock => "lock",
         }
     }

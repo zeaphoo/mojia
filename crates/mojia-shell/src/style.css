@@ -228,6 +228,11 @@ popover > arrow {
   background-color: transparent;
 }
 
+/* 截图覆盖层：整屏铺自己的图；图还没到时先给个半透明黑，避免闪一下白 */
+.mojia-screenshot {
+  background-color: rgba(0, 0, 0, 0.55);
+}
+
 /* 我只给下半屏（应用网格）铺背景 */
 .overview-grid-panel {
   background-color: rgba(12, 13, 18, 0.92);

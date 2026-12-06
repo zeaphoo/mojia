@@ -442,11 +442,13 @@ fn push_layers(
 }
 
 /// 组件的绘制顺序（下 → 上）
-const COMPONENT_ORDER: [crate::components::ShellRole; 6] = [
+const COMPONENT_ORDER: [crate::components::ShellRole; 7] = [
     crate::components::ShellRole::Panel,
     crate::components::ShellRole::Dock,
     crate::components::ShellRole::Switcher,
     crate::components::ShellRole::Notifications,
     crate::components::ShellRole::Overview,
+    // 截图覆盖层在概览之上、锁屏之下：锁屏时不该有人能截屏
+    crate::components::ShellRole::Screenshot,
     crate::components::ShellRole::Lock,
 ];

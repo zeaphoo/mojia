@@ -199,6 +199,9 @@ impl Mojia {
             KeyAction::SwitchWindowsBackward => self.open_or_advance_switcher(false),
             KeyAction::ToggleOverview => self.toggle_overview(),
             KeyAction::LockScreen => self.set_locked(true),
+            // 截图界面在 Shell 里（GTK 才能拖选区、存 PNG、写剪贴板）。
+            // 合成器只转发："有人按了截图键"，别在这里抢着截。
+            KeyAction::Screenshot => self.request_screenshot(),
             KeyAction::QuitSession => {
                 tracing::info!("收到退出快捷键，合成器退出");
                 self.loop_signal.stop();

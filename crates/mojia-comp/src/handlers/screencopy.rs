@@ -44,6 +44,8 @@ pub struct FrameData {
     pub region: Rectangle<i32, Logical>,
     /// 所属输出的尺寸（判断"是不是整输出"用）
     pub output_size: smithay::utils::Size<i32, Logical>,
+    /// `overlay_cursor`：要不要把光标烤进图里（协议里客户端说了算）
+    pub include_cursor: bool,
 }
 
 impl FrameData {
@@ -82,14 +84,22 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for Mojia {
         match request {
             zwlr_screencopy_manager_v1::Request::CaptureOutput {
                 frame,
-                overlay_cursor: _,
+                overlay_cursor,
                 output,
             } => {
-                create_frame(state, dh, data_init, frame, &output, None);
+                create_frame(
+                    state,
+                    dh,
+                    data_init,
+                    frame,
+                    &output,
+                    None,
+                    overlay_cursor != 0,
+                );
             }
             zwlr_screencopy_manager_v1::Request::CaptureOutputRegion {
                 frame,
-                overlay_cursor: _,
+                overlay_cursor,
                 output,
                 x,
                 y,
@@ -103,6 +113,7 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for Mojia {
                     frame,
                     &output,
                     Some(Rectangle::new((x, y).into(), (width, height).into())),
+                    overlay_cursor != 0,
                 );
             }
             zwlr_screencopy_manager_v1::Request::Destroy => {}
@@ -119,6 +130,7 @@ fn create_frame(
     frame: New<ZwlrScreencopyFrameV1>,
     output: &WlOutput,
     region: Option<Rectangle<i32, Logical>>,
+    include_cursor: bool,
 ) {
     let Some(output) = Output::from_resource(output) else {
         warn!("截图请求里的 wl_output 不认识，直接失败");
@@ -142,6 +154,7 @@ fn create_frame(
         FrameData {
             region,
             output_size: geo.size,
+            include_cursor,
         },
     );
 
@@ -224,7 +237,7 @@ fn capture_into(
     }
 
     // 后端可能正好在渲染（借用冲突），这时候失败让客户端重试即可
-    let capture = backend.capture_region(state, data.region)?;
+    let capture = backend.capture_region(state, data.region, data.include_cursor)?;
 
     // 时间戳：协议要 CLOCK_MONOTONIC 的秒 + 纳秒；用进程启动以来的时间近似
     let elapsed = state.start_time.elapsed();

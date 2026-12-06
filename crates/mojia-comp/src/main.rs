@@ -135,6 +135,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     std::sync::atomic::Ordering::Relaxed,
                 );
                 state.check_idle();
+                state.debug_screenshot_tick();
                 state.debug_pointer_tick();
                 state.debug_click_tick();
                 state.pointer_stats_tick();

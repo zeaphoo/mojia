@@ -1265,6 +1265,36 @@ impl Mojia {
 }
 
 impl Mojia {
+    /// 调试钩子：`MOJIA_SCREENSHOT_AFTER=<秒>` 到点自动发一次截图请求。
+    ///
+    /// 为什么需要：`<Print>` 得有人按，而无头会话（xvfb + 自动脚本）里没法按键。
+    /// 有它就能把"按键 → 请求 → Shell 抓屏 → 存盘"整条链跑进回归测试。
+    pub fn debug_screenshot_tick(&mut self) {
+        let Ok(spec) = std::env::var("MOJIA_SCREENSHOT_AFTER") else { return };
+        if self.debug_screenshot_sent {
+            return;
+        }
+        let Ok(seconds) = spec.trim().parse::<u64>() else { return };
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let started = *START.get_or_init(std::time::Instant::now);
+        if started.elapsed() < std::time::Duration::from_secs(seconds) {
+            return;
+        }
+        self.debug_screenshot_sent = true;
+        self.request_screenshot();
+    }
+
+    /// 请求 Shell 做一次交互截图。
+    ///
+    /// 为什么不在合成器里截：选区界面要拖、要按 Esc/回车、要存 PNG、要写剪贴板 ——
+    /// 全是 GTK 的活。合成器只负责"有人按了截图键"这一个事实。
+    pub fn request_screenshot(&mut self) {
+        tracing::info!("截图请求：交给 Shell 做选区界面");
+        if let Some(control) = &self.control {
+            control.publish_screenshot();
+        }
+    }
+
     // ---------------------------------------------------------------- 窗口切换器（Alt-Tab）
 
     /// 当前工作区、按 MRU 顺序排列的窗口

@@ -53,10 +53,14 @@ pub trait BackendHandle {
     ///
     /// 返回 `(像素, 宽, 高, 行跨度)`。注意：**不能**直接读窗口后端的主帧缓冲，
     /// 那个只在渲染某一帧的过程中有效；这里渲染到离屏纹理再读回。
+    ///
+    /// `include_cursor`：`wlr-screencopy` 的 `overlay_cursor` 位。`grim` 默认不带，
+    /// GNOME 的截图也不带 —— 截出来的图里有个冻住的光标是"这张图过期了"的错觉。
     fn capture_region(
         &self,
         state: &mut crate::state::Mojia,
         region: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
+        include_cursor: bool,
     ) -> Result<CaptureFrame, String>;
 
     /// 把区域直接渲染进客户端给的 dmabuf（省掉"读回 + memcpy"）。
@@ -229,6 +233,7 @@ pub(crate) fn render_scene_into_texture(
     output: &smithay::output::Output,
     size: (i32, i32),
     mode: SnapshotMode,
+    draw_cursor: bool,
 ) -> Result<smithay::backend::renderer::gles::GlesTexture, String> {
     use smithay::{
         backend::{
@@ -258,12 +263,16 @@ pub(crate) fn render_scene_into_texture(
         (cursor_pos.to_physical(scale) - state.pointer_element.hotspot().to_f64()).to_i32_round();
 
     let mut custom: Vec<crate::draws::CustomRenderElements<GlesRenderer>> = Vec::new();
-    custom.extend(state.pointer_element.render_elements(
-        renderer,
-        cursor_location,
-        scale,
-        1.0,
-    ));
+    // 光标画不画由调用方定：`wlr-screencopy` 的 `overlay_cursor`、以及
+    // `ext-image-copy-capture`（光标走**单独的 cursor session**，不该烤进帧里）。
+    if draw_cursor {
+        custom.extend(state.pointer_element.render_elements(
+            renderer,
+            cursor_location,
+            scale,
+            1.0,
+        ));
+    }
 
     let elements = crate::scene::scene_elements(
         renderer,
@@ -401,8 +410,16 @@ pub(crate) fn capture_region_frame(
     output: &smithay::output::Output,
     size: (i32, i32),
     region: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
+    draw_cursor: bool,
 ) -> Result<CaptureFrame, String> {
-    let texture = render_scene_into_texture(renderer, state, output, size, SnapshotMode::Manual)?;
+    let texture = render_scene_into_texture(
+        renderer,
+        state,
+        output,
+        size,
+        SnapshotMode::Manual,
+        draw_cursor,
+    )?;
     let scale = smithay::utils::Scale::from(output.current_scale().fractional_scale().max(1.0));
     read_texture_region(renderer, &texture, size, region, scale)
 }
@@ -631,7 +648,8 @@ pub(crate) fn capture_into_dmabuf(
     size: (i32, i32),
     dmabuf: &Dmabuf,
 ) -> Result<(), String> {
-    let texture = render_scene_into_texture(renderer, state, output, size, SnapshotMode::Manual)?;
+    // 不画光标：`ext-image-copy-capture` 的光标走单独的 cursor session
+    let texture = render_scene_into_texture(renderer, state, output, size, SnapshotMode::Manual, false)?;
     blit_texture_into_dmabuf(renderer, &texture, dmabuf)
 }
 
@@ -659,7 +677,8 @@ pub(crate) fn render_snapshot(
         utils::{Buffer, Rectangle},
     };
 
-    let texture = render_scene_into_texture(renderer, state, output, size, mode)?;
+    // 快照是给人看"屏幕现在长什么样"的，光标要画进去
+    let texture = render_scene_into_texture(renderer, state, output, size, mode, true)?;
 
     let physical = Rectangle::<i32, Buffer>::new((0, 0).into(), size.into());
     let mapping = renderer
