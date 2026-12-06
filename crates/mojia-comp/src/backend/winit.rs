@@ -282,6 +282,67 @@ pub fn init(
     output.set_preferred(mode);
 
     state.space.map_output(&output, (0, 0));
+    // 和 DRM 后端用同一句措辞：自检脚本按它统计"接管了几块屏"
+    info!(
+        connector = "mojia-0",
+        width = mode.size.w,
+        height = mode.size.h,
+        "输出已映射到 space"
+    );
+
+    // ---- 可选的虚拟第二输出（只给**开发/自检**用）----
+    //
+    // `MOJIA_VIRTUAL_OUTPUT=1920x1080` 会在嵌套会话里多造一块"屏"：它没有 scanout
+    // （画不到宿主窗口上），但 `wl_output` / `zxdg_output` 事件是真的，所以
+    // **Shell 会为它建一个面板、合成器会按多输出逻辑排版**。
+    //
+    // 用途：手头只有一台显示器时，也能验证多输出那条链路（每屏一个面板、
+    // 每屏独立配置、`output_areas()` 的窗口归属）。真·双屏仍然需要真机。
+    if let Ok(spec) = std::env::var("MOJIA_VIRTUAL_OUTPUT") {
+        let parsed: Option<(i32, i32)> = spec
+            .split_once(['x', 'X'])
+            .and_then(|(w, h)| Some((w.trim().parse().ok()?, h.trim().parse().ok()?)));
+        match parsed {
+            Some((width, height)) if width > 0 && height > 0 => {
+                let model = Mode {
+                    size: (width, height).into(),
+                    refresh: 60_000,
+                };
+                let virtual_output = Output::new(
+                    "mojia-virtual-1".to_string(),
+                    PhysicalProperties {
+                        size: (0, 0).into(),
+                        subpixel: Subpixel::Unknown,
+                        make: "Mojia".into(),
+                        model: "Virtual".into(),
+                    },
+                );
+                virtual_output.create_global::<crate::state::Mojia>(&state.display_handle);
+                let position = (mode.size.w, 0);
+                virtual_output.change_current_state(
+                    Some(model),
+                    Some(Transform::Normal),
+                    Some(OutputScale::Fractional(1.0)),
+                    Some(position.into()),
+                );
+                virtual_output.set_preferred(model);
+                state.space.map_output(&virtual_output, position);
+                info!(
+                    connector = "VIRTUAL-1",
+                    width,
+                    height,
+                    "输出已接管并映射到 space（虚拟输出，仅供自检）"
+                );
+                info!(
+                    outputs = 2,
+                    position_x = position.0,
+                    desktop_width = mode.size.w + width,
+                    "多输出：桌面已加宽"
+                );
+            }
+            _ => warn!(spec = %spec, "MOJIA_VIRTUAL_OUTPUT 写法不对（要 WxH）"),
+        }
+    }
 
     // ---- dmabuf / EGL ----
     {

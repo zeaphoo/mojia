@@ -1,5 +1,5 @@
 === 1/3 seat & driver ===
-2026-12-06T07:42:24.000683Z  INFO mojia_comp::backend::drm: libseat 会话状态 active=true
+2026-12-06T08:03:02.279444Z  INFO mojia_comp::backend::drm: libseat 会话状态 active=true
 OK   libseat session ready (seat = seat0)
   opened via libseat · master=true · EGL/GLES ready · 672 dmabuf formats
 OK   1 GPU(s), 4 connector(s), 1 connected
@@ -10,11 +10,8 @@ GPU driver: nvidia
 === 3/3 verdict ===
 PASS  outputs mapped: 1
 PASS  first frame flipped (modeset done)
-FAIL  frame loop never reported (is the vblank event source alive?)
-      render errors in log: 0
-      first frame was: INFO mojia_comp::backend::drm: 第一帧已上屏（modeset） width=3840 height=2160
-      (idle desktop only repaints ~1 fps; the loop log now fires every 5s)
-PASS  screen alive: frames 15 -> 18 (panel repaints)
+PASS  frame loop running (frames=20)
+PASS  screen alive: frames 14 -> 18 (panel repaints)
 PASS  shell still attached to the control socket
 PASS  shell up, monitors=1 (one panel each)
 PASS  components mapped: 3
@@ -27,12 +24,11 @@ PASS  components promoted: 3 (panel + dock expected)
       role="notifications" output="-" rect=1x1+0+0 sized=false
       role="dock" output="-" rect=1x1+0+0 sized=false
 PASS  org.mojia.* schemas visible to the shell
-PASS  shell main loop alive (vitals=11 clock=1)
-FAIL  shell log has 1 panic/Gdk lines
-        Gdk-Message: 15:42:50.450: Error reading events from display: Broken pipe
+PASS  shell main loop alive (vitals=11 clock=2)
+PASS  no panic / Gdk fatal in the shell log
 PASS  显示器配置已应用 outputs=1
 
-RESULT: FAIL -- 2 check(s) failed
+RESULT: PASS -- session came up cleanly
 
 full log: /home/ubuntu/mojia-boot.log
 shell   : /home/ubuntu/mojia-shell.log

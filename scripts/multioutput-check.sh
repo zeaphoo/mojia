@@ -88,6 +88,8 @@ bad() { say "FAIL  $*"; fails=$((fails + 1)); }
 note() { say "      $*"; }
 
 # 3.1 两块屏都接管了
+# 注意：「虚拟输出」那行（MOJIA_VIRTUAL_OUTPUT，嵌套后端自检用）也包含同样的措辞，
+# 所以在没有第二块真屏时这段逻辑一样可用
 outputs=$(printf '%s\n' "$clean" | grep -cE "输出已接管并映射到 space|输出已映射到 space")
 if [ "$outputs" -ge 2 ]; then
     ok "outputs attached: $outputs"
@@ -153,6 +155,11 @@ if [ "$fails" -eq 0 ]; then
     say "RESULT: PASS -- extended desktop, one panel per output"
 else
     say "RESULT: FAIL -- $fails check(s) failed"
+fi
+if printf '%s\n' "$clean" | grep -q "虚拟输出"; then
+    say ""
+    say "NOTE: this run used the **virtual** second output (MOJIA_VIRTUAL_OUTPUT)."
+    say "      the model path is verified, but real scanout on two displays still needs hardware."
 fi
 say ""
 say "arrange outputs (left/right/rotate): WAYLAND_DISPLAY=<socket> wlr-randr"

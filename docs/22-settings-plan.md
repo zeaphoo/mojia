@@ -4404,3 +4404,43 @@ cd ~/workspace/mojia && scripts/multioutput-check.sh
 
 脚本支持 `MOUT_VERDICT_ONLY=1 MOJIA_LOG_FILE=<日志>` 离线复看 —— 和
 `boot-check.sh` 一样，两份手工日志（双屏 / 单屏）验证过判定分支。
+
+---
+
+## 91. 没有第二块显示器时怎么验多输出：`MOJIA_VIRTUAL_OUTPUT`
+
+多输出那条链（§77–§79：每屏工作区、每屏一个面板、每屏独立配置）在只有一台
+显示器时完全没法验。所以给嵌套后端加了一个**只给自检用的虚拟输出**：
+
+```sh
+MOJIA_VIRTUAL_OUTPUT=1920x1080 \
+  ./target/debug/mojia-comp --socket vt --shell
+```
+
+它做了什么：
+
+- 造一个真的 `Output`（`wl_output` + `zxdg_output` 事件都是真的），映射到 `(1280, 0)`
+- **没有 scanout**：画不到宿主窗口上（所以你看不到第二块屏的画面）
+- Shell 的 GDK 会看到 `monitors=2` → 建第二个面板；合成器按多输出逻辑把它摆到
+  `x=1280`；每屏配置下发也变成 `outputs=2`
+
+实测（xvfb）：
+
+```
+输出已映射到 space connector="mojia-0" width=1280 height=800
+输出已接管并映射到 space（虚拟输出，仅供自检） connector="VIRTUAL-1" width=1920 height=1080
+多输出：桌面已加宽 outputs=2 position_x=1280 desktop_width=3200
+提升为 Shell 组件 role="panel" output="mojia-0"         rect=1280x34+0+0
+提升为 Shell 组件 role="panel" output="mojia-virtual-1" rect=1920x34+1280+0
+组件已按尺寸提交 role="panel" client_w=1920   ← 两块面板各按各的宽度提交
+组件已按尺寸提交 role="panel" client_w=1280
+显示器配置已应用 outputs=2
+Shell 心跳 ... monitors=2 panels=2 gtk=mojia-0=1280x38 mapped=true,...
+```
+
+`scripts/multioutput-check.sh` 的六项判定对着这份日志跑是 **PASS**，
+脚本会额外提示"这次用的是虚拟输出，真·双屏仍需硬件"。
+
+**能验**：窗口归属（`output_area_for`）、每屏工作区（面板/Dock 只扣自己那块屏）、
+每屏一个面板的创建/布局/提交、每屏独立配置的解析与下发。
+**不能验**：第二块屏的真实 scanout、拔插、`wlr-randr` 排左右。
