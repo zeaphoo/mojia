@@ -259,6 +259,30 @@
       <default>2700</default>
       <summary>夜灯色温（K，越低越暖）</summary>
     </key>
+    <key name="display-resolution" type="s">
+      <default>'auto'</default>
+      <summary>分辨率（`1920x1080@60`；`auto` = 用显示器首选）</summary>
+    </key>
+    <key name="display-transform" type="s">
+      <choices>
+        <choice value="normal"/>
+        <choice value="90"/>
+        <choice value="180"/>
+        <choice value="270"/>
+      </choices>
+      <default>'normal'</default>
+      <summary>方向（正常 / 左转 / 倒置 / 右转）</summary>
+    </key>
+    <key name="display-scale" type="s">
+      <choices>
+        <choice value="1.0"/>
+        <choice value="1.25"/>
+        <choice value="1.5"/>
+        <choice value="2.0"/>
+      </choices>
+      <default>'1.0'</default>
+      <summary>缩放（1.0 = 100%）</summary>
+    </key>
   </schema>
   <schema id="org.mojia.session" path="/org/mojia/session/">
     <key name="language" type="s">

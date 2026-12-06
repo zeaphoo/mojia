@@ -71,6 +71,18 @@ pub trait BackendHandle {
         dmabuf: &Dmabuf,
     ) -> Result<(), String>;
 
+    /// 用户方向 ↔ 后端内部方向 的换算。
+    ///
+    /// **为什么需要**：DRM 后端必须让输出带一个"翻转"（GL 帧缓冲原点在左下，
+    /// KMS 是自顶向下，见 docs/22 §56），也就是用户看到"正常"时，`Output` 上
+    /// 挂的是 `Flipped180`。但对**用户和 wl_output 客户端**来说那必须是 `Normal`
+    /// —— 否则 `wlr-randr` 会显示 flipped180，用户一点"正常"屏幕就倒过来。
+    ///
+    /// 所以约定：`OutputChange.transform` 与 `wl_output` 事件里都是**用户方向**，
+    /// 由后端在真正落地时换算。这个映射是**自反的**（翻转两次等于没翻），
+    /// 所以同一个函数两个方向都用。
+    fn compensate_transform(&self, transform: smithay::utils::Transform) -> smithay::utils::Transform;
+
     /// 应用一批输出配置改动（分辨率/刷新率/位置/变换/缩放/开关）。
     ///
     /// 能改到什么程度是后端的责任：DRM 能真的重新 modeset（`DrmSurface::use_mode`），
@@ -94,6 +106,31 @@ pub struct OutputChange {
     pub position: Option<(i32, i32)>,
     pub transform: Option<smithay::utils::Transform>,
     pub scale: Option<f64>,
+}
+
+/// 和 `Flipped180` 复合：等价于"在翻转集里把旋转再加 180°"。
+///
+/// | 用户方向 | 内部方向 |
+/// |---|---|
+/// | `Normal` | `Flipped180` |
+/// | `_90` | `Flipped270` |
+/// | `_180` | `Flipped` |
+/// | `_270` | `Flipped90` |
+///
+/// 带翻转的用户方向（`wlr-randr` 能设镜像）再翻一次就等于纯旋转，见下半张表。
+/// 这个函数是**自反的**：`f(f(x)) == x`，所以报告方向和落地方向都能用它。
+pub fn flip_compose(transform: smithay::utils::Transform) -> smithay::utils::Transform {
+    use smithay::utils::Transform;
+    match transform {
+        Transform::Normal => Transform::Flipped180,
+        Transform::_90 => Transform::Flipped270,
+        Transform::_180 => Transform::Flipped,
+        Transform::_270 => Transform::Flipped90,
+        Transform::Flipped => Transform::_180,
+        Transform::Flipped90 => Transform::_270,
+        Transform::Flipped180 => Transform::Normal,
+        Transform::Flipped270 => Transform::_90,
+    }
 }
 
 impl crate::state::Mojia {

@@ -418,6 +418,8 @@ pub fn sync_managers(state: &mut Mojia) {
     }
     state.output_management.serial = state.output_management.serial.wrapping_add(1);
     let serial = state.output_management.serial;
+    let backend = state.backend.clone();
+    let backend = backend.as_deref();
     let outputs: Vec<Output> = state.space.outputs().cloned().collect();
 
     // 先把要新建的头算出来（建对象要 &DisplayHandle，借 state 会冲突）
@@ -454,7 +456,7 @@ pub fn sync_managers(state: &mut Mojia) {
             let dh = state.display_handle.clone();
             let Some(binding) = state.output_management.managers.get(index) else { continue };
             let manager = binding.manager.clone();
-            let head = send_new_head(&dh, &manager, &output);
+            let head = send_new_head(&dh, &manager, &output, backend);
             if let Some(binding) = state.output_management.managers.get_mut(index) {
                 binding.heads.push(head);
             }
@@ -462,9 +464,11 @@ pub fn sync_managers(state: &mut Mojia) {
     }
 
     // 3) 重发可变状态（位置/变换/缩放/当前模式可能都变了）
+    // 只借 `state.backend` 的不可变引用，不和 `managers` 的借用打架
+    let backend = state.backend.as_deref();
     for binding in &state.output_management.managers {
         for item in &binding.heads {
-            send_mutable_head_state(item);
+            send_mutable_head_state(item, backend);
         }
         binding.manager.done(serial);
     }
@@ -476,7 +480,12 @@ pub fn sync_managers(state: &mut Mojia) {
 }
 
 /// 新建一个头对象 + 它的模式列表 + 初始状态。
-fn send_new_head(dh: &DisplayHandle, manager: &ZwlrOutputManagerV1, output: &Output) -> HeadBinding {
+fn send_new_head(
+    dh: &DisplayHandle,
+    manager: &ZwlrOutputManagerV1,
+    output: &Output,
+    backend: Option<&dyn crate::backend::BackendHandle>,
+) -> HeadBinding {
     let client = manager.client().expect("manager 没有 client？");
     let head = client
         .create_resource::<ZwlrOutputHeadV1, _, Mojia>(dh, 1, ())
@@ -513,12 +522,15 @@ fn send_new_head(dh: &DisplayHandle, manager: &ZwlrOutputManagerV1, output: &Out
         head,
         modes,
     };
-    send_mutable_head_state(&binding);
+    send_mutable_head_state(&binding, backend);
     binding
 }
 
 /// 重发"会变的那几个"字段。
-fn send_mutable_head_state(binding: &HeadBinding) {
+fn send_mutable_head_state(
+    binding: &HeadBinding,
+    backend: Option<&dyn crate::backend::BackendHandle>,
+) {
     let output = &binding.output;
     let head = &binding.head;
     head.enabled(1);
@@ -531,7 +543,10 @@ fn send_mutable_head_state(binding: &HeadBinding) {
     // 注意：协议里的 position 是**输出逻辑坐标**，和 `space` 里的位置是同一个
     let location = output.current_location();
     head.position(location.x, location.y);
-    head.transform(transform_to_wl(output.current_transform()));
+    // `Output` 上挂的是**内部方向**（DRM 带翻转补偿），协议里要给**用户方向**
+    let internal = output.current_transform();
+    let user = backend.map(|b| b.compensate_transform(internal)).unwrap_or(internal);
+    head.transform(transform_to_wl(user));
     head.scale(output.current_scale().fractional_scale());
 }
 

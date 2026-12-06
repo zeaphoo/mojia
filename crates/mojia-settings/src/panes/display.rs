@@ -1,12 +1,23 @@
-//! 显示器：输出（连接器）只读信息。
+//! 显示器：分辨率 / 方向 / 缩放 + 输出（连接器）只读信息。
 //!
-//! 夜灯挪到了「色彩」那一页（真 gamma LUT 在 DRM 后端生效），这里只放显示器
-//! 的只读状态：型号、连接状态、可用分辨率。同一件事不摆两处，免得两边都能改。
+//! ## 谁在真正干活
 //!
-//! 分辨率/刷新率/旋转/缩放这一页还**没有**控件：合成器侧已经有写通道了
-//! （`zwlr_output_manager_v1`，`wlr-randr` 能改、实测通过），但设置中心往
-//! 下发的链路还没接（要新增 gsettings 键 + Shell 监听 + 控制面请求）。
-//! 在接完之前不摆控件——点了没反应比没有更糟。
+//! ```text
+//! 这一页 → org.mojia.wm 的三个键
+//!        → Shell 监听并下发 Request::SetDisplayConfig
+//!        → 合成器 apply_output_changes（和 wlr-output-management 同一份实现）
+//!        → DRM 后端 use_mode + 重建 gbm_surface（真 modeset）
+//! ```
+//!
+//! 所以这一页**可以**写 —— 之前只读是因为那条链没接完（"点了没反应比没有更糟"）。
+//!
+//! ## 为什么分辨率的下拉是"扫出来的"
+//!
+//! 可选模式取决于插着的显示器，不可能写成静态枚举。这里直接读 sysfs
+//! （`mojia-display`：读它不需要 DRM master，也不会打扰正在跑的会话），
+//! 加上一项「自动」= 用显示器的首选模式。
+//!
+//! 夜灯在「色彩」那一页（真 gamma LUT 在 DRM 后端生效）—— 同一件事不摆两处。
 
 use gtk::prelude::*;
 use mojia_display as display;
@@ -15,15 +26,18 @@ use mojia_settings_core::panes;
 use crate::widget::{self, Ctx};
 
 pub fn build(ctx: &Ctx) -> gtk::ScrolledWindow {
-    let _ = ctx; // 这一页全是只读信息
     let (scrolled, content) = widget::page();
 
     widget::pane_header(
         &content,
         "显示器",
-        "这里只有输出的只读信息。夜灯（真 gamma LUT）在「色彩」里——\
-         同一件事不摆两处，免得两边都能改、互相打架。",
+        "分辨率、方向、缩放改完立刻生效：合成器会真的重新 modeset\
+         （DRM 后端；嵌套后端会拒绝并说明原因）。夜灯在「色彩」里。",
     );
+
+    let layout = panes::section("display", "layout").expect("catalog 与 panes 必须一致");
+    let layout_card = widget::section(&content, layout.title_zh, layout.description_zh);
+    build_layout(ctx, &layout_card);
 
     let output = panes::section("display", "output").expect("catalog 与 panes 必须一致");
     let card = widget::section(&content, output.title_zh, output.description_zh);
@@ -31,6 +45,32 @@ pub fn build(ctx: &Ctx) -> gtk::ScrolledWindow {
     build_outputs(&card);
 
     scrolled
+}
+
+/// 排列与缩放：分辨率（扫自 sysfs）/ 方向 / 缩放。
+fn build_layout(ctx: &Ctx, card: &gtk::Box) {
+    // 「自动」+ 所有连接器报的模式（去重、按像素数降序，sysfs 已经排好）
+    let mut options: Vec<(String, String)> = vec![("auto".into(), "自动（显示器首选）".into())];
+    for output in display::outputs().iter().filter(|o| o.status.is_connected()) {
+        for mode in output.modes_with_refresh() {
+            let value = match mode.refresh {
+                Some(refresh) => format!("{}x{}@{:.0}", mode.width, mode.height, refresh),
+                None => format!("{}x{}", mode.width, mode.height),
+            };
+            if options.iter().any(|(existing, _)| existing == &value) {
+                continue;
+            }
+            let label = match mode.nickname() {
+                Some(nickname) => format!("{}（{nickname}）", mode.label()),
+                None => mode.label(),
+            };
+            options.push((value, label));
+        }
+    }
+
+    widget::str_options_labeled_row(ctx, widget::key("display.resolution"), card, options);
+    widget::enum_row(ctx, widget::key("display.transform"), card);
+    widget::enum_row(ctx, widget::key("display.scale"), card);
 }
 
 /// 输出（连接器）列表：型号、状态、可选分辨率。
@@ -87,9 +127,8 @@ fn build_outputs(card: &gtk::Box) {
     }
 
     card.append(&widget::info_row(
-        "为什么不能改",
-        "设分辨率/刷新率/旋转要走合成的 output-management（需要 DRM 后端）；\
-         缩放还要分数缩放。合成器现在是嵌套在宿主窗口里的 winit 后端，\
-         这些值由宿主决定——所以这一页只显示，不摆点了没用的控件。",
+        "改了没反应？",
+        "分辨率要 DRM 后端才能真的 modeset；嵌套（winit）后端里屏幕尺寸由宿主窗口决定，\
+         合成器会明确拒绝并在日志里写原因。方向/缩放在两种后端都能生效。",
     ));
 }

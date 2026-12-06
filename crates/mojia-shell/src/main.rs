@@ -5,6 +5,7 @@
 
 mod client;
 mod clock;
+mod display_settings;
 mod desktop_entry;
 mod dock_settings;
 mod dock;
@@ -175,6 +176,7 @@ fn main() {
         keybindings::install(shell_client.clone());
         workspaces::watch(shell_client.clone());
         nightlight::watch(shell_client.clone());
+        display_settings::watch(shell_client.clone());
         pointer::watch(shell_client.clone());
         let notification_rx = notifications::spawn_service();
         panel.present();

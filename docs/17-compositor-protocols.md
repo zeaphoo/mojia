@@ -94,6 +94,7 @@ zxdg_output_manager_v1
 | `xdg-activation` | 任何客户端都能提权（没有校验 token 是否来自"用户手势"） |
 | `primary-selection` | 只做了管理端，没有测试过中键粘贴（需要终端类客户端） |
 | `data-control` | 只桥接到 `wl_data_device` 的选中 clipboard；`primary` 传了但没验证（要终端类客户端） |
+| `output-management` 的方向 | 报告/接收的都是**用户方向**，DRM 的翻转补偿在后端换算（docs/22 §76.3）；旋转 90° 后画面与输入尚未上真机验证 |
 | `ext-idle-notify` | 只接了默认 seat；多 seat 时要在每个 seat 上 `notify_activity` |
 
 ## 5. 下一步（地基第一波剩下的）

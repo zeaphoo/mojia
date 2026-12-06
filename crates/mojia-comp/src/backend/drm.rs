@@ -866,6 +866,19 @@ impl FrameSource {
     }
 }
 
+/// `MOJIA_DRM_TRANSFORM`（**用户方向**）：`normal` / `90` / `180` / `270`。
+///
+/// 内部方向不在这里定：DRM 一定要再复合一层翻转（§56），由 `flip_compose` 负责。
+fn user_transform_from_env() -> smithay::utils::Transform {
+    use smithay::utils::Transform;
+    match std::env::var("MOJIA_DRM_TRANSFORM").as_deref() {
+        Ok("90") => Transform::_90,
+        Ok("180") => Transform::_180,
+        Ok("270") => Transform::_270,
+        _ => Transform::Normal,
+    }
+}
+
 /// `--drm-check`：只报告，不改状态。输出 **ASCII only**（会跑在控制台上）。
 pub fn check(seat: &str) -> Result<(), String> {
     println!("== DRM backend self-check (read-only: no modeset, no page flip) ==\n");
@@ -1228,11 +1241,10 @@ impl DrmRuntime {
             },
         );
         output.create_global::<crate::state::Mojia>(&state.display_handle);
-        // **实测结论**：DRM 后端必须 `Flipped180`（Normal 会上下颠倒，见 §56）。
-        let transform = match std::env::var("MOJIA_DRM_TRANSFORM").as_deref() {
-            Ok("normal") => smithay::utils::Transform::Normal,
-            _ => smithay::utils::Transform::Flipped180,
-        };
+        // **实测结论**：DRM 后端必须带一层翻转（Normal 会上下颠倒，见 §56）。
+        // `MOJIA_DRM_TRANSFORM` 现在表示**用户方向**（`normal` / `90` / `180` / `270`），
+        // 内部方向由 `flip_compose` 算出来。默认 normal = 内部 Flipped180，和以前一致。
+        let transform = crate::backend::flip_compose(user_transform_from_env());
         output.change_current_state(
             Some(output_mode),
             Some(transform),
@@ -1564,7 +1576,12 @@ impl DrmRuntime {
             if change.position.is_some() || change.transform.is_some() || change.scale.is_some() {
                 let location = out.output.current_location();
                 let position = change.position.unwrap_or((location.x, location.y));
-                let transform = change.transform.unwrap_or_else(|| out.output.current_transform());
+                // 客户端/设置给的是**用户方向**，这里换算成内部方向（带翻转补偿）
+                let transform = crate::backend::flip_compose(
+                    change
+                        .transform
+                        .unwrap_or_else(|| crate::backend::flip_compose(out.output.current_transform())),
+                );
                 let scale = change
                     .scale
                     .map(OutputScale::Fractional)
@@ -2048,6 +2065,11 @@ impl crate::backend::BackendHandle for DrmHandle {
         crate::backend::capture_into_dmabuf(renderer, state, &output, size, dmabuf)
     }
 
+    fn compensate_transform(&self, transform: smithay::utils::Transform) -> smithay::utils::Transform {
+        // DRM 必须带一层翻转（§56），用户方向 = 内部方向复合一次翻转
+        crate::backend::flip_compose(transform)
+    }
+
     fn apply_output_changes(
         &self,
         state: &mut crate::state::Mojia,
@@ -2077,7 +2099,6 @@ pub fn init(
     use smithay::{
         backend::session::{Event as SessionEvent, Session},
         output::{Mode as OutputMode, Output, PhysicalProperties, Scale as OutputScale, Subpixel},
-        utils::Transform,
     };
 
     let seat = std::env::var("MOJIA_SEAT").unwrap_or_else(|_| "seat0".into());
@@ -2257,11 +2278,9 @@ pub fn init(
     //   - Flipped180：`OutputDamageTracker` 把场景翻过来画，正好抵消 GL 帧缓冲
     //     "原点在左下"这件事，画面与指针就一致了。
     // 想复现那个颠倒的画面：`MOJIA_DRM_TRANSFORM=normal`。
-    let transform = match std::env::var("MOJIA_DRM_TRANSFORM").as_deref() {
-        Ok("normal") => Transform::Normal,
-        _ => Transform::Flipped180,
-    };
-    info!(?transform, "输出变换");
+    let user_transform = user_transform_from_env();
+    let transform = crate::backend::flip_compose(user_transform);
+    info!(?user_transform, ?transform, "输出变换（用户方向 → 内部方向）");
     output.change_current_state(
         Some(output_mode),
         Some(transform),

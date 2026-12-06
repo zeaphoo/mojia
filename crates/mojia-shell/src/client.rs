@@ -78,6 +78,13 @@ pub enum Request {
         mouse: PointerSettings,
         touchpad: PointerSettings,
     },
+    /// 显示器配置（分辨率 / 方向 / 缩放）。Shell 读 `org.mojia.wm` 后下发；
+    /// 合成器走和 `wlr-output-management` 同一份实现。
+    SetDisplayConfig {
+        resolution: String,
+        transform: String,
+        scale: f64,
+    },
     /// 工作区模式（`org.gnome.mutter` + `org.gnome.desktop.wm.preferences`）
     SetWorkspaces { dynamic: bool, count: usize },
     /// 快捷键表（原样转发 `org.mojia.wm.keybindings` 的值）

@@ -925,6 +925,9 @@ impl Mojia {
                 tracing::info!(dynamic, count, total = self.workspaces.count(), "工作区模式已设置");
                 self.publish_state();
             }
+            ipc::Request::SetDisplayConfig { resolution, transform, scale } => {
+                self.apply_display_config(&resolution, &transform, scale);
+            }
             ipc::Request::Lock => self.set_locked(true),
             ipc::Request::Unlock => self.set_locked(false),
             ipc::Request::Ping => {}
@@ -1265,6 +1268,47 @@ impl Mojia {
 }
 
 impl Mojia {
+    /// 应用 Shell 下发的显示器配置（分辨率/方向/缩放）。
+    ///
+    /// 和 `wlr-output-management` 走**同一份** `apply_output_changes`：两条入口，
+    /// 一套实现。差别只有"谁来指定输出"——那边是客户端点名字，这边是主输出。
+    pub fn apply_display_config(&mut self, resolution: &str, transform: &str, scale: f64) {
+        let Some(output) = self.space.outputs().next().cloned() else {
+            tracing::warn!("还没有输出，显示器配置无处落地");
+            return;
+        };
+
+        let mode = match parse_mode_spec(resolution) {
+            Ok(mode) => mode,
+            Err(err) => {
+                tracing::warn!(spec = resolution, %err, "分辨率写法不对，忽略这一项");
+                None
+            }
+        };
+        let transform = parse_user_transform(transform);
+        let change = crate::backend::OutputChange {
+            output_name: output.name(),
+            enabled: true,
+            mode,
+            position: None,
+            transform: Some(transform),
+            scale: Some(scale.clamp(0.5, 4.0)),
+        };
+        match self.apply_output_changes(&[change]) {
+            Ok(()) => {
+                tracing::info!(
+                    resolution = resolution,
+                    ?transform,
+                    scale,
+                    "显示器配置已应用"
+                );
+                self.publish_state();
+            }
+            // 失败要能看见原因：嵌套后端改不了分辨率、模式不在列表里、最后一个输出不许关……
+            Err(err) => tracing::warn!(%err, "显示器配置应用失败"),
+        }
+    }
+
     /// 调试钩子：`MOJIA_SCREENSHOT_AFTER=<秒>` 到点自动发一次截图请求。
     ///
     /// 为什么需要：`<Print>` 得有人按，而无头会话（xvfb + 自动脚本）里没法按键。
@@ -1815,4 +1859,98 @@ fn frame_rect(entry: &WindowEntry) -> MjRect {
         0
     };
     MjRect::new(rect.x, rect.y - header, rect.w, rect.h + header)
+}
+
+/// `auto`（或空）= 不改分辨率；`1920x1080` / `1920x1080@60` → smithay `Mode`
+///
+/// 刷新率单位是 Hz（gsettings 里人写的是 `@60`），协议里是 mHz，转换在这里做一次。
+fn parse_mode_spec(spec: &str) -> Result<Option<smithay::output::Mode>, String> {
+    let spec = spec.trim();
+    if spec.is_empty() || spec == "auto" {
+        return Ok(None);
+    }
+    let (size, refresh) = match spec.split_once('@') {
+        Some((size, refresh)) => (size, Some(refresh)),
+        None => (spec, None),
+    };
+    let (width, height) = size
+        .split_once(['x', 'X'])
+        .ok_or_else(|| format!("要写成 `1920x1080` 或 `1920x1080@60`，收到 {spec}"))?;
+    let width: i32 = width.trim().parse().map_err(|_| format!("宽度不是数字：{width}"))?;
+    let height: i32 = height.trim().parse().map_err(|_| format!("高度不是数字：{height}"))?;
+    let refresh = match refresh {
+        Some(value) => {
+            let hz: f64 = value.trim().parse().map_err(|_| format!("刷新率不是数字：{value}"))?;
+            (hz * 1000.0).round() as i32
+        }
+        // 0 = "这一尺寸随便哪个刷新率"（由后端按模式列表匹配）
+        None => 0,
+    };
+    if width <= 0 || height <= 0 {
+        return Err(format!("尺寸不合法：{width}x{height}"));
+    }
+    Ok(Some(smithay::output::Mode {
+        size: (width, height).into(),
+        refresh,
+    }))
+}
+
+/// `normal` / `90` / `180` / `270` → 用户方向
+///
+/// 只认这四个：`flipped*` 是 wlr-randr 那种工具才用的镜像态，设置界面不暴露。
+/// 认不出来就 `Normal`（**不要**猜成 90 让人把屏幕转坏）。
+fn parse_user_transform(spec: &str) -> smithay::utils::Transform {
+    use smithay::utils::Transform;
+    match spec.trim() {
+        "90" => Transform::_90,
+        "180" => Transform::_180,
+        "270" => Transform::_270,
+        _ => Transform::Normal,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mode_spec_auto_means_no_change() {
+        assert!(parse_mode_spec("auto").unwrap().is_none());
+        assert!(parse_mode_spec("").unwrap().is_none());
+        assert!(parse_mode_spec("  auto  ").unwrap().is_none());
+    }
+
+    #[test]
+    fn mode_spec_parses_size_and_refresh() {
+        let mode = parse_mode_spec("1920x1080@60").unwrap().unwrap();
+        assert_eq!((mode.size.w, mode.size.h), (1920, 1080));
+        assert_eq!(mode.refresh, 60_000);
+
+        // 小数刷新率（59.94 Hz 是真实存在的）
+        let mode = parse_mode_spec("3840x2160@59.94").unwrap().unwrap();
+        assert_eq!(mode.refresh, 59_940);
+
+        // 不写刷新率 = 0，交给后端按尺寸匹配
+        let mode = parse_mode_spec("1280x720").unwrap().unwrap();
+        assert_eq!(mode.refresh, 0);
+    }
+
+    #[test]
+    fn mode_spec_rejects_garbage() {
+        assert!(parse_mode_spec("1920").is_err());
+        assert!(parse_mode_spec("abcxdef").is_err());
+        assert!(parse_mode_spec("0x0").is_err());
+        assert!(parse_mode_spec("1920x1080@fast").is_err());
+    }
+
+    #[test]
+    fn transform_spec_only_four_rotations() {
+        use smithay::utils::Transform;
+        assert_eq!(parse_user_transform("90"), Transform::_90);
+        assert_eq!(parse_user_transform("180"), Transform::_180);
+        assert_eq!(parse_user_transform("270"), Transform::_270);
+        // 未知值退回 Normal，不猜
+        assert_eq!(parse_user_transform("flipped90"), Transform::Normal);
+        assert_eq!(parse_user_transform(""), Transform::Normal);
+    }
 }

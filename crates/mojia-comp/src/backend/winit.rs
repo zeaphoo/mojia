@@ -166,6 +166,11 @@ impl BackendHandle for WinitHandle {
         }
     }
 
+    fn compensate_transform(&self, transform: Transform) -> Transform {
+        // 嵌套后端没有那个"GL 帧缓冲上下颠倒"的问题，不需要补偿
+        transform
+    }
+
     fn apply_output_changes(
         &self,
         state: &mut Mojia,

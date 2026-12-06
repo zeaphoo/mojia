@@ -332,14 +332,22 @@ const PRINTER_SECTIONS: &[SectionDef] = &[
 ];
 
 const DISPLAY_SECTIONS: &[SectionDef] = &[
+    SectionDef::new(
+        "layout",
+        "排列与缩放",
+        "Layout & Scaling",
+        "分辨率、方向、缩放。改完立刻生效：Shell 写 gsettings 并下发给合成器，         合成器走 output-management 那套逻辑（真的重新 modeset）。",
+        "Resolution, orientation and scaling. Applies immediately via the compositor's \
+         output-management path (a real modeset).",
+    ),
     SectionDef::info(
         "output",
         "输出",
         "Outputs",
         "从 sysfs（/sys/class/drm）只读枚举连接器：型号、连接状态、可选分辨率。\
-         读 sysfs 不需要 DRM master，所以不打扰正在跑的会话；改分辨率要等合成器的 DRM 后端。",
+         读 sysfs 不需要 DRM master，所以不打扰正在跑的会话。要改就去上面的「排列与缩放」。",
         "Read-only connector list from sysfs: model, status, modes. Reading sysfs needs no DRM \
-         master; changing modes waits for the compositor's DRM backend.",
+         master. To change anything, use \"Layout & Scaling\" above.",
     ),
 ];
 
@@ -536,9 +544,9 @@ pub static PANES: &[PaneDef] = &[
 
     // ---- 设备与显示 ----------------------------------------------------
     ready!("display", PaneGroup::Devices, "video-display-symbolic",
-        "显示器", "Displays", "夜灯（暖色近似）；分辨率/缩放等 output-management 尚未实现。",
-        "Night light (approximate tint); resolution/scaling await output management.",
-        ["display", "monitor", "night light", "warm", "显示器", "夜灯", "色温", "护眼"],
+        "显示器", "Displays", "分辨率、方向、缩放（走合成器的 output-management），以及夜灯的只读信息。",
+        "Resolution, orientation and scaling via output management, plus read-only output info.",
+        ["display", "monitor", "resolution", "scale", "rotate", "显示器", "分辨率", "缩放", "旋转"],
         DISPLAY_SECTIONS),
     ready!("sound", PaneGroup::Devices, "audio-volume-high-symbolic",
         "声音", "Sound", "输出/输入设备、音量与默认设备（PipeWire / pactl）。",

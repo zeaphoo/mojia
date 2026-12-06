@@ -68,6 +68,24 @@ const MOUSE_ACCEL: &[EnumChoice] = &[
     EnumChoice::new("flat", "平面", "Flat"),
 ];
 
+/// 方向：给用户看的名字是"正常/左转/倒置/右转"，值就是 wl_output 的旋转角。
+///
+/// 注意：DRM 后端内部还要再做一次"翻转补偿"（GL 帧缓冲原点在左下，
+/// 见 docs/22 §56），那是后端的事，用户和 wl_output 客户端看到的都是这里的值。
+const DISPLAY_TRANSFORMS: &[EnumChoice] = &[
+    EnumChoice::new("normal", "正常（横屏）", "Normal"),
+    EnumChoice::new("90", "左转 90°（竖屏）", "Rotate 90°"),
+    EnumChoice::new("180", "倒置 180°", "Upside down"),
+    EnumChoice::new("270", "右转 90°（竖屏）", "Rotate 270°"),
+];
+
+const DISPLAY_SCALES: &[EnumChoice] = &[
+    EnumChoice::new("1.0", "100%", "100%"),
+    EnumChoice::new("1.25", "125%", "125%"),
+    EnumChoice::new("1.5", "150%", "150%"),
+    EnumChoice::new("2.0", "200%", "200%"),
+];
+
 const COLOR_SCHEMES: &[EnumChoice] = &[
     EnumChoice::new("default", "跟随系统", "Default"),
     EnumChoice::new("prefer-light", "浅色", "Light"),
@@ -247,6 +265,37 @@ static STATIC_KEYS: &[KeyDef] = &[
         "一次最多列几条设置结果；超出部分请直接在设置中心里搜。",
         "How many settings results the overview lists at most.",
         ["search", "limit", "results", "搜索", "上限", "条数"]
+    ),
+    // ---- 显示器 › 排列与缩放 ----------------------------------------------
+    key_in!(
+        SCHEMA_WM,
+        "display.resolution", "display", "layout", "display-resolution",
+        ValueType::Str, DefaultValue::Str("auto"), &[AppliedBy::Comp, AppliedBy::Shell],
+        "分辨率", "Resolution",
+        "「自动」= 用显示器的首选模式（不改）。改这里会真的重新 modeset（DRM 后端）；         嵌套后端改不了分辨率，会拒绝并说明原因。",
+        "Auto means the monitor's preferred mode. Changing it triggers a real modeset on DRM; \
+         the nested backend refuses and says why.",
+        ["resolution", "mode", "1920x1080", "refresh", "分辨率", "刷新率", "模式"]
+    ),
+    key_in!(
+        SCHEMA_WM,
+        "display.transform", "display", "layout", "display-transform",
+        ValueType::Enum(DISPLAY_TRANSFORMS), DefaultValue::Str("normal"),
+        &[AppliedBy::Comp, AppliedBy::Shell],
+        "方向", "Orientation",
+        "整屏旋转。竖屏显示器选「左转 90°」；触摸板/鼠标坐标会跟着转。",
+        "Rotate the whole output. Pick 90° for a portrait monitor; input follows the rotation.",
+        ["rotate", "portrait", "landscape", "orientation", "旋转", "竖屏", "横屏", "方向"]
+    ),
+    key_in!(
+        SCHEMA_WM,
+        "display.scale", "display", "layout", "display-scale",
+        ValueType::Enum(DISPLAY_SCALES), DefaultValue::Str("1.0"),
+        &[AppliedBy::Comp, AppliedBy::Shell],
+        "缩放", "Scale",
+        "界面整体放大。150% 适合 4K；分数缩放会让不支持它的老应用变模糊。",
+        "Scale the whole UI. 150% suits 4K; apps without fractional scaling get blurry.",
+        ["scale", "hidpi", "fractional", "zoom", "缩放", "放大", "高分屏"]
     ),
     // ---- 色彩 › 夜灯 ------------------------------------------------------
     key_in!(

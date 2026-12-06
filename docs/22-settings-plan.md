@@ -3433,3 +3433,89 @@ deadline 永远轮不到检查 —— 探针第一次跑就挂死了。wayland-c
 也相应放宽，不再要求"每个默认键都有修饰键"。
 
 实现与实测见 docs/15-capture-plan.md §12。
+
+---
+
+## 76. 「显示器」页真的能改了：分辨率 / 方向 / 缩放
+
+§74 把写通道（`zwlr_output_manager_v1`）做出来了，但设置中心这一页还是只读的，
+理由写在代码注释里："点了没反应比没有更糟"。这一节把最后三步接完。
+
+### 76.1 整条链
+
+```text
+设置页（三个下拉）
+  → org.mojia.wm: display-resolution / display-transform / display-scale
+  → Shell 监听（mojia-shell/src/display_settings.rs）→ Request::SetDisplayConfig
+  → 合成器 apply_display_config → Mojia::apply_output_changes
+  → DRM: DrmSurface::use_mode + 重建 gbm_surface + 重建 DamageTracker
+```
+
+关键：**和 `wlr-output-management` 共用同一份 `apply_output_changes`**。两条入口
+（客户端点名字 / 设置中心的主输出）一套实现，不写第二份。
+
+### 76.2 为什么分辨率的下拉是"扫出来的"
+
+可选模式取决于插着的显示器，写成静态枚举是不可能的。这里直接读 sysfs
+（`mojia-display`：读它不需要 DRM master，也不打扰正在跑的会话），第一项固定是
+**「自动（显示器首选）」**，值就是字符串 `auto`。
+
+gsettings 里就是普通字符串 `1920x1080@60` —— 换台显示器也不会因为枚举失配而炸掉，
+最多是"这个模式不存在"，合成器会明确说哪一行：
+
+```
+WARN 显示器配置应用失败 err=mojia-0 没有 1024x768 这个模式
+```
+
+### 76.3 方向：用户方向 vs 内部方向（这一节是重点）
+
+DRM 后端必须让输出带一层**翻转**（GL 帧缓冲原点在左下，KMS 自顶向下，见 §56）。
+于是"用户看到正常"时 `Output` 上挂的是 `Flipped180`。这会带来两个坑：
+
+1. `wl_output` / `wlr-randr` 会显示 `flipped180` —— 用户以为是镜像模式
+2. 用户在 `wlr-randr` 里点"normal"，屏幕立刻上下颠倒
+
+所以现在分两个概念，换算只在一个地方做（`backend::flip_compose`，**自反**函数）：
+
+| 用户方向 | `Output` 内部方向 |
+|---|---|
+| `normal` | `Flipped180` |
+| `90` | `Flipped270` |
+| `180` | `Flipped` |
+| `270` | `Flipped90` |
+
+- `OutputChange.transform` 与 `wl_output` 事件里一律是**用户方向**
+- 后端在落地时 `compensate_transform()`（DRM = `flip_compose`，winit = 恒等）
+- `wlr-output-management` 报告时反向再算一次（同一个自反函数）
+- `MOJIA_DRM_TRANSFORM` 也从"内部方向"改成"用户方向"（`normal`/`90`/`180`/`270`）
+
+`flip_compose` 有单测覆盖：8 个方向两两复合、自反性（`f(f(x)) == x`）。
+
+### 76.4 三个键一起下发
+
+`apply_output_changes` 的语义是"一批改动一起落地"。分辨率改了要重建 gbm_surface，
+方向和缩放再各来一次就是第二次 modeset（会黑一下）。所以 `Request::SetDisplayConfig`
+每次带**整份**配置，合成器一次算完 —— 顺手解决了"刚启动时三个键怎么送"。
+
+Shell 那边有去重（`last` 比较），一次 gsettings 改动触发的多个 signal 不会连发。
+
+### 76.5 实测（xvfb 嵌套会话）
+
+```
+== 初始 ==
+[0] mojia-0 enabled=true pos=(0, 0) transform=normal scale=1.00
+
+== gsettings set display-scale 1.5 ==
+[0] ... transform=normal scale=1.50            ← serial 也涨了（2）
+
+== gsettings set display-transform 90 ==
+[0] ... transform=90 scale=1.50                ← 报的是**用户方向**，不是 Flipped180
+
+== gsettings set display-resolution 1024x768 ==
+[0] ... 还是 1280x800                           ← 嵌套后端没有这个模式
+WARN 显示器配置应用失败 err=mojia-0 没有 1024x768 这个模式
+```
+
+**没验的**：DRM 上的真 modeset（`use_mode`）和 90°/270° 旋转后画面是否正、
+坐标是否跟着转。这两件必须上真机（`wlr-randr`/设置中心都行），
+`docs/22 §74.4` 的清单里记着。
