@@ -4377,3 +4377,30 @@ BOOT_CHECK_VERDICT_ONLY=1 MOJIA_LOG_FILE=<日志> scripts/boot-check.sh
 | `boot-check.sh` 13 项 | 一条命令给出 PASS/FAIL |
 
 以前"桌面冻住"只能靠人形容"时钟不动了"，现在一条命令能把范围缩到一格。
+
+---
+
+## 90. 多输出自检：`scripts/multioutput-check.sh`
+
+多输出这条路（§77–§79）全是**单屏回归**，双屏从来没验过。插上第二块屏之后：
+
+```sh
+cd ~/workspace/mojia && scripts/multioutput-check.sh
+```
+
+六项，都从日志判定（ASCII，最后一行 `RESULT: PASS/FAIL`）：
+
+| 检查 | 判据 |
+|---|---|
+| 两块屏都接管 | `输出已接管并映射到 space` ×≥2 |
+| 桌面**变宽**（不是镜像） | `desktop_width` > 最宽的单块屏 |
+| 每块屏一个面板 | `提升为 Shell 组件 role="panel"` ×≥2 且 Shell `monitors=2` |
+| 面板各按各的宽度提交 | 两个 panel 的 `client_w` 不同（3840 / 1920）|
+| 每屏配置落地 | `显示器配置已应用 outputs=2` |
+| 多输出下帧还在动 | 心跳 `frames` 两次采样递增 |
+
+第一条就是"镜像 vs 扩展"的分水岭：`desktop_width` 必须**大于**单块屏最宽的那个，
+等于它就是叠在 (0,0) 的镜像（§77 之前的行为）。
+
+脚本支持 `MOUT_VERDICT_ONLY=1 MOJIA_LOG_FILE=<日志>` 离线复看 —— 和
+`boot-check.sh` 一样，两份手工日志（双屏 / 单屏）验证过判定分支。

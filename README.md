@@ -93,8 +93,10 @@
   `scripts/boot-check.sh` 只验**起得来**（输出接管 → 第一帧 modeset → 帧循环 →
   Shell 面板/Dock 变组件 → 每屏配置落地 → org.mojia.* schema 可见）；
   `scripts/tty3-check.sh` 验截图（dmabuf + toplevel）；
-  `scripts/dpms-check.sh` 验熄屏（DPMS off/on）。三条都只输出 ASCII
-  （VT 控制台没有中文字形），最后一行是 `RESULT: PASS/FAIL`
+  `scripts/dpms-check.sh` 验熄屏（DPMS off/on）、`scripts/multioutput-check.sh`
+  验**扩展桌面**（两块屏各接管、桌面变宽、每屏一个面板、每屏配置落地）。
+  四条都只输出 ASCII（VT 控制台没有中文字形），最后一行是 `RESULT: PASS/FAIL`；
+  都支持 `*_VERDICT_ONLY=1` 复看已有日志
 - **显示器**：`mojia-display` 只读 `/sys/class/drm` + 解析 EDID（厂商/型号/生产周/
   分辨率与刷新率），**不需要 DRM master**，所以不打扰正在跑的会话；夜灯由合成器叠一层暖色
 - **存储**：`mojia-udisks` 把 UDisks2 封装抽出来，顶栏磁盘菜单与设置中心共用；
