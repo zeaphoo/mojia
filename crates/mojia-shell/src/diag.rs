@@ -16,14 +16,21 @@
 //!
 //! 三个一起看就能区分"主循环堵了"和"界面真的没变化"。
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{
+    atomic::{AtomicU64, AtomicUsize, Ordering},
+    Mutex,
+};
 
 static VITALS: AtomicU64 = AtomicU64::new(0);
 static CLOCK: AtomicU64 = AtomicU64::new(0);
 static PANELS: AtomicUsize = AtomicUsize::new(0);
 static MONITORS: AtomicUsize = AtomicUsize::new(0);
 static LAST_VITALS: Mutex<String> = Mutex::new(String::new());
+thread_local! {
+    /// 面板状态探针（只可能在 GTK 主线程调用 —— 它们要读 gtk 窗口）
+    static PANEL_PROBES: std::cell::RefCell<Vec<Box<dyn Fn() -> String>>> =
+        std::cell::RefCell::new(Vec::new());
+}
 /// 主循环每 1 秒加一（由 glib 定时器驱动）：看门狗线程据此判断"主循环还活着吗"
 static LOOP_BEATS: AtomicU64 = AtomicU64::new(0);
 /// 当前正在执行的阶段（面包屑）：主循环卡住时告诉我们是**卡在哪个回调里**
@@ -56,6 +63,12 @@ pub fn note_clock() {
 }
 
 /// 主循环起来之后调一次：报显示器/面板数量，并起 10 秒心跳。
+/// 注册一个"面板状态探针"（GTK 侧尺寸/mapped），心跳里会打出来。
+/// 只在主线程调用（探针里会碰 GTK）。
+pub fn probe_panel(make: impl Fn() -> String + 'static) {
+    PANEL_PROBES.with(|probes| probes.borrow_mut().push(Box::new(make)));
+}
+
 pub fn install(monitors: usize, panels: usize) {
     MONITORS.store(monitors, Ordering::Relaxed);
     PANELS.store(panels, Ordering::Relaxed);
@@ -100,11 +113,15 @@ pub fn install(monitors: usize, panels: usize) {
             .lock()
             .map(|text| text.clone())
             .unwrap_or_default();
+        // GTK 自己认为窗口多大 / mapped 没有：和合成器侧的 bookkeeping 是两回事
+        let gtk: Vec<String> =
+            PANEL_PROBES.with(|probes| probes.borrow().iter().map(|probe| probe()).collect());
         tracing::info!(
             vitals = VITALS.load(Ordering::Relaxed),
             clock = CLOCK.load(Ordering::Relaxed),
             monitors = MONITORS.load(Ordering::Relaxed),
             panels = PANELS.load(Ordering::Relaxed),
+            gtk = %gtk.join(","),
             last_vitals = %last,
             "Shell 心跳"
         );

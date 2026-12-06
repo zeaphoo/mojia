@@ -58,6 +58,19 @@ impl Panel {
         Self::new_on(app, client, store, None)
     }
 
+    /// 诊断用：GTK **自己**认为窗口多大、mapped 没有。
+    ///
+    /// 和合成器侧的 `mapped`（我们自己 bookkeeping）是两回事：
+    /// 这个才代表"GTK 愿不愿意往这块 surface 上画"。
+    pub fn debug_state(&self) -> (i32, i32, bool, bool) {
+        (
+            self.window.width(),
+            self.window.height(),
+            self.window.is_mapped(),
+            self.window.is_visible(),
+        )
+    }
+
     /// 关掉这块面板（显示器拔掉时用）
     pub fn close(&self) {
         self.window.close();

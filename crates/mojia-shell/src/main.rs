@@ -220,6 +220,14 @@ fn main() {
         }
 
         // Shell 自检心跳：主循环里的定时器还在不在跑（详见 diag.rs）
+        for (connector, panel) in panels.borrow().iter() {
+            let panel = std::rc::Rc::clone(panel);
+            let label = connector.clone().unwrap_or_else(|| "primary".into());
+            diag::probe_panel(move || {
+                let (w, h, mapped, visible) = panel.debug_state();
+                format!("{label}={w}x{h} mapped={mapped} visible={visible}")
+            });
+        }
         diag::install(panels.borrow().len(), panels.borrow().len());
 
         // 主面板（用于"只在一块屏上显示"的那些组件，例如 OSD 的边距计算）
