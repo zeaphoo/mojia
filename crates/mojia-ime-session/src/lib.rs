@@ -821,6 +821,24 @@ mod tests {
         assert!(session.view().is_empty());
     }
 
+    /// A second queued mark ends up *inside* the input, so the composition is
+    /// no longer ASCII. Backspace must remove a whole character there: a byte
+    /// count panicked inside the D-Bus method, the caller waited 15 s for a
+    /// reply, and the input context stayed dead for every later key.
+    #[test]
+    fn backspace_over_multibyte_marks_removes_one_character() {
+        let mut session = mini_session(false);
+        type_keys(&mut session, "sp[[[");
+        assert_eq!(session.view().preedit, "sp【【【");
+
+        for expected in ["sp【【", "sp【", "sp", "s", ""] {
+            assert_eq!(session.key(0xFF08, 0, true), Action::Consumed);
+            assert_eq!(session.view().preedit, expected);
+        }
+        assert!(session.view().is_empty());
+        assert_eq!(session.key(0xFF08, 0, true), Action::Forward);
+    }
+
     /// Backspace takes the queued mark back first, then the code.
     #[test]
     fn backspace_takes_the_queued_punctuation_back() {

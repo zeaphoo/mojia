@@ -440,15 +440,10 @@ impl MojiaEngine {
 
 // ── D-Bus interface ────────────────────────────────────────────────────
 
-#[zbus::interface(name = "org.freedesktop.IBus.Engine")]
+/// The key path, kept out of the `#[zbus::interface]` block so the macro does
+/// not export it as a D-Bus method.
 impl MojiaEngine {
-    async fn process_key_event(
-        &self,
-        keyval: u32,
-        _keycode: u32,
-        state: u32,
-        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
-    ) -> bool {
+    async fn handle_key_event(&self, keyval: u32, state: u32, emitter: &SignalEmitter<'_>) -> bool {
         // Super/Hyper/Meta shortcuts always belong to the application.
         if state & wire::IBUS_IGNORED_MODIFIERS != 0 {
             return false;
@@ -469,19 +464,47 @@ impl MojiaEngine {
         // Composing there would both leak the reading to the panel and give
         // the user Chinese text in a field that expects a password.
         if self.is_sensitive() {
-            self.sync_ui(&emitter).await;
-            self.sync_properties(&emitter).await;
+            self.sync_ui(emitter).await;
+            self.sync_properties(emitter).await;
             return false;
         }
 
         // The session owns the whole key path (core + full-width/punctuation
         // post-processing), so the Wayland frontend behaves identically.
         let action = self.session().key(keyval, state, is_press);
-        let handled = self.apply_action(&emitter, action).await;
+        let handled = self.apply_action(emitter, action).await;
         // Mode switches happen on key *releases* (which the core reports as
         // "forwarded"), so properties must be checked regardless of `handled`.
-        self.sync_properties(&emitter).await;
+        self.sync_properties(emitter).await;
         handled
+    }
+}
+
+#[zbus::interface(name = "org.freedesktop.IBus.Engine")]
+impl MojiaEngine {
+    async fn process_key_event(
+        &self,
+        keyval: u32,
+        _keycode: u32,
+        state: u32,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> bool {
+        // The caller blocks until this method answers. A panic in the key path
+        // would kill this D-Bus task instead: the application then waits for a
+        // reply that never comes (GDBus gives up after 15 s, Chromium sooner),
+        // which the user experiences as "按键没反应，过几秒才动"，and the input
+        // context stays dead for every later key. Answer anyway.
+        use futures_util::FutureExt as _;
+        let body = async { self.handle_key_event(keyval, state, &emitter).await };
+        match std::panic::AssertUnwindSafe(body).catch_unwind().await {
+            Ok(handled) => handled,
+            Err(_) => {
+                tracing::error!(keyval, "panic in the key path; dropping the composition");
+                self.session().reset();
+                let _ = self.sync_ui(&emitter).await;
+                false
+            }
+        }
     }
 
     async fn focus_in(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
@@ -692,8 +715,10 @@ mod tests {
 
     fn mini_dictionary() -> Arc<mojia_ime_core::Dictionary> {
         let unique = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("mojia-ime-ibus-test-{}-{unique}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "mojia-ime-ibus-test-{}-{unique}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let source = dir.join("mini.dict.yaml");
         std::fs::write(&source, MINI_DICT).unwrap();
@@ -939,7 +964,10 @@ mod tests {
         let engine = test_engine(None);
         // User switched to ASCII, then focuses a password field and a normal
         // field again: the ASCII preference must survive.
-        engine.session().context_mut().set_option("ascii_mode", true);
+        engine
+            .session()
+            .context_mut()
+            .set_option("ascii_mode", true);
         assert!(engine.update_content_type(INPUT_PURPOSE_PASSWORD, 0));
         assert!(!engine.update_content_type(0, 0));
         assert!(engine.session().context().get_option("ascii_mode"));

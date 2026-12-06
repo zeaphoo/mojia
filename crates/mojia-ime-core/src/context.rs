@@ -63,37 +63,72 @@ impl Context {
 
     // ── Input management ───────────────────────────────────────────────
 
+    /// The caret as a byte offset that is also a character boundary.
+    ///
+    /// `input` is not always ASCII: the frontend appends punctuation to the
+    /// composition (`ni，hao`, `sp【`), and those code points are up to three
+    /// bytes wide. Every edit below is expressed in *characters* and converted
+    /// to byte offsets here, because a byte count is only equal to a character
+    /// count while the input stays ASCII — and `str::insert`/`drain` panic on
+    /// an offset in the middle of a code point.
+    fn caret_boundary(&self) -> usize {
+        let mut pos = self.caret_pos.min(self.input.len());
+        while pos > 0 && !self.input.is_char_boundary(pos) {
+            pos -= 1;
+        }
+        pos
+    }
+
     pub fn push_input(&mut self, ch: char) -> bool {
-        self.input.insert(self.caret_pos, ch);
-        self.caret_pos += 1;
+        let pos = self.caret_boundary();
+        self.input.insert(pos, ch);
+        self.caret_pos = pos + ch.len_utf8();
         self.notify_update();
         true
     }
 
     pub fn push_input_str(&mut self, s: &str) -> bool {
-        self.input.insert_str(self.caret_pos, s);
-        self.caret_pos += s.len();
+        let pos = self.caret_boundary();
+        self.input.insert_str(pos, s);
+        self.caret_pos = pos + s.len();
         self.notify_update();
         true
     }
 
+    /// Remove `len` characters before the caret (Backspace).
     pub fn pop_input(&mut self, len: usize) -> bool {
-        if self.caret_pos < len {
+        let caret = self.caret_boundary();
+        let mut start = caret;
+        for _ in 0..len {
+            match self.input[..start].chars().next_back() {
+                Some(ch) => start -= ch.len_utf8(),
+                None => return false,
+            }
+        }
+        if start == caret {
             return false;
         }
-        let start = self.caret_pos - len;
-        self.input.drain(start..self.caret_pos);
+        self.input.drain(start..caret);
         self.caret_pos = start;
         self.notify_update();
         true
     }
 
+    /// Remove `len` characters after the caret (Delete).
     pub fn delete_input(&mut self, len: usize) -> bool {
-        let end = (self.caret_pos + len).min(self.input.len());
-        if end <= self.caret_pos {
+        let caret = self.caret_boundary();
+        let mut end = caret;
+        for _ in 0..len {
+            match self.input[end..].chars().next() {
+                Some(ch) => end += ch.len_utf8(),
+                None => break,
+            }
+        }
+        if end <= caret {
             return false;
         }
-        self.input.drain(self.caret_pos..end);
+        self.input.drain(caret..end);
+        self.caret_pos = caret;
         self.notify_update();
         true
     }
@@ -381,5 +416,56 @@ impl Context {
 impl Default for Context {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The composition is not always ASCII: the frontend appends punctuation
+    /// (`sp【`, `ni，hao`). Editing by bytes panicked on those code points and
+    /// killed the D-Bus task handling the key, freezing the frontend.
+    #[test]
+    fn editing_counts_characters_not_bytes() {
+        let mut ctx = Context::new();
+        ctx.push_input_str("sp【");
+        assert_eq!(ctx.caret_pos, 5, "caret is a byte offset");
+        assert!(ctx.pop_input(1));
+        assert_eq!(ctx.input, "sp");
+        assert_eq!(ctx.caret_pos, 2);
+
+        ctx.push_input('【');
+        assert_eq!(ctx.input, "sp【");
+        assert_eq!(ctx.caret_pos, 5);
+        assert!(ctx.pop_input(2));
+        assert_eq!(ctx.input, "s");
+        assert_eq!(ctx.caret_pos, 1);
+
+        // Not enough characters left: nothing is deleted.
+        assert!(!ctx.pop_input(5));
+        assert_eq!(ctx.input, "s");
+    }
+
+    #[test]
+    fn delete_forward_counts_characters() {
+        let mut ctx = Context::new();
+        ctx.push_input_str("ab【cd");
+        ctx.caret_pos = 1;
+        assert!(ctx.delete_input(1));
+        assert_eq!(ctx.input, "a【cd");
+        assert!(ctx.delete_input(1));
+        assert_eq!(ctx.input, "acd", "the whole mark is removed");
+        assert_eq!(ctx.caret_pos, 1);
+    }
+
+    #[test]
+    fn push_input_keeps_the_caret_on_a_character_boundary() {
+        let mut ctx = Context::new();
+        ctx.push_input('【');
+        ctx.push_input('a');
+        assert_eq!(ctx.input, "【a");
+        assert_eq!(ctx.caret_pos, 4);
+        assert!(ctx.input.is_char_boundary(ctx.caret_pos));
     }
 }

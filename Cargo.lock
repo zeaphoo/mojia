@@ -1861,6 +1861,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "futures-util",
  "mojia-ime-config",
  "mojia-ime-core",
  "mojia-ime-session",

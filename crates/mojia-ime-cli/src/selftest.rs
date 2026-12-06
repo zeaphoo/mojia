@@ -347,6 +347,24 @@ async fn async_main() -> Result<()> {
     }
     context.process_key_event(0xff1b, 0, 0).await.ok(); // Escape
 
+    // ── Two queued marks, then Backspace ─────────────────────────────
+    // The second mark joins the composition, so the input holds a multi-byte
+    // code point. Backspace used to count bytes, panic inside the D-Bus
+    // method, and leave the caller waiting for a reply until it timed out
+    // (the frontend froze for seconds). One character per Backspace now.
+    for ch in "sp[[".chars() {
+        if !context.process_key_event(ch as u32, 0, 0).await? {
+            bail!("engine did not consume '{ch}' before the mark check");
+        }
+    }
+    for step in 1..=2 {
+        if !context.process_key_event(0xff08, 0, 0).await? {
+            bail!("Backspace {step} after two queued marks must be consumed");
+        }
+    }
+    context.process_key_event(0xff1b, 0, 0).await.ok(); // Escape
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
     // ── Full-width ASCII ─────────────────────────────────────────────
     context.property_activate("mode.full", 0).await?;
     context.process_key_event(SHIFT_L, 0, 0).await?;

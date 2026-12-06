@@ -333,18 +333,28 @@ fn jump_right(
 }
 
 fn move_left(ctx: &mut Context) -> bool {
-    if ctx.caret_pos == 0 {
+    // Byte offsets are only characters while the input stays ASCII; a queued
+    // punctuation mark (`【`) is three bytes, so step one *character*.
+    let caret = ctx.caret_pos.min(ctx.input.len()).saturating_sub(0);
+    let Some(ch) = ctx
+        .input
+        .get(..caret)
+        .and_then(|head| head.chars().next_back())
+    else {
         return false;
-    }
-    ctx.caret_pos -= 1;
+    };
+    ctx.caret_pos = caret - ch.len_utf8();
     true
 }
 
 fn move_right(ctx: &mut Context, input: &str) -> bool {
-    if ctx.caret_pos >= input.len() {
+    let Some(ch) = input
+        .get(ctx.caret_pos..)
+        .and_then(|tail| tail.chars().next())
+    else {
         return false;
-    }
-    ctx.caret_pos += 1;
+    };
+    ctx.caret_pos += ch.len_utf8();
     true
 }
 

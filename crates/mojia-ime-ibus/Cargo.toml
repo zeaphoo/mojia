@@ -20,6 +20,7 @@ mojia-ime-config = { path = "../mojia-ime-config" }
 mojia-ime-session = { path = "../mojia-ime-session" }
 anyhow = { workspace = true }
 clap = { workspace = true }
+futures-util = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 zbus = { workspace = true }
