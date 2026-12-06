@@ -4154,3 +4154,44 @@ DRM 的 4ms 定时器里加一条：没有脏区但**有人等回调** → 主�
 如果 `commits` 仍然不涨，日志里会出现
 `有客户端在等 frame callback，主动出一帧` —— 那说明客户端等到了回调却没画，
 下一步就查 GTK 那边的 buffer 分配（dmabuf）去了。
+
+---
+
+## 86. Shell 侧心跳 + 主循环看门狗（"客户端不提交"再细分一层）
+
+`commits=6` 也冻住了 —— 客户端的 buffer 提交完全停了。但合成器侧只能看到这一点，
+分不清是：
+
+1. Shell 的主循环被某个阻塞调用堵住了（定时器全都不跑）
+2. 主循环在跑，但界面内容没变（那本来就不该重绘）
+3. 主循环在跑、内容也变了、GTK 就是不提交（帧时钟/buffer 分配的问题）
+
+所以给 Shell 自己也加了诊断（`crates/mojia-shell/src/diag.rs`）：
+
+### 86.1 10 秒心跳
+
+```
+INFO mojia_shell::diag: Shell 心跳 vitals=11 clock=2 monitors=1 panels=1 last_vitals=CPU 9%  MEM 25%  54°C
+```
+
+| 字段 | 卡住时的样子 | 说明 |
+|---|---|---|
+| `vitals` | 不涨 | GTK 主循环**被堵住**（2 秒一次的定时器都不跑）|
+| `clock` | 不涨 | 同上（10 秒一次，别拿一次采样下结论）|
+| `last_vitals` | 一直一样 | 定时器在跑但**内容没变** → 不重绘是正常的 |
+
+### 86.2 主循环看门狗（带面包屑）
+
+和合成器那边同一个套路：**另开一个线程**盯着主循环计数（glib 1 秒定时器加一）。
+主循环被堵住时，跑在主循环里的定时器自己不可能报"我卡住了"，所以必须从外面看。
+
+```
+WARN mojia_shell::diag: Shell 主循环卡住了 stalled_ms=8000 phase="vitals" uptime_s=42
+```
+
+`phase` 是面包屑（`diag::phase("vitals")` / `"clock"`）：直接告诉你**卡在哪个回调里**，
+省掉一轮"先怀疑、再打日志"的来回。
+
+### 86.3 自检新增一项
+
+`PASS shell main loop alive (vitals=11 clock=2)`；卡住时会打出 `stalled_ms` 和 `phase`。

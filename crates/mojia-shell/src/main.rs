@@ -5,6 +5,7 @@
 
 mod client;
 mod clock;
+mod diag;
 mod monitors;
 mod display_settings;
 mod desktop_entry;
@@ -217,6 +218,9 @@ fn main() {
             let sync_panels = sync_panels.clone();
             display.monitors().connect_items_changed(move |_, _, _, _| sync_panels());
         }
+
+        // Shell 自检心跳：主循环里的定时器还在不在跑（详见 diag.rs）
+        diag::install(panels.borrow().len(), panels.borrow().len());
 
         // 主面板（用于"只在一块屏上显示"的那些组件，例如 OSD 的边距计算）
         let primary_panel = panels

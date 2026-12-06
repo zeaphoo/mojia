@@ -207,6 +207,25 @@ else
     note "drm-session.sh sources scripts/env.sh; run from the repo root, or install data/schemas"
 fi
 
+# 3.6a Shell 自己的主循环还在跑吗（vitals/clock 计数器）
+sh_beat=$(printf '%s\n' "$shell_clean" | grep "Shell 心跳" | tail -1)
+if [ -z "$sh_beat" ]; then
+    bad "shell printed no heartbeat (main loop never started?)"
+else
+    sh_vitals=$(printf '%s' "$sh_beat" | grep -o "vitals=[0-9]*" | cut -d= -f2)
+    sh_clock=$(printf '%s' "$sh_beat" | grep -o "clock=[0-9]*" | cut -d= -f2)
+    sh_stalled=$(printf '%s\n' "$shell_clean" | grep -c "Shell 主循环卡住了")
+    if [ "$sh_stalled" -gt 0 ]; then
+        bad "shell main loop stalled ${sh_stalled}x"
+        printf '%s\n' "$shell_clean" | grep "Shell 主循环卡住了" | tail -2 | sed 's/^/        /'
+    elif [ "${sh_vitals:-0}" -ge 2 ] 2>/dev/null; then
+        ok "shell main loop alive (vitals=$sh_vitals clock=$sh_clock)"
+    else
+        bad "shell main loop barely ticked (vitals=${sh_vitals:-?} clock=${sh_clock:-?})"
+        note "GTK timers are not firing -> find a blocking call on the main thread"
+    fi
+fi
+
 # 3.6b Shell 日志里有没有崩溃/GTK 致命错误
 crashed=$(printf '%s\n' "$shell_clean" | grep -cE "panicked at|thread .main. panicked|Gdk-Message")
 if [ "$crashed" -eq 0 ]; then

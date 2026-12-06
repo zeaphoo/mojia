@@ -517,6 +517,8 @@ impl Panel {
         let weak = Rc::downgrade(this);
         let source = glib::timeout_add_seconds_local(interval, move || match weak.upgrade() {
             Some(panel) => {
+                crate::diag::phase("clock");
+                crate::diag::note_clock();
                 panel.update_clock();
                 glib::ControlFlow::Continue
             }

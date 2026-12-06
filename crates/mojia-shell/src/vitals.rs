@@ -155,6 +155,7 @@ impl Vitals {
     }
 
     fn tick(&self) {
+        crate::diag::phase("vitals");
         let previous = *self.previous.borrow();
         let current = read_cpu_times();
         if let Some(now) = current {
@@ -185,6 +186,7 @@ impl Vitals {
         };
 
         tracing::trace!(?cpu, ?mem, ?temp, "vitals 采样");
+        crate::diag::note_vitals(&text);
         let mut cached = self.text.borrow_mut();
         if *cached != text {
             *cached = text.clone();
