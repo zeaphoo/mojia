@@ -112,7 +112,9 @@ else
 fi
 
 # 3.3 帧循环在跑 + 帧数在涨（>0）
-frames=$(printf '%s\n' "$clean" | grep -o "frames=[0-9]*" | tail -1 | cut -d= -f2)
+# 注意：`frames=[0-9]*` 会匹配到日志里别的 `frames=None`（快照设置那行），
+# 所以必须 [0-9]+ 并且只认「帧循环在跑」这一条
+frames=$(printf '%s\n' "$clean" | grep "帧循环在跑" | grep -oE "frames=[0-9]+" | tail -1 | cut -d= -f2)
 if [ "$is_drm" -eq 0 ]; then
     skip "frame loop (nested backend log)"
 elif [ -n "$frames" ] && [ "$frames" -gt 0 ] 2>/dev/null; then
@@ -244,7 +246,11 @@ else
 fi
 
 # 3.6b Shell 日志里有没有崩溃/GTK 致命错误
-crashed=$(printf '%s\n' "$shell_clean" | grep -cE "panicked at|thread .main. panicked|Gdk-Message")
+# `Error reading events from display: Broken pipe` 是**合成器退出**时 Shell 的正常收尾，
+# 不算崩溃（每次会话结束都会有一条）
+crashed=$(printf '%s\n' "$shell_clean" \
+    | grep -E "panicked at|thread .main. panicked|Gdk-Message" \
+    | grep -vc "Error reading events from display")
 if [ "$crashed" -eq 0 ]; then
     ok "no panic / Gdk fatal in the shell log"
 else

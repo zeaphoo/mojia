@@ -4318,3 +4318,62 @@ if let Err(err) = state.display_handle.flush_clients() {
 - `MOJIA_FORCE_REDRAW_MS` / `GDK_DEBUG=gl-disable` 两个一变量开关
 
 以后再遇到"画面不动"，按 `boot-check` 的 verdict 逐条看，不用再靠人肉描述。
+
+---
+
+## 89. 收尾：真机确认 + 自检的两处误报
+
+`flush_clients()` 补上之后，真机（nvidia / 3840×2160 / HDMIA）第一次看到帧在涨：
+
+```
+心跳 frames=13 commits=11 wakes=0 pending_frames=false ... ctl_clients=1
+心跳 frames=15 commits=13 ...
+心跳 frames=18 commits=16 ...
+```
+
+面板的 CPU/内存/温度终于开始跳了。剩下的两个 FAIL 都是**自检脚本自己**的问题：
+
+### 89.1 `frames=None` 把帧循环检查带偏
+
+```log
+INFO mojia_comp::backend: 快照设置 dir=None every=None frames=None
+```
+
+脚本用 `grep -o "frames=[0-9]*"`（`*` 允许零个数字）取 `tail -1`，于是这行的
+`frames=`（后面是 `None`）也能匹配，把真正的数字挤掉 —— 判定成"从来没报过帧循环"。
+
+修法：`grep -oE "frames=[0-9]+"`（至少一位数字）**并且**只认「帧循环在跑」这一行。
+
+### 89.2 正常退出被当成崩溃
+
+```log
+Gdk-Message: 15:42:50.450: Error reading events from display: Broken pipe
+```
+
+这是合成器退出时 Shell 必然打的一条收尾信息。脚本原来把所有 `Gdk-Message` 都算
+崩溃。改成排除这一条之后才算。
+
+### 89.3 自检脚本本身现在有"回归测试"
+
+用两份手工造的日志验证过（不依赖真机）：
+
+- **健康形态**（真机那次的日志）：13 项全 PASS
+- **冻住形态**（把 frames/commits 钉死在 8/6）：`screen frozen` 失败，
+  并且给出正确分支 —— "clients are NOT committing and NOT waiting → 客户端自己卡住"
+
+```sh
+# 复看一份日志（不起会话）
+BOOT_CHECK_VERDICT_ONLY=1 MOJIA_LOG_FILE=<日志> scripts/boot-check.sh
+```
+
+### 89.4 这轮排查沉淀下来的东西
+
+| 资产 | 用途 |
+|---|---|
+| 合成器心跳 9 个字段 | 帧/提交/回调/翻转/组件/控制面，一眼定位"卡在哪一段" |
+| Shell 心跳（vitals/clock/gtk=尺寸+mapped） | 区分"主循环堵了"和"界面没变化" |
+| Shell 主循环看门狗（另一线程 + phase 面包屑） | 卡住时直接告诉你卡在哪个回调 |
+| `MOJIA_FORCE_REDRAW_MS` / `GDK_DEBUG=gl-disable` | 两个一变量实验，快速切分嫌疑 |
+| `boot-check.sh` 13 项 | 一条命令给出 PASS/FAIL |
+
+以前"桌面冻住"只能靠人形容"时钟不动了"，现在一条命令能把范围缩到一格。
