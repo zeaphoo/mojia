@@ -1,0 +1,16 @@
+=== 1/3 seat ===
+2026-12-06T04:52:50.178601Z  INFO mojia_comp::backend::drm: libseat 会话状态 active=true
+OK   libseat session ready (seat = seat0)
+  opened via libseat · master=true · EGL/GLES ready · 672 dmabuf formats
+OK   1 GPU(s), 4 connector(s), 1 connected
+GPU driver: nvidia
+
+=== 2/3 session (blank at 20s, wake at 23s) ===
+the screen WILL go black for ~3s. that is the test.
+
+=== 3/3 verdict ===
+PASS  DPMS off  -> INFO mojia_comp::backend::drm: DPMS 已切换 connector=HDMIA on=false
+PASS  DPMS on   -> INFO mojia_comp::backend::drm: DPMS 已切换 connector=HDMIA on=true
+
+full log: /home/ubuntu/mojia-drm.log
+report  : scripts/drm-report.sh

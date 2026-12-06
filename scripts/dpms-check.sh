@@ -23,7 +23,10 @@ set -u
 cd "$(dirname "$0")/.."
 
 say() { printf '%s\n' "$*"; }
-LOG=${MOJIA_LOG_FILE:-$HOME/mojia-drm.log}
+# 用**自己的**日志文件名，不和 `go-drm.sh` 抢 `mojia-drm.log`。
+# 上一次踩的坑：shell 里 export 过 MOJIA_LOG_FILE 时，这次会话写进了那个路径，
+# 而 `drm-report.sh` 默认读 ~/mojia-drm.log —— 于是报告里全是上一次的日志。
+LOG=${MOJIA_LOG_FILE:-$HOME/mojia-dpms.log}
 BLANK_AFTER=${BLANK_AFTER:-20}
 
 if [ "$(id -u)" = "0" ]; then
@@ -111,4 +114,4 @@ renders_while_off=$(printf '%s\n' "$clean" | grep -c "这一帧很慢")
 
 say ""
 say "full log: $LOG"
-say "report  : scripts/drm-report.sh"
+say "report  : scripts/drm-report.sh $LOG"

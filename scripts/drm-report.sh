@@ -36,6 +36,22 @@ ascii() {
     sed 's/^[0-9][0-9T:.-]*Z *//' | tr -cd '\11\12\15\40-\176'
 }
 
+# 先把"读的是哪个文件"打清楚：日志路径 + 最后写入时间 + 行数。
+# 踩过：会话写进了 $MOJIA_LOG_FILE，而报告默认读 ~/mojia-drm.log，
+# 结果对着上一次的日志下结论。
+STAMP=$(date -r "$LOG" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "?")
+LINES=$(wc -l < "$LOG" 2>/dev/null | tr -d ' ')
+echo "=== log ==="
+echo "path : $LOG"
+echo "mtime: $STAMP   lines: $LINES"
+# 另一份默认日志更新？明确提示，别自己猜
+OTHER=$HOME/mojia-drm.log
+if [ "$LOG" != "$OTHER" ] && [ -f "$OTHER" ] && [ "$OTHER" -nt "$LOG" ]; then
+    echo "NOTE : $OTHER is newer (you may be looking at the wrong session)"
+    echo "       try: scripts/drm-report.sh $OTHER"
+fi
+
+echo
 echo "=== session ==="
 grep -aE "输出变换|libseat|输出已映射" "$CLEAN" | ascii | head -6
 
@@ -43,6 +59,11 @@ echo
 echo "=== frame loop (last) ==="
 grep -a "帧循环在跑" "$CLEAN" | tail -1 | ascii
 echo "(frames/renders should keep growing; cursor_elements should be 1)"
+
+echo
+echo "=== screen blank (DPMS) ==="
+grep -aE "屏幕电源|DPMS 已切换|DPMS 切换失败|熄屏超时已设置|只能画黑|没有 DPMS 属性" "$CLEAN" \
+    | ascii | tail -8
 
 echo
 echo "=== frame rate ==="
