@@ -75,6 +75,7 @@ use smithay::{
     delegate_idle_inhibit, delegate_idle_notify, delegate_keyboard_shortcuts_inhibit,
     delegate_pointer_constraints, delegate_primary_selection, delegate_relative_pointer,
     delegate_xdg_activation, delegate_xdg_decoration, delegate_xwayland_keyboard_grab,
+    delegate_ext_data_control,
 };
 
 delegate_idle_inhibit!(Mojia);
@@ -86,6 +87,11 @@ delegate_primary_selection!(Mojia);
 delegate_xdg_activation!(Mojia);
 delegate_xdg_decoration!(Mojia);
 delegate_xwayland_keyboard_grab!(Mojia);
+// 剪贴板管理（不需要焦点的剪贴板读写）：wl-copy / wl-paste / 剪贴板管理器
+delegate_ext_data_control!(Mojia);
+// 老标准 `zwlr-data-control-v1`：smithay 的宏名就叫 `delegate_data_control`
+// （不带 `wlr_` 前缀，和模块名不一致 —— 找它的时候别被绕进去）
+smithay::delegate_data_control!(Mojia);
 
 // ---- 输入法：text-input-v3 + input-method-v2 ----
 use smithay::{delegate_input_method_manager, delegate_text_input_manager};

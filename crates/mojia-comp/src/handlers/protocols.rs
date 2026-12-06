@@ -10,6 +10,7 @@
 //! | `pointer-constraints` + `relative-pointer` | 游戏/3D 软件的指针锁定与相对位移 |
 //! | `keyboard-shortcuts-inhibit` | 虚拟机/远程桌面里快捷键不被宿主抢 |
 //! | `primary-selection` | 终端里的中键粘贴 |
+//! | `ext-data-control` + `wlr-data-control` | `wl-copy`/`wl-paste`、剪贴板管理器（不需要焦点）|
 //! | `xdg-activation` | 点链接/从托盘唤起已有窗口时能真的提到前面 |
 //! | `xdg-decoration` | 客户端询问装饰归属（我们一律回"你自己画"） |
 //! | `xwayland-keyboard-grab` | X11 游戏抓键盘 |
@@ -41,6 +42,8 @@ pub fn init(state: &mut Mojia, loop_handle: smithay::reexports::calloop::LoopHan
         xwayland_keyboard_grab::XWaylandKeyboardGrabState,
     };
 
+    init_data_control(state);
+
     let dh = state.display_handle.clone();
     state.idle_inhibit_manager = Some(IdleInhibitManagerState::new::<Mojia>(&dh));
     state.idle_notifier = Some(IdleNotifierState::new(&dh, loop_handle));
@@ -54,6 +57,56 @@ pub fn init(state: &mut Mojia, loop_handle: smithay::reexports::calloop::LoopHan
 }
 
 // ---------------------------------------------------------------- idle inhibit
+
+/// 剪贴板管理（`ext-data-control-v1` + `zwlr-data-control-v1`）。
+///
+/// 这两个协议让**不需要键盘焦点**的客户端也能读写剪贴板 —— `wl-paste --watch`、
+/// 剪贴板历史、密码管理器都靠它。没有它，`wl-copy` 直接连不上，终端里的
+/// `Ctrl+Shift+C/V` 之外的复制粘贴全废。
+///
+/// 两份实现（新标准 `ext-`、老标准 `zwlr-`）都开：`wl-clipboard` 2.2 起
+/// 优先 `ext-`，旧版本只认 `zwlr-`，两个都被 smithay 桥接到同一份
+/// `wl_data_device` 状态上，所以**不会出现两份剪贴板**。
+fn init_data_control(state: &mut Mojia) {
+    use smithay::wayland::selection::{
+        ext_data_control::{DataControlState as ExtState, DataControlHandler as ExtHandler},
+        wlr_data_control::{DataControlHandler as WlrHandler, DataControlState as WlrState},
+    };
+
+    let dh = state.display_handle.clone();
+    state.data_control_state = Some(ExtState::new::<Mojia, _>(
+        &dh,
+        Some(&state.primary_selection_state),
+        |_| true,
+    ));
+    state.wlr_data_control_state = Some(WlrState::new::<Mojia, _>(
+        &dh,
+        Some(&state.primary_selection_state),
+        |_| true,
+    ));
+
+    // 编译期断言：两个 trait 都实现过（缺一个这里就报错）
+    fn _assert_traits<T: ExtHandler + WlrHandler>() {}
+    _assert_traits::<Mojia>();
+
+    tracing::info!("已启用：ext-data-control / wlr-data-control（wl-copy / wl-paste / 剪贴板管理器）");
+}
+
+impl smithay::wayland::selection::ext_data_control::DataControlHandler for Mojia {
+    fn data_control_state(&self) -> &smithay::wayland::selection::ext_data_control::DataControlState {
+        self.data_control_state
+            .as_ref()
+            .expect("ext-data-control 未初始化（init_data_control 没跑？）")
+    }
+}
+
+impl smithay::wayland::selection::wlr_data_control::DataControlHandler for Mojia {
+    fn data_control_state(&self) -> &smithay::wayland::selection::wlr_data_control::DataControlState {
+        self.wlr_data_control_state
+            .as_ref()
+            .expect("wlr-data-control 未初始化（init_data_control 没跑？）")
+    }
+}
 
 impl IdleInhibitHandler for Mojia {
     fn inhibit(&mut self, surface: WlSurface) {

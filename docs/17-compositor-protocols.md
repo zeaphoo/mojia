@@ -93,6 +93,7 @@ zxdg_output_manager_v1
 | `xdg-decoration` | 一律回 ClientSide；Wayland 客户端的 SSD 我们不做（X11 才画） |
 | `xdg-activation` | 任何客户端都能提权（没有校验 token 是否来自"用户手势"） |
 | `primary-selection` | 只做了管理端，没有测试过中键粘贴（需要终端类客户端） |
+| `data-control` | 只桥接到 `wl_data_device` 的选中 clipboard；`primary` 传了但没验证（要终端类客户端） |
 | `ext-idle-notify` | 只接了默认 seat；多 seat 时要在每个 seat 上 `notify_activity` |
 
 ## 5. 下一步（地基第一波剩下的）
@@ -102,3 +103,72 @@ zxdg_output_manager_v1
 2. 媒体键（XF86Audio*）+ OSD 音量条
 3. Quick Settings 面板（音量/亮度/勿扰/锁屏/关机）
 4. 壁纸
+
+---
+
+## 6. 剪贴板管理器：`ext-data-control` + `zwlr-data-control`
+
+### 6.1 之前是什么状况
+
+`wl_data_device`（拖放 + 选区）一直在。但它有个前提：**客户端必须有键盘焦点**
+才能拿到 `wl_data_device` 的选区事件。于是这几类东西全都用不了：
+
+- `wl-copy` / `wl-paste`（命令行复制粘贴）
+- 剪贴板历史 / 剪贴板管理器
+- 密码管理器（它要"复制密码"然后立刻清空剪贴板）
+
+它们要的是"**不需要焦点**，随时能读能写剪贴板" —— 这就是 data-control 协议。
+
+### 6.2 两套实现，同一份状态
+
+| 协议 | 谁在用 |
+|---|---|
+| `ext-data-control-v1`（标准） | `wl-clipboard` ≥ 2.2、新一点的剪贴板管理器 |
+| `zwlr-data-control-v1`（wlroots 老标准） | `wl-clipboard` < 2.2、很多还没迁的工具 |
+
+两个都开了（`handlers/protocols.rs::init_data_control`）。smithay 把它们都桥接
+到同一份 `wl_data_device` 选区状态上，所以**不会出现"两个剪贴板"** ——
+实测交叉验证过（下面 6.4 的第三条）。
+
+### 6.3 探针：`mojia-capture-test --copy-text / --paste-text`
+
+本机没装 `wl-clipboard`，所以自己写了个最小客户端（`crates/mojia-capture-test/src/clipboard.rs`）。
+它做的就是 `wl-copy`/`wl-paste` 那件事：
+
+```
+WAYLAND_DISPLAY=mojia-0 ./target/debug/mojia-capture-test --copy-text '你好'   # 当源，等 5 秒
+WAYLAND_DISPLAY=mojia-0 ./target/debug/mojia-capture-test --paste-text        # 读当前剪贴板
+MOJIA_CLIP_WLR=1 ...                                                          # 强制走老标准
+```
+
+### 6.4 实测（xvfb，三个方向）
+
+```
+# 1) 空剪贴板
+use: ext-data-control-v1
+paste: 剪贴板是空的（或者对方没响应）
+
+# 2) ext 写 → ext 读
+mimes: text/plain;charset=utf-8
+copy: 对方已经取走数据
+paste: 23 bytes
+你好 clipboard 测试
+
+# 3) 老标准写 → 新标准读（同一份剪贴板，不是两份）
+use: zwlr-data-control-v1   (写)
+use: ext-data-control-v1    (读)
+paste: 14 bytes
+cross protocol
+```
+
+第 3 条是关键：如果两套协议各接了一份状态，这条必然读不到。
+
+### 6.5 踩到的坑
+
+1. **`delegate_data_control!` 不是 `delegate_wlr_data_control!`**
+   —— smithay 的宏名和模块名不一致（模块叫 `wlr_data_control`，宏叫
+   `delegate_data_control`，且在 crate 根导出）。找它的时候别被绕进去。
+2. **读剪贴板必须先关写端**。`read_to_string` 要 EOF；写完不 drop 写端就永远等。
+   探针里 `drop(write_end)` 那一行是必须的。
+3. **`PrimarySelectionState` 不是 `Clone`**。想同时给两个 data-control state 用，
+   得传引用（`Some(&state.primary_selection_state)`），不能先 clone 一份出来。

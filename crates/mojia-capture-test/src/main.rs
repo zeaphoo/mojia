@@ -8,6 +8,7 @@
 //! WAYLAND_DISPLAY=mojia-0 cargo run -p mojia-capture-test -- /tmp/shot.ppm
 //! ```
 
+mod clipboard;
 mod icc;
 mod outputs;
 
@@ -55,6 +56,17 @@ fn main() {
             .and_then(|value| value.strip_prefix("0x").and_then(|hex| u64::from_str_radix(hex, 16).ok()))
             .unwrap_or(0);
         icc::probe_dmabuf(fourcc, modifier, 360, 492);
+        return;
+    }
+
+    // `--copy-text <文本>` / `--paste-text`：验证 ext-data-control（不需要焦点的剪贴板）
+    if let Some(pos) = args.iter().position(|arg| arg == "--copy-text") {
+        let text = args.get(pos + 1).cloned().unwrap_or_default();
+        clipboard::run(Some(text), false);
+        return;
+    }
+    if args.iter().any(|arg| arg == "--paste-text") {
+        clipboard::run(None, true);
         return;
     }
 

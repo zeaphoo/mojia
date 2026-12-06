@@ -226,6 +226,12 @@ pub struct Mojia {
     pub keyboard_shortcuts_inhibit_state:
         Option<smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState>,
     pub primary_selection_state: smithay::wayland::selection::primary_selection::PrimarySelectionState,
+    /// `ext-data-control-v1`：剪贴板管理器 / `wl-paste --watch` 这类"非焦点"客户端
+    pub data_control_state:
+        Option<smithay::wayland::selection::ext_data_control::DataControlState>,
+    /// `zwlr-data-control-v1`：同一件事的老版本（`wl-clipboard` < 2.2 只认它）
+    pub wlr_data_control_state:
+        Option<smithay::wayland::selection::wlr_data_control::DataControlState>,
     pub activation_state: smithay::wayland::xdg_activation::XdgActivationState,
     /// 只持有 global，delegate 宏负责派发；不直接读
     #[allow(dead_code)]
@@ -477,6 +483,8 @@ impl Mojia {
             relative_pointer_state: None,
             keyboard_shortcuts_inhibit_state: None,
             primary_selection_state: smithay::wayland::selection::primary_selection::PrimarySelectionState::new::<Self>(&dh_for_globals),
+            data_control_state: None,
+            wlr_data_control_state: None,
             activation_state: smithay::wayland::xdg_activation::XdgActivationState::new::<Self>(&dh_for_globals),
             decoration_state: smithay::wayland::shell::xdg::decoration::XdgDecorationState::new::<Self>(&dh_for_globals),
             xwayland_keyboard_grab_state: None,
