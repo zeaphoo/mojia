@@ -127,17 +127,9 @@ pub enum Request {
         mouse: PointerSettings,
         touchpad: PointerSettings,
     },
-    /// 显示器配置：分辨率 / 方向 / 缩放。Shell 读 `org.mojia.wm` 后下发，
+    /// 每块屏的显示器配置。Shell 读 `org.mojia.wm display-monitors` 后按屏展开下发，
     /// 合成器走和 `wlr-output-management` **同一份** `apply_output_changes`。
-    ///
-    /// - `resolution`: `auto` 或 `1920x1080@60`（@ 后可省）
-    /// - `transform`: `normal` / `90` / `180` / `270`（**用户方向**）
-    /// - `scale`: 1.0 / 1.25 / 1.5 / 2.0
-    SetDisplayConfig {
-        resolution: String,
-        transform: String,
-        scale: f64,
-    },
+    SetDisplayConfig { outputs: Vec<OutputConfig> },
     /// 工作区模式：`dynamic = false` 时固定 `count` 个（GNOME 的"固定工作区"）。
     /// 两个值都来自 gsettings（`org.gnome.mutter` / `org.gnome.desktop.wm.preferences`），
     /// Shell 读、合成器照办。
@@ -147,6 +139,19 @@ pub enum Request {
     SetKeybindings { bindings: Vec<KeyBinding> },
     /// 调试/自检
     Ping,
+}
+
+/// 一块屏的配置（和 `mojia-shell/src/client.rs` 的 `OutputConfig` 一致）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OutputConfig {
+    /// 连接器名（`HDMI-A-1`）
+    pub connector: String,
+    /// `auto` 或 `1920x1080@60`
+    pub resolution: String,
+    /// `normal` / `90` / `180` / `270`（**用户方向**）
+    pub transform: String,
+    /// 1.0 / 1.25 / 1.5 / 2.0
+    pub scale: f64,
 }
 
 /// 合成器 → Shell 的消息

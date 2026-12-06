@@ -127,6 +127,36 @@ pub fn key_row(ctx: &Ctx, key: &'static KeyDef) -> (gtk::Box, gtk::Box) {
     (row, suffix)
 }
 
+/// 自定义行：标题 + 副标题 + 右侧任意控件。
+///
+/// 给「每块屏的分辨率」这种**键是动态的**页面用：行本身不属于某一个 `KeyDef`
+/// （值存在一个合并的字符串键里），所以不走 `key_row` 的登记表，只借用外观。
+pub fn labeled_row(card: &gtk::Box, title: &str, subtitle: &str, suffix: &impl IsA<gtk::Widget>) {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+    row.add_css_class("prefs-row");
+
+    let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    text.set_hexpand(true);
+    text.set_valign(gtk::Align::Center);
+
+    let title_label = gtk::Label::builder().label(title).xalign(0.0).build();
+    title_label.add_css_class("row-title");
+    let subtitle_label = gtk::Label::builder().label(subtitle).xalign(0.0).wrap(true).build();
+    subtitle_label.add_css_class("row-subtitle");
+    subtitle_label.add_css_class("dim-label");
+
+    text.append(&title_label);
+    text.append(&subtitle_label);
+
+    let holder = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    holder.set_valign(gtk::Align::Center);
+    holder.append(suffix);
+
+    row.append(&text);
+    row.append(&holder);
+    card.append(&row);
+}
+
 // ---- 各类行 --------------------------------------------------------------
 
 pub fn bool_row(ctx: &Ctx, key: &'static KeyDef, card: &gtk::Box) {

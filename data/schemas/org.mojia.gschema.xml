@@ -259,29 +259,11 @@
       <default>2700</default>
       <summary>夜灯色温（K，越低越暖）</summary>
     </key>
-    <key name="display-resolution" type="s">
-      <default>'auto'</default>
-      <summary>分辨率（`1920x1080@60`；`auto` = 用显示器首选）</summary>
-    </key>
-    <key name="display-transform" type="s">
-      <choices>
-        <choice value="normal"/>
-        <choice value="90"/>
-        <choice value="180"/>
-        <choice value="270"/>
-      </choices>
-      <default>'normal'</default>
-      <summary>方向（正常 / 左转 / 倒置 / 右转）</summary>
-    </key>
-    <key name="display-scale" type="s">
-      <choices>
-        <choice value="1.0"/>
-        <choice value="1.25"/>
-        <choice value="1.5"/>
-        <choice value="2.0"/>
-      </choices>
-      <default>'1.0'</default>
-      <summary>缩放（1.0 = 100%）</summary>
+    <key name="display-monitors" type="s">
+      <default>'*=auto,normal,1.0'</default>
+      <summary>每块屏的分辨率/方向/缩放（`*` 是所有屏的默认值）</summary>
+      <description>格式：连接器名=分辨率,方向,缩放，用 `;` 分隔。例如
+`*=auto,normal,1.0;HDMI-A-1=1920x1080@60,normal,1.5`。分辨率写 `auto` = 显示器首选。</description>
     </key>
   </schema>
   <schema id="org.mojia.session" path="/org/mojia/session/">

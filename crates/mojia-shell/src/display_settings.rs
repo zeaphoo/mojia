@@ -12,31 +12,32 @@
 
 use gtk::prelude::*;
 use gtk::gio;
+use mojia_settings_core::outputs;
 use tracing::{debug, info, warn};
 
-use crate::client::{Client, Request};
+use crate::client::{Client, OutputConfig, Request};
 
 const SCHEMA_WM: &str = "org.mojia.wm";
 
-/// 一份显示器配置（值和 gsettings 里的一一对应）
-#[derive(Debug, Clone, PartialEq)]
-struct DisplayConfig {
-    resolution: String,
-    transform: String,
-    scale: f64,
-}
-
-fn read(settings: &gio::Settings) -> DisplayConfig {
-    DisplayConfig {
-        resolution: settings.string("display-resolution").to_string(),
-        transform: settings.string("display-transform").to_string(),
-        // gsettings 里是字符串（`1.25`），解析失败就用 1.0
-        scale: settings
-            .string("display-scale")
-            .parse::<f64>()
-            .unwrap_or(1.0)
-            .clamp(0.5, 4.0),
-    }
+/// 读出每块屏最终生效的配置（`*` 默认 + 各自的覆盖）
+fn read(settings: &gio::Settings) -> Vec<OutputConfig> {
+    let spec = settings.string("display-monitors").to_string();
+    let map = outputs::parse(&spec);
+    crate::monitors::connector_names()
+        .into_iter()
+        .filter_map(|connector| {
+            // 连接器名就是键；拿不到名字（老 GDK）时用 `*` 的默认值
+            let name = connector?;
+            let setting = outputs::resolve(&map, &name);
+            let scale = setting.scale_value();
+            Some(OutputConfig {
+                connector: name,
+                resolution: setting.resolution,
+                transform: setting.transform,
+                scale,
+            })
+        })
+        .collect()
 }
 
 /// 开始监听并首次下发。返回 false 表示 schema 不可用。
@@ -49,7 +50,7 @@ pub fn watch(client: Client) -> bool {
     let settings = gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None);
 
     // 去重：一次改动会触发多个 signal，没必要连发
-    let last = std::rc::Rc::new(std::cell::RefCell::new(None::<DisplayConfig>));
+    let last = std::rc::Rc::new(std::cell::RefCell::new(None::<Vec<OutputConfig>>));
     let push = {
         let client = client.clone();
         let settings = settings.clone();
@@ -61,11 +62,7 @@ pub fn watch(client: Client) -> bool {
             }
             *last.borrow_mut() = Some(config.clone());
             debug!(?config, "下发显示器配置");
-            client.request(&Request::SetDisplayConfig {
-                resolution: config.resolution,
-                transform: config.transform,
-                scale: config.scale,
-            });
+            client.request(&Request::SetDisplayConfig { outputs: config });
         }
     };
 
@@ -78,6 +75,12 @@ pub fn watch(client: Client) -> bool {
         push_for_signal();
     });
 
+    // 显示器插拔：新屏要立刻拿到配置（不然它停在 KMS 默认模式上）
+    if let Some(display) = gtk::gdk::Display::default() {
+        let push = push.clone();
+        display.monitors().connect_items_changed(move |_, _, _, _| push());
+    }
+
     // 让 settings 活到进程结束（gio::Settings 的 signal 需要它活着）
     crate::timers::forever(std::time::Duration::from_secs(3600), move || {
         let _ = (&settings, &push);
@@ -89,13 +92,19 @@ pub fn watch(client: Client) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use mojia_settings_core::outputs;
+
     #[test]
-    fn scale_parsing_is_defensive() {
-        // gsettings 里是字符串；写坏了不该 panic，也不该把界面缩成 0.1
-        let cases = [("1.25", 1.25), ("2.0", 2.0), ("", 1.0), ("abc", 1.0), ("9.0", 4.0)];
-        for (raw, expected) in cases {
-            let parsed = raw.parse::<f64>().unwrap_or(1.0).clamp(0.5, 4.0);
-            assert!((parsed - expected).abs() < 1e-9, "{raw} -> {parsed}，期望 {expected}");
-        }
+    fn per_output_lookup_uses_override_then_default() {
+        // 这是 Shell 下发的核心逻辑：每块屏先找自己的条目，再退回 `*`
+        let map = outputs::parse("*=auto,normal,1.25;HDMI-A-1=1920x1080@60,90,1.5");
+        let hdmi = outputs::resolve(&map, "HDMI-A-1");
+        assert_eq!(hdmi.resolution, "1920x1080@60");
+        assert_eq!(hdmi.transform, "90");
+        assert!((hdmi.scale_value() - 1.5).abs() < 1e-9);
+
+        let other = outputs::resolve(&map, "DP-1");
+        assert_eq!(other.resolution, "auto");
+        assert!((other.scale_value() - 1.25).abs() < 1e-9);
     }
 }

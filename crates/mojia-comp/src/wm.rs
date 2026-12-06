@@ -950,8 +950,8 @@ impl Mojia {
                 tracing::info!(dynamic, count, total = self.workspaces.count(), "工作区模式已设置");
                 self.publish_state();
             }
-            ipc::Request::SetDisplayConfig { resolution, transform, scale } => {
-                self.apply_display_config(&resolution, &transform, scale);
+            ipc::Request::SetDisplayConfig { outputs } => {
+                self.apply_display_config(&outputs);
             }
             ipc::Request::Lock => self.set_locked(true),
             ipc::Request::Unlock => self.set_locked(false),
@@ -1293,40 +1293,61 @@ impl Mojia {
 }
 
 impl Mojia {
-    /// 应用 Shell 下发的显示器配置（分辨率/方向/缩放）。
+    /// 应用 Shell 下发的**每块屏**的显示器配置。
     ///
     /// 和 `wlr-output-management` 走**同一份** `apply_output_changes`：两条入口，
-    /// 一套实现。差别只有"谁来指定输出"——那边是客户端点名字，这边是主输出。
-    pub fn apply_display_config(&mut self, resolution: &str, transform: &str, scale: f64) {
-        let Some(output) = self.space.outputs().next().cloned() else {
+    /// 一套实现。差别只有"谁说了算"——那边是客户端在协议里点名，这边是 gsettings。
+    ///
+    /// 一批改动一次性提交：`apply_output_changes` 的语义就是"一批一起落地"，
+    /// 逐条提交会让同一块屏 modeset 两次（中间黑一下）。
+    pub fn apply_display_config(&mut self, outputs: &[ipc::OutputConfig]) {
+        if self.space.outputs().next().is_none() {
             tracing::warn!("还没有输出，显示器配置无处落地");
             return;
-        };
-
-        let mode = match parse_mode_spec(resolution) {
-            Ok(mode) => mode,
-            Err(err) => {
-                tracing::warn!(spec = resolution, %err, "分辨率写法不对，忽略这一项");
-                None
-            }
-        };
-        let transform = parse_user_transform(transform);
-        let change = crate::backend::OutputChange {
-            output_name: output.name(),
-            enabled: true,
-            mode,
-            position: None,
-            transform: Some(transform),
-            scale: Some(scale.clamp(0.5, 4.0)),
-        };
-        match self.apply_output_changes(&[change]) {
+        }
+        let mut changes = Vec::with_capacity(outputs.len());
+        for config in outputs {
+            // 连接器名（`HDMI-A-1`）→ 我们的 `Output`（`mojia-drm-HDMI-A-1`）
+            let Some(output) = self
+                .space
+                .outputs()
+                .find(|output| {
+                    let name = output.name();
+                    crate::components::connector_name(&name) == config.connector
+                })
+                .cloned()
+            else {
+                tracing::debug!(connector = %config.connector, "配置里的这块屏现在不在，跳过");
+                continue;
+            };
+            let mode = match parse_mode_spec(&config.resolution) {
+                Ok(mode) => mode,
+                Err(err) => {
+                    tracing::warn!(
+                        connector = %config.connector,
+                        spec = %config.resolution,
+                        %err,
+                        "分辨率写法不对，忽略这一项"
+                    );
+                    None
+                }
+            };
+            changes.push(crate::backend::OutputChange {
+                output_name: output.name(),
+                enabled: true,
+                mode,
+                position: None,
+                transform: Some(parse_user_transform(&config.transform)),
+                scale: Some(config.scale.clamp(0.5, 4.0)),
+            });
+        }
+        if changes.is_empty() {
+            tracing::debug!("显示器配置里没有一块屏是当前存在的");
+            return;
+        }
+        match self.apply_output_changes(&changes) {
             Ok(()) => {
-                tracing::info!(
-                    resolution = resolution,
-                    ?transform,
-                    scale,
-                    "显示器配置已应用"
-                );
+                tracing::info!(outputs = changes.len(), "显示器配置已应用");
                 self.publish_state();
             }
             // 失败要能看见原因：嵌套后端改不了分辨率、模式不在列表里、最后一个输出不许关……

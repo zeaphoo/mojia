@@ -72,14 +72,14 @@ const MOUSE_ACCEL: &[EnumChoice] = &[
 ///
 /// 注意：DRM 后端内部还要再做一次"翻转补偿"（GL 帧缓冲原点在左下，
 /// 见 docs/22 §56），那是后端的事，用户和 wl_output 客户端看到的都是这里的值。
-const DISPLAY_TRANSFORMS: &[EnumChoice] = &[
+pub const DISPLAY_TRANSFORMS: &[EnumChoice] = &[
     EnumChoice::new("normal", "正常（横屏）", "Normal"),
     EnumChoice::new("90", "左转 90°（竖屏）", "Rotate 90°"),
     EnumChoice::new("180", "倒置 180°", "Upside down"),
     EnumChoice::new("270", "右转 90°（竖屏）", "Rotate 270°"),
 ];
 
-const DISPLAY_SCALES: &[EnumChoice] = &[
+pub const DISPLAY_SCALES: &[EnumChoice] = &[
     EnumChoice::new("1.0", "100%", "100%"),
     EnumChoice::new("1.25", "125%", "125%"),
     EnumChoice::new("1.5", "150%", "150%"),
@@ -269,33 +269,15 @@ static STATIC_KEYS: &[KeyDef] = &[
     // ---- 显示器 › 排列与缩放 ----------------------------------------------
     key_in!(
         SCHEMA_WM,
-        "display.resolution", "display", "layout", "display-resolution",
-        ValueType::Str, DefaultValue::Str("auto"), &[AppliedBy::Comp, AppliedBy::Shell],
-        "分辨率", "Resolution",
-        "「自动」= 用显示器的首选模式（不改）。改这里会真的重新 modeset（DRM 后端）；         嵌套后端改不了分辨率，会拒绝并说明原因。",
-        "Auto means the monitor's preferred mode. Changing it triggers a real modeset on DRM; \
-         the nested backend refuses and says why.",
-        ["resolution", "mode", "1920x1080", "refresh", "分辨率", "刷新率", "模式"]
-    ),
-    key_in!(
-        SCHEMA_WM,
-        "display.transform", "display", "layout", "display-transform",
-        ValueType::Enum(DISPLAY_TRANSFORMS), DefaultValue::Str("normal"),
-        &[AppliedBy::Comp, AppliedBy::Shell],
-        "方向", "Orientation",
-        "整屏旋转。竖屏显示器选「左转 90°」；触摸板/鼠标坐标会跟着转。",
-        "Rotate the whole output. Pick 90° for a portrait monitor; input follows the rotation.",
-        ["rotate", "portrait", "landscape", "orientation", "旋转", "竖屏", "横屏", "方向"]
-    ),
-    key_in!(
-        SCHEMA_WM,
-        "display.scale", "display", "layout", "display-scale",
-        ValueType::Enum(DISPLAY_SCALES), DefaultValue::Str("1.0"),
-        &[AppliedBy::Comp, AppliedBy::Shell],
-        "缩放", "Scale",
-        "界面整体放大。150% 适合 4K；分数缩放会让不支持它的老应用变模糊。",
-        "Scale the whole UI. 150% suits 4K; apps without fractional scaling get blurry.",
-        ["scale", "hidpi", "fractional", "zoom", "缩放", "放大", "高分屏"]
+        "display.monitors", "display", "layout", "display-monitors",
+        ValueType::Str, DefaultValue::Str("*=auto,normal,1.0"), &[AppliedBy::Comp, AppliedBy::Shell],
+        "每块屏的分辨率与缩放", "Per-monitor resolution & scaling",
+        "面板上方先选显示器，改哪一块。值存在一个键里（连接器名=分辨率,方向,缩放），\
+         Shell 读出来按屏下发；合成器走和 wlr-randr 同一份实现，真的重新 modeset。",
+        "Pick a monitor above, then edit it. Everything lives in one key \
+         (connector=resolution,orientation,scale); Shell pushes it per output and the \
+         compositor re-modesets through the same path as wlr-randr.",
+        ["monitor", "resolution", "scale", "rotate", "per monitor", "显示器", "分辨率", "缩放", "旋转", "每块屏"]
     ),
     // ---- 色彩 › 夜灯 ------------------------------------------------------
     key_in!(

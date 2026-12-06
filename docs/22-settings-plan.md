@@ -3672,3 +3672,80 @@ INFO mojia_shell::monitors: 枚举显示器（每块屏一个面板） monitors=
 1. 两块屏上各有一个面板，都能点开菜单
 2. 二号屏上的窗口最大化后**留在二号屏**（§77 的 `output_area_for`）
 3. 拔掉二号屏 → 它的面板消失，一号屏不变
+
+---
+
+## 79. 每块屏独立配置（多输出第三步）
+
+§76 那三个键（`display-resolution` / `display-transform` / `display-scale`）有个
+硬伤：它们只作用于**主输出**。两块屏时，第二块屏用设置中心永远改不了 ——
+那不是"少个功能"，是"多屏用户被卡死"。
+
+### 79.1 存储：一个字符串键，不是每屏一个 schema
+
+每块屏一组配置，键的数量随插着的显示器变化。两条路：
+
+| 做法 | 代价 |
+|---|---|
+| 每屏一个 relocatable schema（`/org/mojia/outputs/HDMI-A-1/scale`） | `KeyDef` 是 `&'static`，路径是运行期拼的 → 搜索、诊断、恢复默认、`GioStore` 缓存全要改成 (schema, path)；目录测试（"每个键都要有 applied_by"）也没法覆盖动态键 |
+| **一个字符串键装整张表** | 值不是"人直接写的"，但 `gsettings get` 里一眼能看懂，且**全部逻辑是纯函数** |
+
+选后者。GNOME 自己的先例也是这个方向：每显示器布局放在
+`~/.config/monitors.xml`（文件）而不是 dconf —— 同样是因为"按显示器动态生成键"
+在 dconf 里不划算。
+
+格式（`org.mojia.wm display-monitors`）：
+
+```text
+*=auto,normal,1.0;HDMI-A-1=1920x1080@60,normal,1.5;DP-1=auto,90,1.0
+```
+
+- `连接器名=分辨率,方向,缩放`，`;` 分隔
+- `*` 是**所有屏的默认值**（没有单独条目的屏用它）
+  - 用 `*` 而不是 `all`：`BTreeMap` 按字典序写回，`*` 排最前，`gsettings get`
+    第一眼看到的就是默认值
+- 分辨率 `auto` = 显示器首选；方向 `normal`/`90`/`180`/`270`
+
+### 79.2 `mojia_settings_core::outputs`（纯逻辑，8 个单测）
+
+| 函数 | 作用 |
+|---|---|
+| `parse(spec)` | 容错解析：坏条目跳过、缺项补默认、空串也给一张 `*` 表 |
+| `serialize(map)` | 稳定顺序写回（同一份配置来回写不会抖动） |
+| `resolve(map, connector)` | 自己的条目 → `*` → 内置默认 |
+| `update(map, connector, setting)` | 改一块屏，保留其它屏 |
+| `OutputSetting::sanitized()` | 非法值退回默认（**用户在 dconf 里手抖，不该让整块屏消失**） |
+
+### 79.3 三处接线
+
+- **设置中心**：显示器页顶部多一个「显示器」选择器，下面三项只作用于选中的那块屏
+  - 分辨率选项来自 sysfs（模式取决于插着的显示器）
+  - 写入时 `update()` 整张表再写回字符串键
+  - 外部改动（`gsettings set` / 别的工具）→ `store.watch` 刷新控件
+- **Shell**（`display_settings.rs`）：读整张表 + `monitors::connector_names()`
+  → 展开成 `Vec<OutputConfig>` → `Request::SetDisplayConfig { outputs }`；
+  显示器插拔（`monitors().items-changed`）也重新下发，新屏立刻拿到配置而不是停在
+  KMS 默认模式
+- **合成器**（`wm.rs::apply_display_config`）：连接器名 → `Output`
+  （`components::connector_name()` 去掉 `mojia-drm-` 前缀），**一批**提交给
+  `apply_output_changes`（逐条提交会让同一块屏 modeset 两次，中间黑一下）
+
+### 79.4 实测（xvfb，单屏当两块用）
+
+```
+初始            → transform=normal scale=1.00
+gsettings set display-monitors '*=auto,normal,1.0;mojia-0=auto,90,1.5'
+                → transform=90 scale=1.50（serial 涨到 2）
+comp 日志       → 显示器配置已应用 outputs=1
+```
+
+`outputs=1` 是"这次真正落到几块屏上"—— 配置里写了不存在的连接器会跳过并打 debug，
+而不是整批失败。
+
+### 79.5 迁移
+
+老的三个键（`display-resolution` / `display-transform` / `display-scale`）**删掉了**，
+不保留兼容层（DR：不写兼容代码）。dconf 里残留的值没人读，`gsettings reset-recursively
+org.mojia.wm` 可清。
+
+**没验的**：两块真实显示器各用不同分辨率/缩放。要真机。

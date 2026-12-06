@@ -16,6 +16,7 @@ pub mod diagnostics;
 pub mod ime;
 pub mod key;
 pub mod keymap;
+pub mod outputs;
 pub mod panes;
 pub mod recent;
 pub mod region;
