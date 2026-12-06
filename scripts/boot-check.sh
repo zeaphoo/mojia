@@ -134,6 +134,8 @@ hb_mapped=$(printf '%s\n' "$clean" | grep "心跳 frames=" | tail -1 | grep -o "
 hb_panel=$(printf '%s\n' "$clean" | grep "心跳 frames=" | tail -1 | grep -o "panel_mapped=[a-z]*" | cut -d= -f2)
 hb_clients=$(printf '%s\n' "$clean" | grep "心跳 frames=" | tail -1 | grep -o "ctl_clients=[0-9]*" | cut -d= -f2)
 hb_commits=$(printf '%s\n' "$clean" | grep "心跳 frames=" | tail -1 | grep -o "commits=[0-9]*" | cut -d= -f2)
+# 增量才是关键：绝对值 > 0 只说明"启动时提交过"
+hb_commits_first=$(printf '%s\n' "$clean" | grep "心跳 frames=" | tail -2 | head -1 | grep -o "commits=[0-9]*" | cut -d= -f2)
 hb_wakes=$(printf '%s\n' "$clean" | grep "心跳 frames=" | tail -1 | grep -o "wakes=[0-9]*" | cut -d= -f2)
 hb_pending=$(printf '%s\n' "$clean" | grep "心跳 frames=" | tail -1 | grep -o "pending_frames=[a-z]*" | cut -d= -f2)
 hb_count=$(printf '%s\n' "$clean" | grep -c "心跳 frames=")
@@ -148,8 +150,9 @@ else
     bad "screen frozen: frames stayed at ${last_frame:-?} (compositor loop alive, nothing rendered)"
     note "components mapped=${hb_mapped:-?} panel_mapped=${hb_panel:-?} client commits=${hb_commits:-?}"
     note "wakes=${hb_wakes:-?} pending_frames=${hb_pending:-?}"
-    if [ "${hb_commits:-0}" -gt 0 ] 2>/dev/null; then
-        note "clients ARE committing but we did not render -> our damage/render path is broken"
+    if [ -n "${hb_commits_first:-}" ] && [ "${hb_commits:-0}" -gt "${hb_commits_first:-0}" ] 2>/dev/null; then
+        note "clients ARE committing (${hb_commits_first} -> ${hb_commits}) but we did not render"
+        note "-> our damage/render path is broken"
     elif [ "${hb_pending:-false}" = "true" ]; then
         note "clients are WAITING for frame callbacks and we are not delivering -> wake path"
     else

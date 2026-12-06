@@ -1842,6 +1842,20 @@ impl DrmRuntime {
                 tracing::warn!(index, %err, "渲染这块输出失败");
             }
         }
+
+        // **渲染完必须 flush**。
+        //
+        // 这一帧里我们给客户端发了 `wl_buffer.release`（元素 drop 时）和
+        // `wl_callback.done`（frame 回调）—— 它们只是排进 socket 缓冲区。
+        // 以前只在"display fd 可读"的事件源里 flush，于是出现死锁：
+        //   客户端等 buffer release → 我们等客户端发请求 → 谁都不动。
+        // 表现就是**桌面冻在第一帧**（真机 4K 上稳定复现：commits/frames 都不再增长，
+        // 而 GTK 自己认为 mapped=true、尺寸正常、主循环还在跑）。
+        //
+        // winit 后端一直是渲染后 flush 的，所以嵌套会话看不出这个问题。
+        if let Err(err) = state.display_handle.flush_clients() {
+            tracing::warn!(%err, "flush 客户端失败");
+        }
         Ok(())
     }
 

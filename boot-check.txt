@@ -1,5 +1,5 @@
 === 1/3 seat & driver ===
-2026-12-06T07:20:49.210046Z  INFO mojia_comp::backend::drm: libseat 会话状态 active=true
+2026-12-06T07:29:53.514612Z  INFO mojia_comp::backend::drm: libseat 会话状态 active=true
 OK   libseat session ready (seat = seat0)
   opened via libseat · master=true · EGL/GLES ready · 672 dmabuf formats
 OK   1 GPU(s), 4 connector(s), 1 connected
@@ -14,11 +14,11 @@ FAIL  frame loop never reported (is the vblank event source alive?)
       render errors in log: 0
       first frame was: INFO mojia_comp::backend::drm: 第一帧已上屏（modeset） width=3840 height=2160
       (idle desktop only repaints ~1 fps; the loop log now fires every 5s)
-FAIL  screen frozen: frames stayed at 7 (compositor loop alive, nothing rendered)
+FAIL  screen frozen: frames stayed at 8 (compositor loop alive, nothing rendered)
       components mapped=3 panel_mapped=true client commits=6
       wakes=0 pending_frames=false
       clients ARE committing but we did not render -> our damage/render path is broken
-      check for a stuck page flip: 0 heartbeats with pending_flip=true
+      check for a stuck page flip: 1 heartbeats with pending_flip=true
       common cause: vblank events stopped after the first flip
 PASS  shell still attached to the control socket
 PASS  shell up, monitors=1 (one panel each)
@@ -32,10 +32,9 @@ PASS  components promoted: 3 (panel + dock expected)
       role="notifications" output="-" rect=1x1+0+0 sized=false
       role="dock" output="-" rect=1x1+0+0 sized=false
 PASS  org.mojia.* schemas visible to the shell
-PASS  shell main loop alive (vitals=11 clock=2)
-FAIL  shell log has 2 panic/Gdk lines
-        Gdk-Message: 15:20:50.624:     0: layout_start=0.3  paint_start=0.5  frame_end=46.1 predicted=25.0 refresh_interval=16.7
-        Gdk-Message: 15:21:14.447: Error reading events from display: Broken pipe
+PASS  shell main loop alive (vitals=11 clock=1)
+FAIL  shell log has 1 panic/Gdk lines
+        Gdk-Message: 15:30:18.737: Error reading events from display: Broken pipe
 PASS  显示器配置已应用 outputs=1
 
 RESULT: FAIL -- 3 check(s) failed

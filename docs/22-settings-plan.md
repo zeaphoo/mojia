@@ -4247,3 +4247,74 @@ GL 关掉还活 → 问题在 dmabuf 那条路（我们广播的格式/修饰符
 
 `boot-check.sh` 在"screen frozen"分支里现在会直接把这两条建议打出来，
 不用再去猜。
+
+---
+
+## 88. 根因：DRM 渲染后从来不 `flush_clients()`
+
+排查链（能不能一步到位？很难 —— 这条是被五轮"排除法"逼出来的）：
+
+| 证据 | 排除掉的可能 |
+|---|---|
+| `mapped=3 panel_mapped=true ctl_clients=1` | Shell 崩了 / 组件没上屏 |
+| `vitals` 在涨、`last_vitals` 在变 | Shell 主循环被堵 / 界面没变化 |
+| `wakes=0 pending_frames=false` | 客户端在等 frame callback（我们没送到）|
+| `GDK_DEBUG=gl-disable` 一样冻 | GTK 的 GL/dmabuf 初始化卡住 |
+| `gtk=…=3840x38 mapped=true visible=true` | GTK 认为窗口没上屏 / 分配不到空间 |
+| `GDK_DEBUG=frames` 只印第 0 帧 | GTK 侧一切正常（它确实只画了一帧）|
+
+剩下的唯一解释：**客户端画了第一帧之后，再也拿不到自己的 buffer。**
+
+### 88.1 为什么拿不到 buffer
+
+客户端提交 buffer 后，我们要在渲染完把它 **release** 回去 ——
+smithay 的渲染元素 drop 时会调 `wl_buffer.release()`。
+
+`wl_buffer.release()` 和 `wl_callback.done()` 都只是**排进 socket 缓冲区**，
+必须由我们 `flush` 出去。而我们的 `flush_clients()` 只在一个地方：
+
+```rust
+// state.rs：display fd 可读的事件源里
+display.dispatch_clients(state);
+display.flush_clients();
+```
+
+于是 DRM 后端死锁了：
+
+```
+客户端等 buffer release  →  我们等客户端发请求（才有 fd 可读事件）
+                        ↑______________________________|
+```
+
+面板/dock/通知各 2~3 块 buffer，正好对应 `commits=6` 之后就彻底安静。
+
+winit 后端一直是**渲染完就 flush** 的（`winit.rs` 里那一行），所以嵌套会话
+从头到尾看不出这个问题 —— 这就是它藏了这么久的原因。
+
+### 88.2 修法
+
+`DrmRuntime::render()` 在逐屏渲染之后 flush 一次：
+
+```rust
+if let Err(err) = state.display_handle.flush_clients() {
+    tracing::warn!(%err, "flush 客户端失败");
+}
+```
+
+一行。顺便在注释里写清为什么（以后谁想删掉它，注释比 commit message 更近）。
+
+### 88.3 顺带修了自检的一处误判
+
+`boot-check` 原来用 `commits > 0` 判断"客户端在提交"，而 `commits=6 > 0`
+永远成立 —— 于是把"完全冻住"报成"客户端在提交、我们的渲染路径坏了"。
+改成看**两次心跳之间的增量**。
+
+### 88.4 这次排查留下来的永久资产
+
+- 合成器心跳：`frames / commits / wakes / pending_frames / pending_flip /
+  needs_redraw / mapped / panel_mapped / ctl_clients`
+- Shell 心跳：`vitals / clock / gtk=尺寸+mapped`
+- Shell 主循环看门狗（另开线程，带 phase 面包屑）
+- `MOJIA_FORCE_REDRAW_MS` / `GDK_DEBUG=gl-disable` 两个一变量开关
+
+以后再遇到"画面不动"，按 `boot-check` 的 verdict 逐条看，不用再靠人肉描述。
