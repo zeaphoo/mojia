@@ -1,0 +1,43 @@
+=== 1/3 seat & driver ===
+2026-12-06T07:06:41.396006Z  INFO mojia_comp::backend::drm: libseat 会话状态 active=true
+OK   libseat session ready (seat = seat0)
+  opened via libseat · master=true · EGL/GLES ready · 672 dmabuf formats
+OK   1 GPU(s), 4 connector(s), 1 connected
+GPU driver: nvidia
+
+=== 2/3 session (25s, watchdog exits by itself) ===
+
+=== 3/3 verdict ===
+PASS  outputs mapped: 1
+PASS  first frame flipped (modeset done)
+FAIL  frame loop never reported (is the vblank event source alive?)
+      render errors in log: 0
+      first frame was: INFO mojia_comp::backend::drm: 第一帧已上屏（modeset） width=3840 height=2160
+      (idle desktop only repaints ~1 fps; the loop log now fires every 5s)
+FAIL  screen frozen: frames stayed at 9 (compositor loop alive, nothing rendered)
+      components mapped=3 panel_mapped=true client commits=6
+      wakes=0 pending_frames=false
+      clients ARE committing but we did not render -> our damage/render path is broken
+      check for a stuck page flip: 0 heartbeats with pending_flip=true
+      common cause: vblank events stopped after the first flip
+PASS  shell still attached to the control socket
+PASS  shell up, monitors=1 (one panel each)
+PASS  components mapped: 3
+      role="panel" rect=3840x34+0+0 output="mojia-drm-HDMI-A-1"
+      role="notifications" rect=1x1+0+0 output="-"
+      role="dock" rect=1x1+0+0 output="-"
+PASS  components promoted: 3 (panel + dock expected)
+      role="panel" output="mojia-drm-HDMI-A-1" rect=3840x34+0+0 sized=false
+      role="notifications" output="-" rect=1x1+0+0 sized=false
+      role="dock" output="-" rect=1x1+0+0 sized=false
+PASS  org.mojia.* schemas visible to the shell
+PASS  shell main loop alive (vitals=11 clock=1)
+FAIL  shell log has 1 panic/Gdk lines
+        Gdk-Message: 15:07:06.576: Error reading events from display: Broken pipe
+PASS  显示器配置已应用 outputs=1
+
+RESULT: FAIL -- 3 check(s) failed
+
+full log: /home/ubuntu/mojia-boot.log
+shell   : /home/ubuntu/mojia-shell.log
+report  : scripts/drm-report.sh /home/ubuntu/mojia-boot.log

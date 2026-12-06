@@ -382,12 +382,24 @@ impl Mojia {
             let Some(rect) = self.component_rect(role, output.as_deref(), client) else {
                 continue;
             };
+            let now_sized = client.w > 0 && client.h > 0;
+            // 客户端第一次按我们下发的尺寸提交：configure 真的往返成功了。
+            // 启动自检靠这一条区分"我们发过 configure"和"客户端收到了"。
+            if now_sized && !sized {
+                tracing::info!(
+                    role = role.name(),
+                    client_w = client.w,
+                    client_h = client.h,
+                    %rect,
+                    "组件已按尺寸提交（configure 往返成功）"
+                );
+            }
             if rect == old_rect && sized {
                 continue;
             }
             if let Some(component) = self.component_mut(&window) {
                 component.rect = rect;
-                component.sized = client.w > 0 && client.h > 0;
+                component.sized = now_sized;
             }
             self.place_component(&window, rect);
         }

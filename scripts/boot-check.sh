@@ -194,6 +194,15 @@ else
     note "promoted but never mapped -> configure 没落地（客户端一直等尺寸）"
 fi
 
+# 3.4c 组件按尺寸提交了吗（configure 真的往返成功）
+sized=$(printf '%s\n' "$clean" | grep -c "组件已按尺寸提交")
+if [ "$sized" -ge 2 ]; then
+    ok "components committed at the configured size: $sized"
+else
+    bad "components committed at the configured size: $sized (configure round-trip failed)"
+    note "the client never acked our configure -> it may be stuck before its first paint"
+fi
+
 # 3.5 面板 / Dock 被认成组件（这是"桌面上有东西"的硬证据）
 components=$(printf '%s\n' "$clean" | grep -c "提升为 Shell 组件")
 if [ "$components" -ge 2 ]; then
