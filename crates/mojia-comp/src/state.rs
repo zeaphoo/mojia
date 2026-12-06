@@ -225,6 +225,8 @@ pub struct Mojia {
     /// - commits 在涨、frames 不涨 → 是我们的脏区/渲染路径坏了
     /// - commits 不涨 → 客户端自己没在画（GTK 帧时钟没被叫醒 / 等 frame callback）
     pub client_commits: u64,
+    /// 我们"主动唤醒"出帧的次数（因为发现客户端在等 frame callback）
+    pub wake_count: u64,
     /// 调试钩子 `MOJIA_SCREEN_OFF_TEST=<秒>`：到点强制熄屏、3 秒后自动亮回来
     /// （只触发一次）。真机验证 DPMS 用，免得让人干等空闲超时。
     pub debug_screen_off_done: bool,
@@ -498,6 +500,7 @@ impl Mojia {
             locked_since: None,
             frames_committed: 0,
             client_commits: 0,
+            wake_count: 0,
             debug_screen_off_done: false,
             last_activity: Instant::now(),
             idle_inhibit_manager: None,

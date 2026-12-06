@@ -2671,6 +2671,7 @@ pub fn init(
                 // 不去主动看一眼的话：客户端永远等不到回调 → 再也不重绘 →
                 // 桌面冻在第一帧（真机 4K 上表现为 `frames` 不增长）。
                 if crate::scene::has_pending_frames(state) {
+                    state.wake_count += 1;
                     tracing::debug!("有客户端在等 frame callback，主动出一帧");
                     state.needs_redraw = true;
                 } else {

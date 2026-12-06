@@ -4195,3 +4195,55 @@ WARN mojia_shell::diag: Shell 主循环卡住了 stalled_ms=8000 phase="vitals" 
 ### 86.3 自检新增一项
 
 `PASS shell main loop alive (vitals=11 clock=2)`；卡住时会打出 `stalled_ms` 和 `phase`。
+
+---
+
+## 87. Shell 活着、内容在变、但就是不提交（碎成一地的线索）
+
+`a721b95` 的 Shell 心跳给出决定性信息：
+
+```
+Shell 心跳 vitals=6  clock=1 ... last_vitals=CPU 29% MEM 29% 57°C
+Shell 心跳 vitals=11 clock=2 ... last_vitals=CPU 43% MEM 31% 58°C
+```
+
+- `vitals` 在涨 → **GTK 主循环活着**，2 秒定时器在跑
+- `last_vitals` 在变 → **界面内容真的变了**
+- 可合成器那边 `commits` 冻住 → **GTK 更新了 label 却没提交 buffer**
+
+也就是问题不在我们这侧的脏区/渲染，而在"客户端把画好的东西交出来"这一步。
+
+### 87.1 心跳再补两个字段
+
+```
+心跳 frames=13 commits=11 wakes=0 pending_frames=false ...
+```
+
+| 字段 | 含义 |
+|---|---|
+| `wakes` | 我们因为"有人在等 frame callback"主动出帧的次数 |
+| `pending_frames` | 心跳那一刻还有没有客户端在等回调 |
+
+三种组合直接指向三个不同的修法：
+
+| `commits` | `pending_frames` | 结论 |
+|---|---|---|
+| 在涨 | — | 我们的脏区/渲染路径坏了 |
+| 不涨 | `true` | 客户端在等回调、我们没送到 → 修叫醒 |
+| 不涨 | `false` | 客户端根本没在要回调 → **GTK 自己卡在 GL/dmabuf 初始化** |
+
+嵌套会话里稳定是 `wakes=0 pending_frames=false`（GTK 要画就直接提交，不等回调）——
+所以这个字段本身不制造流量，只在出问题时才有值。
+
+### 87.2 两个"一变量"实验
+
+**实验 A：`MOJIA_FORCE_REDRAW_MS=100`** —— 每 100ms 无条件标脏。
+把"合成器是否主动出帧"这个变量固定下来。如果桌面立刻活了（时钟/CPU 开始跳），
+问题在叫醒；如果还是死的，问题在客户端。
+
+**实验 B：`GDK_DEBUG=gl-disable`** —— 让 GTK **不用 GL**（退回 SHM 绘制）。
+这是分辨"GTK 的 GL/dmabuf 初始化在 nvidia 上卡住"最省事的一刀：
+GL 关掉还活 → 问题在 dmabuf 那条路（我们广播的格式/修饰符、feedback、或 nvidia 的分配）。
+
+`boot-check.sh` 在"screen frozen"分支里现在会直接把这两条建议打出来，
+不用再去猜。

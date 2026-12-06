@@ -134,6 +134,8 @@ hb_mapped=$(printf '%s\n' "$clean" | grep "心跳 frames=" | tail -1 | grep -o "
 hb_panel=$(printf '%s\n' "$clean" | grep "心跳 frames=" | tail -1 | grep -o "panel_mapped=[a-z]*" | cut -d= -f2)
 hb_clients=$(printf '%s\n' "$clean" | grep "心跳 frames=" | tail -1 | grep -o "ctl_clients=[0-9]*" | cut -d= -f2)
 hb_commits=$(printf '%s\n' "$clean" | grep "心跳 frames=" | tail -1 | grep -o "commits=[0-9]*" | cut -d= -f2)
+hb_wakes=$(printf '%s\n' "$clean" | grep "心跳 frames=" | tail -1 | grep -o "wakes=[0-9]*" | cut -d= -f2)
+hb_pending=$(printf '%s\n' "$clean" | grep "心跳 frames=" | tail -1 | grep -o "pending_frames=[a-z]*" | cut -d= -f2)
 hb_count=$(printf '%s\n' "$clean" | grep -c "心跳 frames=")
 first_frame=$(printf '%s\n' "$hb_frames" | head -1)
 last_frame=$(printf '%s\n' "$hb_frames" | tail -1)
@@ -145,12 +147,15 @@ elif [ -n "$first_frame" ] && [ -n "$last_frame" ] && [ "$last_frame" -gt "$firs
 else
     bad "screen frozen: frames stayed at ${last_frame:-?} (compositor loop alive, nothing rendered)"
     note "components mapped=${hb_mapped:-?} panel_mapped=${hb_panel:-?} client commits=${hb_commits:-?}"
+    note "wakes=${hb_wakes:-?} pending_frames=${hb_pending:-?}"
     if [ "${hb_commits:-0}" -gt 0 ] 2>/dev/null; then
         note "clients ARE committing but we did not render -> our damage/render path is broken"
+    elif [ "${hb_pending:-false}" = "true" ]; then
+        note "clients are WAITING for frame callbacks and we are not delivering -> wake path"
     else
-        note "clients are NOT committing -> the client (GTK) frame clock is stalled"
-        note "we now send wl_surface.frame callbacks; if this persists, check for"
-        note "  '有客户端在等 frame callback' lines in the log"
+        note "clients are NOT committing and NOT waiting -> the client (GTK) is stuck"
+        note "on its own side (GL/dmabuf init). Retry with GTK's GL disabled:"
+        note "  GDK_DEBUG=gl-disable scripts/boot-check.sh"
     fi
     if [ "${hb_panel:-false}" != "true" ]; then
         note "the panel itself was never mapped -> nothing can repaint"

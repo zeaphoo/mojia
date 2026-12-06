@@ -325,6 +325,7 @@ pub fn init(
         let _ = event_loop.handle().insert_source(timer, |_, _, state: &mut Mojia| {
             let again = TimeoutAction::ToDuration(std::time::Duration::from_millis(20));
             if !state.needs_redraw && crate::scene::has_pending_frames(state) {
+                state.wake_count += 1;
                 tracing::debug!("有客户端在等 frame callback，主动出一帧");
                 state.needs_redraw = true;
                 if let Some(backend) = state.backend.clone() {

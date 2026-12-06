@@ -1312,6 +1312,26 @@ impl Mojia {
     /// 但屏幕停在最后一帧，看起来"正常"。日志里没有任何错误，只有"帧循环在跑"
     /// 那条 60 帧/5 秒的报告不再出现。这条心跳**不管有没有渲染都打**，所以
     /// "主循环活着但画面卡住"和"主循环死了"能分开。
+    /// `MOJIA_FORCE_REDRAW_MS=100`：每 100ms 无条件标脏一次（诊断用）。
+    ///
+    /// 用途：怀疑"客户端在等回调、但我们不叫醒它"时，用它把"合成器这边主动出帧"
+    /// 这个变量固定下来 —— 如果桌面立刻活了（时钟/CPU 指示开始跳），就证明
+    /// 问题在"叫醒"这一段，而不是客户端的 buffer 分配。
+    pub fn force_redraw_tick(&mut self) {
+        let Ok(spec) = std::env::var("MOJIA_FORCE_REDRAW_MS") else { return };
+        let Ok(ms) = spec.trim().parse::<u64>() else { return };
+        if ms == 0 {
+            return;
+        }
+        static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        let now = std::time::Instant::now();
+        let mut last = LAST.lock().unwrap_or_else(|err| err.into_inner());
+        if last.map(|at| now.duration_since(at).as_millis() as u64 >= ms).unwrap_or(true) {
+            *last = Some(now);
+            self.mark_dirty();
+        }
+    }
+
     pub fn heartbeat_tick(&mut self) {
         static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
         let now = std::time::Instant::now();
@@ -1337,6 +1357,9 @@ impl Mojia {
         tracing::info!(
             frames = self.frames_committed,
             commits = self.client_commits,
+            wakes = self.wake_count,
+            // 心跳这一刻还有没有客户端在等 frame callback
+            pending_frames = crate::scene::has_pending_frames(self),
             pending_flip,
             needs_redraw = self.needs_redraw,
             windows = self.windows.len(),
