@@ -128,6 +128,32 @@ impl DockAutohide {
 /// 指针离屏幕下边缘多少像素时唤起自动隐藏的 Dock
 pub const DOCK_REVEAL_HEIGHT: i32 = 2;
 
+/// 解析组件标题：`mojia:<token>:<role>` 或 `mojia:<token>:<role>#<连接器名>`。
+///
+/// 和 Shell 的 `surface::role_window_on` 是**一对**：那边拼、这边拆。
+/// 单独拎成纯函数是为了能单测（`Mojia` 里没法便宜地构造 token）。
+pub fn parse_component_title(
+    expected_token: &str,
+    title: &str,
+) -> Option<(ShellRole, Option<String>)> {
+    let rest = title.strip_prefix("mojia:")?;
+    let (token, rest) = rest.split_once(':')?;
+    if token != expected_token {
+        return None;
+    }
+    let (role, output) = match rest.split_once('#') {
+        Some((role, output)) if !output.is_empty() => (role, Some(output.to_string())),
+        Some((role, _)) => (role, None),
+        None => (rest, None),
+    };
+    Some((ShellRole::parse(role)?, output))
+}
+
+/// `mojia-drm-HDMI-A-1` → `HDMI-A-1`（组件标题里带的就是这个短名）
+pub fn connector_name(output: &str) -> &str {
+    output.strip_prefix("mojia-drm-").unwrap_or(output)
+}
+
 /// 面板高度（和 Shell 的 CSS min-height 对齐）
 pub const PANEL_HEIGHT: i32 = 34;
 /// Dock 下方留白
@@ -138,6 +164,11 @@ pub const DOCK_MARGIN: i32 = 8;
 pub struct Component {
     pub role: ShellRole,
     pub window: Window,
+    /// 这块组件挂在哪块屏上（`None` = 主输出）。
+    ///
+    /// 标题里带 `#<连接器名>`（`mojia:<token>:panel#HDMI-A-1`）：Shell 给每块屏
+    /// 各建一个面板，合成器据此把它们摆到各自的屏上（docs/22 §78）。
+    pub output: Option<String>,
     pub rect: Rect,
     /// 客户端已经提交过尺寸（居中/右上角布局依赖它）
     pub sized: bool,
@@ -156,14 +187,25 @@ impl Mojia {
         format!("{:08x}{:04x}", nanos, std::process::id() & 0xffff)
     }
 
-    /// 标题形如 `mojia:<token>:<role>` 才算组件声明
-    pub fn shell_role_of_title(&self, title: &str) -> Option<ShellRole> {
-        let rest = title.strip_prefix("mojia:")?;
-        let (token, role) = rest.split_once(':')?;
-        if token != self.shell_token {
-            return None;
-        }
-        ShellRole::parse(role)
+    /// 标题 → (角色, 屏)。第二项是连接器名（`HDMI-A-1`），`None` = 主输出。
+    pub fn shell_component_of_title(&self, title: &str) -> Option<(ShellRole, Option<String>)> {
+        parse_component_title(&self.shell_token, title)
+    }
+
+    /// 某块屏的几何（`None` / 认不出的名字 → 主输出）
+    pub fn output_rect_named(&self, name: Option<&str>) -> Rect {
+        let Some(name) = name else {
+            return self.output_rect();
+        };
+        self.space
+            .outputs()
+            .find(|output| {
+                let full = output.name();
+                full == name || connector_name(&full) == name
+            })
+            .and_then(|output| self.space.output_geometry(output))
+            .map(crate::convert::rect_to_mj)
+            .unwrap_or_else(|| self.output_rect())
     }
 
     pub fn component_for(&self, window: &Window) -> Option<&Component> {
@@ -179,8 +221,13 @@ impl Mojia {
     }
 
     /// 组件应该占的矩形（`None` = 等客户端先提交尺寸）
-    pub fn component_rect(&self, role: ShellRole, client: Size<i32, Logical>) -> Option<Rect> {
-        let output = self.output_rect();
+    pub fn component_rect(
+        &self,
+        role: ShellRole,
+        output_name: Option<&str>,
+        client: Size<i32, Logical>,
+    ) -> Option<Rect> {
+        let output = self.output_rect_named(output_name);
         Some(match role {
             ShellRole::Panel => Rect::new(output.x, output.y, output.w, PANEL_HEIGHT),
             ShellRole::Overview | ShellRole::Lock | ShellRole::Screenshot => output,
@@ -217,7 +264,7 @@ impl Mojia {
                 if client.w <= 0 || client.h <= 0 {
                     return None;
                 }
-                let margin = self.component_reserved().1 + 16;
+                let margin = self.component_reserved_on(output_name).1 + 16;
                 Rect::new(
                     output.x + (output.w - client.w) / 2,
                     output.y + output.h - client.h - margin,
@@ -228,12 +275,19 @@ impl Mojia {
         })
     }
 
-    /// 面板 / Dock 占掉的高度（工作区要扣掉）
-    pub fn component_reserved(&self) -> (i32, i32) {
+    /// 某块屏上被面板/Dock 占掉的高度。
+    ///
+    /// 每块屏可以有自己的面板（Shell 按显示器各建一个），所以这里必须按屏算 ——
+    /// 以前是全局一个值，多输出时二号屏会被"一号屏的面板高度"顶掉一条。
+    pub fn component_reserved_on(&self, output_name: Option<&str>) -> (i32, i32) {
         let mut top = 0;
         let mut bottom = 0;
         for component in &self.components {
             if !component.mapped {
+                continue;
+            }
+            // 组件的屏和查询的屏要对上（都没有名字 = 都算主输出）
+            if component.output.as_deref() != output_name {
                 continue;
             }
             match component.role {
@@ -249,7 +303,7 @@ impl Mojia {
     pub fn maybe_promote(&mut self, window: &Window) -> bool {
         let (title, app_id) = crate::wm::window_title_and_app_id(window);
         tracing::trace!(%title, %app_id, "检查组件标题");
-        let Some(role) = self.shell_role_of_title(&title) else {
+        let Some((role, output)) = self.shell_component_of_title(&title) else {
             return false;
         };
         if self.is_component(window) {
@@ -266,7 +320,7 @@ impl Mojia {
         let client = window.geometry().size;
         let sized = client.w > 0 && client.h > 0;
         let rect = self
-            .component_rect(role, client)
+            .component_rect(role, output.as_deref(), client)
             .unwrap_or_else(|| Rect::new(0, 0, 1, 1));
 
         debug!(
@@ -282,6 +336,7 @@ impl Mojia {
 
         self.components.push(Component {
             role,
+            output,
             window: window.clone(),
             rect,
             sized,
@@ -303,13 +358,13 @@ impl Mojia {
         let windows: Vec<Window> = self.components.iter().map(|c| c.window.clone()).collect();
         for window in windows {
             let client = window.geometry().size;
-            let Some((role, old_rect, sized)) = self
+            let Some((role, output, old_rect, sized)) = self
                 .component_for(&window)
-                .map(|c| (c.role, c.rect, c.sized))
+                .map(|c| (c.role, c.output.clone(), c.rect, c.sized))
             else {
                 continue;
             };
-            let Some(rect) = self.component_rect(role, client) else {
+            let Some(rect) = self.component_rect(role, output.as_deref(), client) else {
                 continue;
             };
             if rect == old_rect && sized {
@@ -333,7 +388,8 @@ impl Mojia {
             .map(|c| c.hidden)
             .unwrap_or(false);
         let location = if hidden {
-            let output = self.output_rect();
+            let output_name = self.component_for(window).and_then(|c| c.output.clone());
+            let output = self.output_rect_named(output_name.as_deref());
             smithay::utils::Point::<i32, smithay::utils::Logical>::from((
                 rect.x,
                 output.y + output.h + rect.h + 32,
@@ -478,5 +534,50 @@ impl Mojia {
             }
             alive
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{connector_name, parse_component_title, ShellRole};
+
+    #[test]
+    fn component_title_without_output() {
+        // 老的写法（单屏）：没有 `#`，落在主输出
+        let parsed = parse_component_title("abc123", "mojia:abc123:panel").unwrap();
+        assert_eq!(parsed.0, ShellRole::Panel);
+        assert_eq!(parsed.1, None);
+    }
+
+    #[test]
+    fn component_title_with_output() {
+        let parsed = parse_component_title("abc123", "mojia:abc123:panel#HDMI-A-1").unwrap();
+        assert_eq!(parsed.0, ShellRole::Panel);
+        assert_eq!(parsed.1.as_deref(), Some("HDMI-A-1"));
+    }
+
+    #[test]
+    fn component_title_with_empty_output_falls_back_to_primary() {
+        // `#` 后面空着（客户端拼错了也不该把面板丢掉）
+        let parsed = parse_component_title("abc123", "mojia:abc123:panel#").unwrap();
+        assert_eq!(parsed.1, None);
+    }
+
+    #[test]
+    fn component_title_rejects_wrong_token_or_role() {
+        // token 不对 = 别的程序冒充面板
+        assert!(parse_component_title("abc123", "mojia:zzz:panel").is_none());
+        // 角色不认识
+        assert!(parse_component_title("abc123", "mojia:abc123:not-a-role").is_none());
+        // 不是我们的标题
+        assert!(parse_component_title("abc123", "随便一个窗口标题").is_none());
+    }
+
+    #[test]
+    fn connector_name_strips_only_drm_prefix() {
+        assert_eq!(connector_name("mojia-drm-HDMI-A-1"), "HDMI-A-1");
+        // 嵌套后端的输出名本来就没有前缀
+        assert_eq!(connector_name("mojia-0"), "mojia-0");
+        assert_eq!(connector_name("mojia-drm-DP-2"), "DP-2");
     }
 }

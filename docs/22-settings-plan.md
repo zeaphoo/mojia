@@ -3609,3 +3609,66 @@ DRM 侧按 `Output` 找到对应 `DrmOutput`、并把它自己的 EGL surface �
 3. **空闲息屏 / DPMS**：多输出之后才能"哪块屏该关"；DRM 侧要写 connector 的
    `DPMS` 属性（`DrmSurface` 没暴露，得自己用 drm crate 设）
 4. 真机验证：拔插第二块屏、`wlr-randr` 排左右顺序
+
+---
+
+## 78. 每块屏都有自己的面板（多输出的第二步）
+
+§77 把输出模型做好了，但那时候面板/Dock 还只建在主输出上——第二块屏只有一片
+空白桌面。这一节把"组件挂到哪块屏"这条链补上。
+
+### 78.1 握手：标题里带 `#连接器名`
+
+我们的 Shell 组件一直是"用标题声明角色"的普通 `xdg_toplevel`
+（等价 layer-shell 的 namespace，见 `surface.rs`）。多输出就在后面加一段：
+
+```text
+mojia:<token>:panel            ← 主输出（老写法，仍然支持）
+mojia:<token>:panel#HDMI-A-1   ← 挂在这块屏上
+```
+
+合成器侧 `parse_component_title()` 拆出来，`Component.output` 记住它。
+选这条路而不是新协议/共享内存，是因为它不改任何既有协议、也不引入第二份状态；
+解析器有 5 个单测（含"token 不对 = 有人冒充面板"和"`#` 后面空着"）。
+
+### 78.2 Shell：每块屏一个面板，跟着插拔走
+
+- `monitors::connector_names()` 用 **GDK** 的 `GdkMonitor::connector()` 枚举
+  （GTK 自己就是 Wayland 客户端，`wl_output` 事件它已经收好了——再开一条控制面
+  消息问同一件事就是把状态维护两遍）
+- 面板列表放 `Rc<RefCell<Vec<(连接器名, Panel)>>>`，`sync_panels()` 和当前显示器
+  对账：缺的建、没了的 `close()`
+- `display.monitors().connect_items_changed(...)` → 插拔时自动重新对账
+- **拿不到连接器名时只建一个面板**：老的 GDK / 后端没实现 xdg-output 时，
+  N 块屏各建一个 `None` 面板会全叠在主输出上，看起来像"面板重影"
+
+Dock 仍然只有一个（在主输出）。这是有意的：GNOME 默认也是顶栏跟屏走、
+Dash 只在那块主屏上。**不是漏做**。
+
+### 78.3 合成器：布局与工作区都按屏算
+
+| 位置 | 以前 | 现在 |
+|---|---|---|
+| `component_rect()` | 一律用主输出几何 | 按组件自己的屏（`output_rect_named`） |
+| `component_reserved_on(output)` | 全局一个 `(top, bottom)` | **按屏**算：二号屏只扣它自己的面板 |
+| `output_areas()` | 主输出扣、别的屏吃满 | 每块屏各扣各的 |
+| 自动隐藏让位 | 挪到主输出下方 | 挪到**自己那块屏**下方 |
+| `scene_elements()` | 所有组件都画 | 只画属于这块屏的（`None` = 主输出的组件） |
+
+最后一条是必须的：画 A 屏时把 B 屏的组件也画进去，坐标已经落在画面外，
+更糟的是命中测试会以为它在 A 屏上。
+
+### 78.4 实测（单屏回归，xvfb）
+
+```
+INFO mojia_shell::monitors: 枚举显示器（每块屏一个面板） monitors=1 names=[Some("mojia-0")]
+快照：面板在顶部、Dock 在底部，内容正常
+截图：PNG 正常
+渲染顺序自检：4 帧两条路径逐字节一致
+```
+
+**没验的**：真的插上第二块屏。需要真机（或者 `modprobe vkms` 造虚拟输出，
+本机没权限）。要确认的三件事：
+1. 两块屏上各有一个面板，都能点开菜单
+2. 二号屏上的窗口最大化后**留在二号屏**（§77 的 `output_area_for`）
+3. 拔掉二号屏 → 它的面板消失，一号屏不变

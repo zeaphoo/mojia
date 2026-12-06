@@ -683,11 +683,6 @@ impl Mojia {
     pub fn output_areas(&self) -> Vec<(smithay::output::Output, MjRect)> {
         use smithay::desktop::layer_map_for_output;
 
-        let primary = self.space.outputs().next().cloned();
-        // 面板/Dock 只有**一份**（Shell 只在一号屏上建），所以只扣主输出的高度。
-        // 别的屏吃满整块 —— 否则第二块屏上下各空一条，看起来像 bug。
-        let (top, bottom) = self.component_reserved();
-
         self.space
             .outputs()
             .filter_map(|output| {
@@ -695,12 +690,16 @@ impl Mojia {
                 // 注意：`non_exclusive_zone` 是**相对输出**的坐标
                 let zone = layer_map_for_output(output).non_exclusive_zone();
 
+                // 这块屏上有没有自己的面板/Dock（Shell 会按显示器各建一个面板；
+                // Dock 只建在主输出上）。按屏算，别拿一号屏的高度去顶二号屏。
+                let full = output.name();
+                let name = crate::components::connector_name(&full).to_string();
+                let (top, bottom) = self.component_reserved_on(Some(&name));
+
                 let mut y = geometry.loc.y + zone.loc.y;
                 let mut h = zone.size.h.max(1);
-                if Some(output) == primary.as_ref() {
-                    y += top;
-                    h -= top + bottom;
-                }
+                y += top;
+                h -= top + bottom;
                 let x = geometry.loc.x + zone.loc.x;
                 let w = zone.size.w.max(1);
                 Some((output.clone(), MjRect::new(x, y, w, h.max(1))))

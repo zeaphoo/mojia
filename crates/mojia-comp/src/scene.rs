@@ -319,9 +319,23 @@ where
     }
 
     // ---- 3) Shell 组件：按角色顺序画，永远在窗口之上 ----
+    //
+    // 多输出：每块屏可能都有自己的面板（标题里带 `#<连接器名>`）。
+    // 画 A 屏时把 B 屏的组件也画进来，坐标会落在画面外 —— 更糟的是
+    // 命中测试会以为它在 A 屏上。
+    let output_name = output.name();
+    let output_tail = crate::components::connector_name(&output_name);
     for role in COMPONENT_ORDER {
         for component in components.components.iter() {
             if component.role != role || !component.mapped || component.hidden {
+                continue;
+            }
+            // `None` = 主输出上的组件，只在主输出上画
+            let belongs_here = match &component.output {
+                Some(name) => name == output_tail,
+                None => components.space.outputs().next() == Some(output),
+            };
+            if !belongs_here {
                 continue;
             }
             let location = (crate::convert::point_from_mj(component.rect.loc()) - origin)

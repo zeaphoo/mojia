@@ -49,10 +49,30 @@ pub fn shell_token() -> String {
 /// 注意：**不要**设成 `.resizable(false)`——GTK 会忽略合成器下发的 configure，
 /// 面板就拿不到"整屏宽"这个尺寸（这个坑 M2 踩过一次）。
 pub fn role_window(app: &gtk::Application, role: Role, css_class: &str) -> gtk::Window {
+    role_window_on(app, role, css_class, None)
+}
+
+/// 建一个**挂在指定屏上**的组件窗口。
+///
+/// `output` 是连接器名（`HDMI-A-1`）；合成器会把它摆到那块屏上，并按那块屏的
+/// 几何算尺寸/位置。`None` = 主输出（老行为）。
+///
+/// 为什么用标题传：我们的组件本来就用标题声明角色（等价 layer-shell 的 namespace），
+/// 加个 `#输出名` 后缀是最省的扩展方式 —— 不用新协议、不用共享内存。
+pub fn role_window_on(
+    app: &gtk::Application,
+    role: Role,
+    css_class: &str,
+    output: Option<&str>,
+) -> gtk::Window {
+    let title = match output {
+        Some(name) => format!("mojia:{}:{}#{}", shell_token(), role.name(), name),
+        None => format!("mojia:{}:{}", shell_token(), role.name()),
+    };
     let window = gtk::Window::builder()
         .application(app)
         .decorated(false)
-        .title(format!("mojia:{}:{}", shell_token(), role.name()))
+        .title(title)
         .build();
     window.add_css_class(css_class);
     window

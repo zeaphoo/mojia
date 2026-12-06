@@ -55,8 +55,28 @@ impl Panel {
         client: Client,
         store: NotificationStore,
     ) -> Rc<Self> {
+        Self::new_on(app, client, store, None)
+    }
+
+    /// 关掉这块面板（显示器拔掉时用）
+    pub fn close(&self) {
+        self.window.close();
+    }
+
+    /// 建一块**指定屏**上的面板（多输出时每块屏各一个；`None` = 主输出）。
+    pub fn new_on(
+        app: &gtk::Application,
+        client: Client,
+        store: NotificationStore,
+        output: Option<&str>,
+    ) -> Rc<Self> {
         // 面板 = 标题里声明角色的普通窗口，合成器负责贴顶 + 独占 34px
-        let window = crate::surface::role_window(app, crate::surface::Role::Panel, "mojia-panel");
+        let window = crate::surface::role_window_on(
+            app,
+            crate::surface::Role::Panel,
+            "mojia-panel",
+            output,
+        );
 
         let center = gtk::CenterBox::new();
         center.add_css_class("panel-content");

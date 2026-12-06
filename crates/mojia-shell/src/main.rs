@@ -5,6 +5,7 @@
 
 mod client;
 mod clock;
+mod monitors;
 mod display_settings;
 mod desktop_entry;
 mod dock_settings;
@@ -161,7 +162,70 @@ fn main() {
         // 缩略图走标准协议 ext-image-copy-capture 的 toplevel source
         let capture = thumbnail::spawn_worker(socket.clone());
 
-        let panel = panel::Panel::new(app, shell_client.clone(), notification_store.clone());
+        // 面板：**每块屏各一个**（GNOME 也是这样：顶栏跟着每块屏走）。
+        // 连接器名写进窗口标题的 `#` 后缀，合成器据此把面板摆到那块屏上。
+        //
+        // 面板列表放 `Rc<RefCell<..>>`：显示器是能插拔的，列表要跟着变（见下面的
+        // `items-changed` 监听）。每块屏一个 `(连接器名, Panel)`。
+        type PanelList = std::rc::Rc<std::cell::RefCell<Vec<(Option<String>, std::rc::Rc<panel::Panel>)>>>;
+        let panels: PanelList = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+
+        // 和"现在有几块屏"对账：缺的建、没了的关。
+        let app_owned = app.clone();
+        let sync_panels = {
+            let panels = std::rc::Rc::clone(&panels);
+            let client = shell_client.clone();
+            let store = notification_store.clone();
+            let app_owned = app_owned.clone();
+            move || {
+                let wanted = monitors::connector_names();
+                {
+                    let mut list = panels.borrow_mut();
+                    // ① 关掉已经没了的屏上的面板
+                    let mut removed = Vec::new();
+                    list.retain(|(connector, panel)| {
+                        let keep = wanted.contains(connector);
+                        if !keep {
+                            removed.push(std::rc::Rc::clone(panel));
+                        }
+                        keep
+                    });
+                    for panel in removed {
+                        panel.close();
+                    }
+                    // ② 新屏建一个
+                    for connector in wanted {
+                        if list.iter().any(|(known, _)| known == &connector) {
+                            continue;
+                        }
+                        let panel = panel::Panel::new_on(
+                            &app_owned,
+                            client.clone(),
+                            store.clone(),
+                            connector.as_deref(),
+                        );
+                        panel.present();
+                        list.push((connector, panel));
+                    }
+                }
+            }
+        };
+        sync_panels();
+
+        // 显示器插拔 → 重新对账（GDK 已经在替我们收 wl_output）
+        if let Some(display) = gtk::gdk::Display::default() {
+            let sync_panels = sync_panels.clone();
+            display.monitors().connect_items_changed(move |_, _, _, _| sync_panels());
+        }
+
+        // 主面板（用于"只在一块屏上显示"的那些组件，例如 OSD 的边距计算）
+        let primary_panel = panels
+            .borrow()
+            .first()
+            .map(|(_, panel)| std::rc::Rc::clone(panel))
+            .unwrap_or_else(|| {
+                panel::Panel::new(app, shell_client.clone(), notification_store.clone())
+            });
         let dock = dock::Dock::new(app, shell_client.clone(), capture.clone());
         let switcher = switcher::Switcher::new(app, capture);
         let osd = osd::Osd::new(app);
@@ -179,7 +243,6 @@ fn main() {
         display_settings::watch(shell_client.clone());
         pointer::watch(shell_client.clone());
         let notification_rx = notifications::spawn_service();
-        panel.present();
         dock.present();
 
         // 通知：D-Bus 线程 → GTK 主线程
@@ -190,7 +253,8 @@ fn main() {
         });
 
         // 状态推送：主线程消费，避免跨线程碰 GTK
-        let panel_update = Rc::clone(&panel);
+        let panels_for_update = std::rc::Rc::clone(&panels);
+        let panel_update = Rc::clone(&primary_panel);
         let dock_update = Rc::clone(&dock);
         let switcher_update = Rc::clone(&switcher);
         let overview_update = Rc::clone(&overview);
@@ -202,7 +266,11 @@ fn main() {
                 match message {
                     ShellMessage::Snapshot(snapshot) => {
                         tracing::debug!(windows = snapshot.windows.len(), ws = snapshot.workspace, "收到快照");
-                        panel_update.update(snapshot.clone());
+                        // 每块屏的面板都要更新（时钟、指示器、工作区点）
+                        for (_, panel) in panels_for_update.borrow().iter() {
+                            panel.update(snapshot.clone());
+                        }
+                        let _ = &panel_update;
                         dock_update.update(snapshot);
                     }
                     ShellMessage::Switcher { windows, selected } => {
