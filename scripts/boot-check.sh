@@ -1,0 +1,174 @@
+#!/bin/sh
+# 启动自检：**它还起得来吗**（改完代码 / 换驱动 / 插拔显示器之后的第一件事）。
+#
+# 用法（Ctrl+Alt+F3 的文本 VT 上，以普通用户）：
+#   cd ~/workspace/mojia && scripts/boot-check.sh
+#
+# 它只做"能不能正常起来"这一件事，不验证具体功能：
+#   驱动 → 会话 → 输出接管 → 第一帧 modeset → 帧循环 → Shell 面板/Dock 变组件
+#   → 每屏配置下发 → 结论（ASCII PASS/FAIL）
+#
+# 和另外两个脚本的分工：
+#   scripts/tty3-check.sh   截图（dmabuf + toplevel）这条链
+#   scripts/dpms-check.sh   熄屏（DPMS）这一条
+#   scripts/boot-check.sh   ← 这个：只验"起得来"
+#
+# 可选环境变量：
+#   BOOT_SECONDS=25   会话跑多久（默认 25 秒；看门狗自动退出）
+#   MOJIA_LOG_FILE    日志路径（默认 ~/mojia-boot.log，**不和 go-drm 抢**）
+set -u
+cd "$(dirname "$0")/.."
+
+say() { printf '%s\n' "$*"; }
+LOG=${MOJIA_LOG_FILE:-$HOME/mojia-boot.log}
+SHELL_LOG=$(dirname "$LOG")/mojia-shell.log
+BOOT_SECONDS=${BOOT_SECONDS:-25}
+# `BOOT_CHECK_VERDICT_ONLY=1`：不起会话，只分析 $LOG（复看上一次 / 离线测脚本本身）
+VERDICT_ONLY=${BOOT_CHECK_VERDICT_ONLY:-0}
+
+if [ "$(id -u)" = "0" ]; then
+    say "ERROR: do not run this as root. Log in as your normal user on the VT."
+    exit 1
+fi
+if [ ! -x ./target/debug/mojia-comp ]; then
+    say "missing ./target/debug/mojia-comp"
+    say "build it in your graphical session first:"
+    say "  cargo build -p mojia-comp -p mojia-shell"
+    exit 1
+fi
+
+# ---------------------------------------------------------------- 1) 能不能拿会话
+say "=== 1/3 seat & driver ==="
+check=$(./target/debug/mojia-comp --drm-check 2>&1 | sed 's/\x1b\[[0-9;]*m//g')
+printf '%s\n' "$check" | grep -E "GPU driver|EGL/GLES|dmabuf formats|^OK |active=" | head -6
+if [ "$VERDICT_ONLY" = "1" ]; then
+    say "(verdict-only mode: analysing $LOG)"
+elif printf '%s\n' "$check" | grep -q "active=false"; then
+    say ""
+    say "STOP: libseat has no active session here -- the DRM session will refuse to start."
+    say "      run this on the text VT (Ctrl+Alt+F3) as your normal user;"
+    say "      if tty3 has no login prompt: sudo systemctl start getty@tty3"
+    exit 1
+fi
+
+# ---------------------------------------------------------------- 2) 起一次会话
+say ""
+say "=== 2/3 session (${BOOT_SECONDS}s, watchdog exits by itself) ==="
+if [ "$VERDICT_ONLY" = "1" ]; then
+    say "skipped"
+else
+: > "$LOG"
+[ -f "$SHELL_LOG" ] && : > "$SHELL_LOG"
+
+MOJIA_DRM_WATCHDOG="$BOOT_SECONDS" \
+MOJIA_LOG_FILE="$LOG" \
+MOJIA_DEBUG="${MOJIA_DEBUG:-mojia_comp=info,mojia_shell=info,warn}" \
+    scripts/drm-session.sh > /tmp/mojia-boot-check.out 2>&1 &
+SESSION=$!
+
+waited=0
+while kill -0 "$SESSION" 2>/dev/null && [ "$waited" -lt $((BOOT_SECONDS + 20)) ]; do
+    sleep 1
+    waited=$((waited + 1))
+done
+kill "$SESSION" 2>/dev/null || true
+wait "$SESSION" 2>/dev/null || true
+fi
+
+# ---------------------------------------------------------------- 3) 结论
+say ""
+say "=== 3/3 verdict ==="
+clean=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG" 2>/dev/null)
+shell_clean=$(sed 's/\x1b\[[0-9;]*m//g' "$SHELL_LOG" 2>/dev/null)
+
+fails=0
+ok() { say "PASS  $*"; }
+bad() { say "FAIL  $*"; fails=$((fails + 1)); }
+skip() { say "SKIP  $*"; }
+note() { say "      $*"; }
+
+# 这份日志是 DRM 后端跑出来的吗？（nest/xvfb 的日志里没有这些行，
+# 那三项检查就没意义 —— 标 SKIP 而不是误报 FAIL）
+is_drm=0
+printf '%s\n' "$clean" | grep -q "backend::drm" && is_drm=1
+
+# 3.1 输出接管（每块屏一条；bootstrap 是"输出已映射到 space"，热插拔是"输出已接管并映射到 space"）
+outputs=$(printf '%s\n' "$clean" | grep -cE "输出已接管并映射到 space|输出已映射到 space")
+if [ "$is_drm" -eq 0 ]; then
+    skip "outputs mapped (nested backend log -- DRM-only check)"
+elif [ "$outputs" -gt 0 ]; then
+    ok "outputs mapped: $outputs"
+else
+    bad "no output was taken over (no modeset log line)"
+fi
+
+# 3.2 第一帧真的上屏了（modeset 完成）
+if [ "$is_drm" -eq 0 ]; then
+    skip "first frame flipped (nested backend log)"
+elif printf '%s\n' "$clean" | grep -q "第一帧已上屏"; then
+    ok "first frame flipped (modeset done)"
+else
+    bad "first frame never reached the screen"
+fi
+
+# 3.3 帧循环在跑 + 帧数在涨（>0）
+frames=$(printf '%s\n' "$clean" | grep -o "frames=[0-9]*" | tail -1 | cut -d= -f2)
+if [ "$is_drm" -eq 0 ]; then
+    skip "frame loop (nested backend log)"
+elif [ -n "$frames" ] && [ "$frames" -gt 0 ] 2>/dev/null; then
+    ok "frame loop running (frames=$frames)"
+else
+    bad "frame loop never reported (is the vblank event source alive?)"
+    note "look for: $(printf '%s\n' "$clean" | grep -cE "EBUSY|锁定不了|渲染失败") render errors"
+fi
+
+# 3.4 Shell 起来了 & 枚举到显示器
+if [ -n "$shell_clean" ] && printf '%s\n' "$shell_clean" | grep -q "枚举显示器"; then
+    monitors=$(printf '%s\n' "$shell_clean" | grep -o "monitors=[0-9]*" | tail -1 | cut -d= -f2)
+    ok "shell up, monitors=$monitors (one panel each)"
+else
+    bad "shell did not enumerate monitors (see $SHELL_LOG)"
+    note "is org.mojia.Shell taken by a leftover process? pkill -x mojia-shell"
+fi
+
+# 3.5 面板 / Dock 被认成组件（这是"桌面上有东西"的硬证据）
+components=$(printf '%s\n' "$clean" | grep -c "提升为 Shell 组件")
+if [ "$components" -ge 2 ]; then
+    ok "components promoted: $components (panel + dock expected)"
+    printf '%s\n' "$clean" | grep "提升为 Shell 组件" | sed 's/.*role=/      role=/' | cut -c1-96
+else
+    bad "components promoted: $components (expected >= 2: panel + dock)"
+fi
+
+# 3.6 自有 schema 读到了吗（读不到 = 设置中心改的东西全部静默失效）
+missing=$(printf '%s\n' "$shell_clean" | grep -c "找不到 org\.mojia")
+if [ -n "$shell_clean" ] && [ "$missing" -eq 0 ]; then
+    ok "org.mojia.* schemas visible to the shell"
+else
+    bad "org.mojia.* schemas NOT found ($missing warnings) -- settings will silently do nothing"
+    note "drm-session.sh sources scripts/env.sh; run from the repo root, or install data/schemas"
+fi
+
+# 3.7 每屏配置下发并落地（多输出的关键链路）
+if printf '%s\n' "$shell_clean" | grep -q "显示器配置已下发"; then
+    applied=$(printf '%s\n' "$clean" | grep -o "显示器配置已应用 outputs=[0-9]*" | tail -1)
+    if [ -n "$applied" ]; then
+        ok "$applied"
+    else
+        bad "shell pushed display config but the compositor never applied it"
+    fi
+else
+    bad "shell never pushed display config (check $SHELL_LOG)"
+fi
+
+say ""
+if [ "$fails" -eq 0 ]; then
+    say "RESULT: PASS -- session came up cleanly"
+else
+    say "RESULT: FAIL -- $fails check(s) failed"
+fi
+say ""
+say "full log: $LOG"
+say "shell   : $SHELL_LOG"
+say "report  : scripts/drm-report.sh $LOG"
+exit "$fails"

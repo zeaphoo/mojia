@@ -89,6 +89,12 @@
   `scripts/go-drm.sh [--command 程序]` 起会话（自动清残留 Shell、开会话总线、
   设看门狗、开快照），退出后 `scripts/drm-report.sh` 提炼日志要点并给出 PNG 快照
   （输出只有 ASCII，VT 控制台能看）
+- **三条"一条命令出结论"的 VT 自检**（都不用按键，看门狗自己退出）：
+  `scripts/boot-check.sh` 只验**起得来**（输出接管 → 第一帧 modeset → 帧循环 →
+  Shell 面板/Dock 变组件 → 每屏配置落地 → org.mojia.* schema 可见）；
+  `scripts/tty3-check.sh` 验截图（dmabuf + toplevel）；
+  `scripts/dpms-check.sh` 验熄屏（DPMS off/on）。三条都只输出 ASCII
+  （VT 控制台没有中文字形），最后一行是 `RESULT: PASS/FAIL`
 - **显示器**：`mojia-display` 只读 `/sys/class/drm` + 解析 EDID（厂商/型号/生产周/
   分辨率与刷新率），**不需要 DRM master**，所以不打扰正在跑的会话；夜灯由合成器叠一层暖色
 - **存储**：`mojia-udisks` 把 UDisks2 封装抽出来，顶栏磁盘菜单与设置中心共用；

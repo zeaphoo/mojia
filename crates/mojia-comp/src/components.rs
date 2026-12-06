@@ -323,8 +323,11 @@ impl Mojia {
             .component_rect(role, output.as_deref(), client)
             .unwrap_or_else(|| Rect::new(0, 0, 1, 1));
 
-        debug!(
+        // info 而不是 debug：这是**启动自检**的关键信号（脚本 grep 它判断
+        // "面板/Dock 到底有没有被认成组件"）。组件就那几个，不会刷屏。
+        tracing::info!(
             role = role.name(),
+            output = output.as_deref().unwrap_or("-"),
             %rect,
             sized,
             "提升为 Shell 组件"

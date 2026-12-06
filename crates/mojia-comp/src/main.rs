@@ -36,10 +36,16 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // 日志去处：`--drm`（要接管 VT）默认写文件——控制台输出会被 fbcon 重绘搅乱，
     // 黑屏时根本看不到；`MOJIA_LOG_FILE` 可以显式指定路径。
+    //
+    // **`--drm-check` / `--drm-takeover` 只看不干**，日志一律走 stderr：
+    // 它们以前会跟着 `MOJIA_LOG_FILE` 把**上一次会话的日志清空**（`File::create`
+    // 是 truncate），于是"跑完自检再去看报告，日志只剩一行"。
+    let read_only = args.drm_check || args.drm_takeover;
     let log_file = std::env::var_os("MOJIA_LOG_FILE")
+        .filter(|_| !read_only)
         .map(std::path::PathBuf::from)
         .or_else(|| {
-            args.drm.then(|| {
+            (args.drm && !read_only).then(|| {
                 std::env::var_os("HOME")
                     .map(|home| std::path::PathBuf::from(home).join("mojia-drm.log"))
                     .unwrap_or_else(|| std::path::PathBuf::from("/tmp/mojia-drm.log"))

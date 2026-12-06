@@ -2605,7 +2605,7 @@ pub fn init(
         rendered_windows: std::collections::HashSet::new(),
         last_window_audit: 0,
         frames_total: 0,
-        paused: Some(paused_for_page_flip),
+        paused: Some(paused_for_page_flip.clone()),
     }));
 
     info!("DrmHandle 已挂到 state.backend");
@@ -2738,6 +2738,20 @@ pub fn init(
                 }
             })
             .map_err(|err| format!("插入 udev 事件源失败：{err}"))?;
+    }
+
+    // ---- 7.5) 多输出：把**其余**已连接的显示器也接上 ----
+    //
+    // 上面的 bootstrap 只接管了"找到的第一块"（历史原因：那时只支持单输出）。
+    // 别的连接器以前靠 udev 的 Changed 事件才被接上 —— 开机就在的屏要等下一次
+    // 插拔才出现，等于"插了两块屏，开机只有一块亮"。
+    {
+        let mut guard = runtime.borrow_mut();
+        guard.refresh_outputs(state, paused_for_page_flip.clone());
+        let count = guard.outputs.len();
+        if count > 1 {
+            info!(outputs = count, "多输出：启动时接管了全部显示器");
+        }
     }
 
     // 填槽位（resume 时要用）

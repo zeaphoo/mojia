@@ -18,6 +18,16 @@
 set -e
 cd "$(dirname "$0")/.."
 
+# ---- 自有 gsettings schema（org.mojia.*）----
+#
+# 必须在起合成器之前设好：Shell 用 gsettings 读 `org.mojia.wm`（每屏配置、熄屏、
+# 夜灯、快捷键…）。没设的话 `gio::SettingsSchemaSource` 找不到它们，Shell 只会
+# 打一条 warn 然后**静默退化**（设置中心改的东西全不生效），很难查。
+if [ -f scripts/env.sh ]; then
+    # shellcheck disable=SC1091
+    . scripts/env.sh
+fi
+
 # ---- 会话总线 ----
 #
 # 这一条是"点 Dock 图标启动了、但没有窗口"的根因：VT 上只登录 shell 时没有

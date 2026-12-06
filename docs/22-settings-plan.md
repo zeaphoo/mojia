@@ -3833,3 +3833,84 @@ cd ~/workspace/mojia && scripts/dpms-check.sh
 看门狗设成"亮屏后 10 秒"，脚本自己结束，你回到原来的桌面。
 
 **没验的**：真机上的 DPMS（需要跑上面那条脚本）。
+
+---
+
+## 81. 启动自检（`scripts/boot-check.sh`）+ 两个顺带修掉的真 bug
+
+改完这一大堆（多输出、每屏配置、DPMS）之后，第一个该问的问题是"**它还起得来吗**"。
+以前只能靠"跑一次 go-drm 然后盯着看"，现在有脚本给结论。
+
+### 81.1 七项检查
+
+| # | 检查 | 判据（日志行） |
+|---|---|---|
+| 1 | 输出接管 | `输出已映射到 space` / `输出已接管并映射到 space` |
+| 2 | 第一帧 modeset | `第一帧已上屏` |
+| 3 | 帧循环 | `帧循环在跑 frames=N`（N > 0） |
+| 4 | Shell 起来 + 枚举显示器 | shell 日志 `枚举显示器 monitors=N` |
+| 5 | 面板/Dock 变成组件 | `提升为 Shell 组件 role=panel/dock` |
+| 6 | 自有 schema 可见 | shell 日志里**没有** `找不到 org.mojia` |
+| 7 | 每屏配置落地 | `显示器配置已应用 outputs=N` |
+
+第 5 项以前是 `debug!`，脚本 grep 不到 → 改成 `info!`：组件就三四个，一次启动打三四行，
+换来的是"桌面上到底有没有东西"的硬证据。
+
+第 6 项是这次新加的，因为它对应一个**静默失效**的真 bug（见 81.3）。
+
+嵌套后端（xvfb）跑出来的日志没有 1~3 那三行，脚本会标 `SKIP` 而不是误报 FAIL
+（判据：日志里有没有 `backend::drm`）。所以这个脚本自己也能离线复看：
+`BOOT_CHECK_VERDICT_ONLY=1 MOJIA_LOG_FILE=<日志> scripts/boot-check.sh`
+
+### 81.2 用法（VT 上，普通用户）
+
+```sh
+cd ~/workspace/mojia && scripts/boot-check.sh
+```
+
+默认跑 25 秒（`BOOT_SECONDS=25`），看门狗到点退出，最后一行 `RESULT: PASS/FAIL`。
+日志写 `~/mojia-boot.log`（**不和 go-drm 抢** `mojia-drm.log`）。
+
+### 81.3 顺带修掉的 bug（1）：`--drm-check` 会清空上一次的会话日志
+
+`main.rs` 先按 `MOJIA_LOG_FILE` 打开日志文件（`File::create` = truncate），
+然后才看 `--drm-check`。于是"跑完自检 → 再去看报告"时，**日志只剩一行**
+（那行还是 `--drm-check` 自己打的 `libseat active=false`）。
+
+这是我在写自检脚本时被自己坑到的：verdict 里 5 项全 FAIL，查下去发现日志被清空了。
+
+修法：`--drm-check` / `--drm-takeover` 是**只读诊断**，日志一律走 stderr，
+不碰 `MOJIA_LOG_FILE`。
+
+### 81.4 顺带修掉的 bug（2）：VT 会话里 `org.mojia.*` schema 可能根本不可见
+
+Shell 用 gsettings 读 `org.mojia.wm`（每屏配置、熄屏、夜灯、快捷键…）。
+`schema` 没装到系统目录时，只有 `. scripts/env.sh` 过才有 `GSETTINGS_SCHEMA_DIR`。
+而 `drm-session.sh` 之前**没有** source 它 —— 在干净的 VT 会话里，Shell 只会打一条
+`找不到 org.mojia.wm` 的 warn，然后**静默退化**（设置中心改的东西全不生效），
+非常难查。
+
+修法：`drm-session.sh` 开头 source `scripts/env.sh`（顺带保证 `gschemas.compiled`
+是最新的）。自检脚本第 6 项专门盯这条。
+
+### 81.5 顺带补的功能：启动时接管**全部**已连接输出
+
+bootstrap 只接管"找到的第一块"（历史原因：那时只支持单输出），其余的靠 udev 的
+`Changed` 事件 —— 于是"开机就插着两块屏"只能亮一块，要等下次插拔。
+现在 bootstrap 之后立刻 `refresh_outputs()` 一次，把其余连接器一并接管
+（日志：`多输出：启动时接管了全部显示器 outputs=2`）。
+
+### 81.6 实测（xvfb，verdict-only 模式）
+
+```
+PASS  shell up, monitors=1 (one panel each)
+PASS  components promoted: 3 (panel + dock expected)
+      role="panel" output="mojia-0" rect=1280x34+0+0
+      role="notifications" output="-" rect=1x1+0+0
+      role="dock" output="-" rect=1x1+0+0
+PASS  org.mojia.* schemas visible to the shell
+PASS  显示器配置已应用 outputs=1
+RESULT: PASS -- session came up cleanly
+```
+
+**没验的**：真机上 1~3 三项（要跑 `scripts/boot-check.sh`）。
