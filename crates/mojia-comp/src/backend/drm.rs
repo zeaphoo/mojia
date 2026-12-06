@@ -463,7 +463,12 @@ fn read_outputs(card: &Card) -> Vec<OutputInfo> {
             crtc_handle: current_crtc_handle(card, info.current_encoder()),
             mode: info.modes().first().copied(),
             all_modes: info.modes().to_vec(),
-            connector: format!("{:?}", info.interface()),
+            // **必须是 `HDMI-A-1` 这种形式**（接口名 + 序号）。
+            // 以前用 `format!("{:?}", info.interface())` = `HDMIA`：
+            //   - 两块 HDMI 屏会**同名**（多输出直接撞车）
+            //   - 和 sysfs / 设置中心里的 `HDMI-A-1` 对不上，于是"每屏配置"
+            //     静默不生效（合成器认不出用户配的是哪块屏）
+            connector: format!("{}-{}", info.interface().as_str(), info.interface_id()),
             connected: info.state() == ConnectorState::Connected,
             crtc,
             preferred,
@@ -1202,6 +1207,8 @@ struct DrmOutput {
     pending_flip: bool,
     /// 上一个 vblank 事件的时刻
     last_vblank: Option<std::time::Instant>,
+    /// 上一次打"帧循环在跑"的时刻（每 5 秒至少一条，见 `render_output`）
+    last_report: Option<std::time::Instant>,
     /// 上一次翻转用到的资源（必须活到下一次提交，见字段注释里的踩坑记录）
     held: Option<(
         smithay::backend::drm::gbm::GbmFramebuffer,
@@ -1362,6 +1369,7 @@ impl DrmRuntime {
             stats: FrameStats::default(),
             pending_flip: false,
             last_vblank: None,
+            last_report: None,
             held: None,
         });
         if !self.outputs.is_empty() {
@@ -2121,7 +2129,17 @@ impl DrmRuntime {
         out.pending_flip = true;
         out.frames += 1;
         if out.flipped {
-            if out.frames.is_multiple_of(60) {
+            // 每 60 帧打一条**或者每 5 秒至少一条**。
+            //
+            // 为什么不能只看 60 帧：空闲设计是"没有脏区就不画"，桌面静下来之后
+            // 只有面板时钟一秒一帧 —— 25 秒的会话根本到不了第 60 帧，日志里
+            // 就一条"帧循环"都看不到（启动自检因此误报 FAIL）。
+            let report_due = out
+                .last_report
+                .map(|last| now.duration_since(last).as_secs() >= 5)
+                .unwrap_or(true);
+            if out.frames.is_multiple_of(60) || report_due {
+                out.last_report = Some(now);
                 let pointer = state
                     .seat
                     .get_pointer()
@@ -2589,6 +2607,7 @@ pub fn init(
             stats: FrameStats::default(),
             pending_flip: false,
             last_vblank: None,
+            last_report: None,
             held: None,
         }],
         // 默认 **0**（每帧整屏重画）。`age=N` 的语义是"这块 buffer 上一次被写是

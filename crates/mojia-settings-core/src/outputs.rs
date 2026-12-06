@@ -148,13 +148,34 @@ pub fn serialize(map: &BTreeMap<String, OutputSetting>) -> String {
         .join(";")
 }
 
-/// 某块屏最终生效的配置：自己的条目 → `all` → 内置默认
+/// 连接器名归一化：`mojia-drm-HDMI-A-1` / `HDMI-A-1` / `hdmi-a-1` → `hdmia1`。
+///
+/// 三个地方对同一块屏的称呼不一样：内核/sysfs 是 `HDMI-A-1`，我们的 `wl_output`
+/// 名字是 `mojia-drm-HDMI-A-1`，而 GDK 又原样返回后者。按归一化后的字符串比对，
+/// 就不用维持一张"谁叫什么"的映射表（那张表一定会和现实脱节）。
+pub fn normalize_connector(name: &str) -> String {
+    let name = name.strip_prefix("mojia-drm-").unwrap_or(name);
+    name.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// 某块屏最终生效的配置：自己的条目 → `*` → 内置默认
+///
+/// 名字按 [`normalize_connector`] 比对（`HDMI-A-1` 和 `mojia-drm-HDMI-A-1` 是同一块屏）。
 pub fn resolve(map: &BTreeMap<String, OutputSetting>, connector: &str) -> OutputSetting {
-    map.get(connector)
-        .or_else(|| map.get(FALLBACK))
-        .cloned()
+    let wanted = normalize_connector(connector);
+    map.iter()
+        .find(|(name, _)| !is_fallback(name) && normalize_connector(name) == wanted)
+        .map(|(_, setting)| setting.clone())
+        .or_else(|| map.get(FALLBACK).cloned())
         .unwrap_or_default()
         .sanitized()
+}
+
+fn is_fallback(name: &str) -> bool {
+    name == FALLBACK
 }
 
 /// 改一块屏的配置，保留其它屏的条目
@@ -164,6 +185,10 @@ pub fn update(
     setting: OutputSetting,
 ) -> BTreeMap<String, OutputSetting> {
     let mut next = map.clone();
+    // 同一块屏可能已经有一条"另一种写法"的旧条目（`HDMI-A-1` vs
+    // `mojia-drm-HDMI-A-1`）：先清掉，避免表里堆两份互相打架
+    let wanted = normalize_connector(connector);
+    next.retain(|name, _| is_fallback(name) || normalize_connector(name) != wanted);
     next.insert(connector.to_string(), setting.sanitized());
     if !next.contains_key(FALLBACK) {
         next.insert(FALLBACK.to_string(), OutputSetting::default());
@@ -242,6 +267,32 @@ mod tests {
         let next = update(&BTreeMap::new(), "DP-1", OutputSetting::default());
         assert!(next.contains_key(FALLBACK));
         assert!(serialize(&next).contains("DP-1="));
+    }
+
+    #[test]
+    fn connector_names_from_different_sources_resolve_to_one_entry() {
+        // 设置中心写的是 sysfs 名字，Shell 拿到的是 wl_output 名字
+        let map = parse("*=auto,normal,1.0;HDMI-A-1=1920x1080@60,normal,1.5");
+        for spelling in ["HDMI-A-1", "mojia-drm-HDMI-A-1", "hdmi-a-1"] {
+            let setting = resolve(&map, spelling);
+            assert_eq!(setting.resolution, "1920x1080@60", "{spelling} 应该命中同一块屏");
+            assert_eq!(setting.scale, "1.5");
+        }
+        // 另一块屏仍然拿到 `*`
+        assert_eq!(resolve(&map, "DP-1").resolution, "auto");
+    }
+
+    #[test]
+    fn update_replaces_stale_spelling() {
+        let map = parse("*=auto,normal,1.0;HDMI-A-1=auto,normal,1.0");
+        let next = update(
+            &map,
+            "mojia-drm-HDMI-A-1",
+            OutputSetting { scale: "2.0".into(), ..OutputSetting::default() },
+        );
+        // 表里只剩一份（`*` + 新条目），不会两种写法各一条
+        assert_eq!(next.len(), 2);
+        assert_eq!(resolve(&next, "HDMI-A-1").scale, "2.0");
     }
 
     #[test]

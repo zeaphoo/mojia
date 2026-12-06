@@ -1395,8 +1395,7 @@ impl Mojia {
                 .space
                 .outputs()
                 .find(|output| {
-                    let name = output.name();
-                    crate::components::connector_name(&name) == config.connector
+                    crate::components::same_connector(&output.name(), &config.connector)
                 })
                 .cloned()
             else {

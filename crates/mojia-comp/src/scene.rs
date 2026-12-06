@@ -341,7 +341,7 @@ where
             }
             // `None` = 主输出上的组件，只在主输出上画
             let belongs_here = match &component.output {
-                Some(name) => name == output_tail,
+                Some(name) => crate::components::same_connector(name, output_tail),
                 None => components.space.outputs().next() == Some(output),
             };
             if !belongs_here {

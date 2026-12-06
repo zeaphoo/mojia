@@ -119,7 +119,10 @@ elif [ -n "$frames" ] && [ "$frames" -gt 0 ] 2>/dev/null; then
     ok "frame loop running (frames=$frames)"
 else
     bad "frame loop never reported (is the vblank event source alive?)"
-    note "look for: $(printf '%s\n' "$clean" | grep -cE "EBUSY|锁定不了|渲染失败") render errors"
+    note "render errors in log: $(printf '%s\n' "$clean" | grep -cE "EBUSY|渲染失败|帧失败")"
+    last=$(printf '%s\n' "$clean" | grep "第一帧已上屏" | tail -1)
+    [ -n "$last" ] && note "first frame was: $(printf '%s' "$last" | sed 's/^[0-9T:.Z-]* *//' | cut -c1-90)"
+    note "(idle desktop only repaints ~1 fps; the loop log now fires every 5s)" 
 fi
 
 # 3.4 Shell 起来了 & 枚举到显示器

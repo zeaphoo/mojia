@@ -154,6 +154,16 @@ pub fn connector_name(output: &str) -> &str {
     output.strip_prefix("mojia-drm-").unwrap_or(output)
 }
 
+/// 两个连接器名说的是不是同一块屏。
+///
+/// 三个来源的写法不一样：内核/sysfs `HDMI-A-1`、我们的 `wl_output` 名
+/// `mojia-drm-HDMI-A-1`、以及（早期 bug 留下的）`HDMIA`。归一化后比对，
+/// 不做映射表 —— 映射表一定会和现实脱节。
+pub fn same_connector(a: &str, b: &str) -> bool {
+    mojia_settings_core::outputs::normalize_connector(a)
+        == mojia_settings_core::outputs::normalize_connector(b)
+}
+
 /// 面板高度（和 Shell 的 CSS min-height 对齐）
 pub const PANEL_HEIGHT: i32 = 34;
 /// Dock 下方留白
@@ -199,10 +209,7 @@ impl Mojia {
         };
         self.space
             .outputs()
-            .find(|output| {
-                let full = output.name();
-                full == name || connector_name(&full) == name
-            })
+            .find(|output| same_connector(&output.name(), name))
             .and_then(|output| self.space.output_geometry(output))
             .map(crate::convert::rect_to_mj)
             .unwrap_or_else(|| self.output_rect())
@@ -287,7 +294,12 @@ impl Mojia {
                 continue;
             }
             // 组件的屏和查询的屏要对上（都没有名字 = 都算主输出）
-            if component.output.as_deref() != output_name {
+            let same = match (component.output.as_deref(), output_name) {
+                (None, None) => true,
+                (Some(a), Some(b)) => same_connector(a, b),
+                _ => false,
+            };
+            if !same {
                 continue;
             }
             match component.role {
@@ -574,6 +586,19 @@ mod tests {
         assert!(parse_component_title("abc123", "mojia:abc123:not-a-role").is_none());
         // 不是我们的标题
         assert!(parse_component_title("abc123", "随便一个窗口标题").is_none());
+    }
+
+    #[test]
+    fn same_connector_accepts_different_spellings() {
+        use super::same_connector;
+        // 三个来源对同一块屏的三种写法
+        assert!(same_connector("mojia-drm-HDMI-A-1", "HDMI-A-1"));
+        assert!(same_connector("HDMI-A-1", "hdmi-a-1"));
+        // 早期 bug 留下的 `HDMIA`（没有序号）也能对上，但**只在没有歧义时**
+        assert!(same_connector("mojia-drm-HDMIA", "HDMI-A"));
+        // 不同屏绝不能相等
+        assert!(!same_connector("HDMI-A-1", "HDMI-A-2"));
+        assert!(!same_connector("DP-1", "HDMI-A-1"));
     }
 
     #[test]

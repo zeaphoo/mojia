@@ -3914,3 +3914,81 @@ RESULT: PASS -- session came up cleanly
 ```
 
 **没验的**：真机上 1~3 三项（要跑 `scripts/boot-check.sh`）。
+
+---
+
+## 82. 真机自检暴露的两个 bug：连接器名 `HDMIA`、帧循环日志太稀
+
+`scripts/boot-check.sh` 第一次在真机上跑（nvidia + 3840×2160），七项里挂了两项：
+
+```
+PASS  outputs mapped: 1
+PASS  first frame flipped (modeset done)
+FAIL  frame loop never reported
+PASS  components promoted: 3
+      role="panel" output="mojia-drm-HDMIA" rect=3840x34+0+0      ← 线索在这
+FAIL  shell pushed display config but the compositor never applied it
+```
+
+### 82.1 `HDMIA` —— 连接器名少了序号
+
+`read_outputs()` 里写的是 `format!("{:?}", info.interface())`，`drm` crate 的 Debug
+对 HDMI-A 给出 **`HDMIA`**（没有序号）。后果有两个，都是真问题：
+
+1. **两块 HDMI 屏会同名** —— 多输出直接撞车（`Output::name()` 相同，`space` 里
+   两块屏的键撞在一起）
+2. **和 sysfs / 设置中心的 `HDMI-A-1` 对不上** —— 于是"每屏配置"这条链静默不生效：
+   Shell 下发 `mojia-drm-HDMIA`，合成器拿它去和 `mojia-drm-HDMIA` 比……而设置中心
+   写进键里的是 `HDMI-A-1`，用户配的那块屏永远找不到
+
+修法：用 `interface().as_str()` + `interface_id()`，也就是内核和 sysfs 的写法：
+
+```rust
+format!("{}-{}", info.interface().as_str(), info.interface_id())   // HDMI-A-1
+```
+
+### 82.2 连接器名归一化（三个来源，一种写法）
+
+同一块屏在三个地方有不同称呼：
+
+| 来源 | 写法 |
+|---|---|
+| 内核 / sysfs / 设置中心 | `HDMI-A-1` |
+| 我们的 `wl_output` 名字 | `mojia-drm-HDMI-A-1` |
+| GDK `GdkMonitor::connector()` | 原样返回我们的名字 |
+| （旧 bug 遗留） | `HDMIA` |
+
+`outputs::normalize_connector()`：去掉 `mojia-drm-` 前缀、只留字母数字、转小写。
+`resolve()` / `update()` / 组件布局 / scene 归属判断 / `apply_display_config`
+全部走它。`update()` 还会顺手清掉"同一块屏的另一种写法"的旧条目，避免表里两份打架。
+
+单测覆盖：三种写法命中同一条目、`update` 替换旧写法、不同屏绝不能相等
+（`HDMI-A-1` ≠ `HDMI-A-2`）。
+
+### 82.3 帧循环日志：60 帧太稀
+
+`render_output` 只在**每 60 帧**打一条"帧循环在跑"。但我们的空闲设计是"没有脏区
+就不画"——桌面静下来后只剩面板时钟一秒一帧，25 秒的会话到不了第 60 帧，
+日志里一条都没有（自检误报 FAIL，我自己也被这条误导过一次）。
+
+改成 **60 帧 或 5 秒**，先到先打。空闲时 1 秒 1 帧 = 5 秒一条，占用可忽略；
+忙的时候仍然是 1 秒一条。
+
+### 82.4 现在的期望结果
+
+真机上重跑 `scripts/boot-check.sh`，七项应该全 PASS：
+
+```
+PASS  outputs mapped: 1
+PASS  first frame flipped (modeset done)
+PASS  frame loop running (frames=N)
+PASS  shell up, monitors=1 (one panel each)
+PASS  components promoted: 3
+      role="panel" output="mojia-drm-HDMI-A-1" ...
+PASS  org.mojia.* schemas visible to the shell
+PASS  显示器配置已应用 outputs=1
+RESULT: PASS -- session came up cleanly
+```
+
+`显示器配置已应用 outputs=1` 这一条尤其值得看：它说明"每屏配置"在真机上真的
+落地了（以前因为名字对不上，一直静默跳过）。
