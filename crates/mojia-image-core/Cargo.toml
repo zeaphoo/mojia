@@ -1,0 +1,15 @@
+[package]
+name = "mojia-image-core"
+version.workspace = true
+edition.workspace = true
+# 公共逻辑层：双许可（与 mojia-files-core / mojia-terminal-core 一致）
+license = "MIT OR Apache-2.0"
+description = "mojia-viewer 的核心：解码/归一化、D4 几何、目录导航、导出决策，零 GTK"
+
+[dependencies]
+thiserror = { workspace = true }
+# 解码主力：纯 Rust，能在线程里跑，带 Limits 防超大图（docs/24 §4）
+image = { workspace = true }
+# 只用来读 EXIF orientation（把"躺着"的照片转正），不写回
+kamadak-exif = { workspace = true }
+tracing = { workspace = true }
