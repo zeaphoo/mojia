@@ -1,0 +1,21 @@
+[package]
+name = "mojia-viewer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Mojia 的图片查看器：GTK4 界面（解码/几何/导出决策全在 mojia-image-core）"
+
+[[bin]]
+name = "mojia-viewer"
+path = "src/main.rs"
+
+[dependencies]
+mojia-image-core = { path = "../mojia-image-core" }
+
+# 与仓库其它应用同版本；`gtk::cairo` / `gtk::gdk_pixbuf` 已由 gtk4 re-export，
+# 不需要单独声明（见 docs/24 §4）。
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+glib = "0.22"
+async-channel = "2"
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

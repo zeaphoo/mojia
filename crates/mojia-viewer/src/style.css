@@ -1,0 +1,112 @@
+/* mojia-viewer 的内置样式（手写，不用 libadwaita；见 docs/24 §4）。
+ * 看图软件的界面要素只有三件：深色底、图占据全部注意力、控件退到边框上。 */
+
+.viewer-window {
+  background-color: #131315;
+}
+
+.canvas {
+  background-color: #131315;
+}
+
+.viewer-title {
+  font-weight: 600;
+  font-size: 0.95rem;
+}
+
+.viewer-subtitle {
+  font-size: 0.78rem;
+  opacity: 0.6;
+  font-feature-settings: "tnum";
+}
+
+.viewer-statusbar {
+  padding: 4px 12px;
+  background-color: #1b1b1f;
+  border-top: 1px solid alpha(currentColor, 0.08);
+}
+
+.viewer-status {
+  font-size: 0.8rem;
+  opacity: 0.75;
+  font-feature-settings: "tnum";
+}
+
+.viewer-spinner {
+  color: #d6d6dd;
+  opacity: 0.9;
+}
+
+headerbar {
+  background-color: #1b1b1f;
+  border-bottom: 1px solid alpha(currentColor, 0.08);
+}
+
+/* 胶片条：深底、当前项亮框（尺寸/间距与 filmstrip.rs 的 THUMB/GAP 对应） */
+.filmstrip {
+  background-color: #17171a;
+  border-top: 1px solid alpha(currentColor, 0.08);
+}
+
+.filmstrip-row {
+  min-height: 72px;
+}
+
+.filmstrip-item {
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid alpha(currentColor, 0.12);
+  background-color: #202024;
+}
+
+.filmstrip-item:hover {
+  border-color: alpha(currentColor, 0.35);
+}
+
+.filmstrip-item.current {
+  border: 2px solid #7aa2f7;
+  padding: 1px;
+}
+
+/* 标注工具条：浮在画布上方 */
+.markbar {
+  background-color: alpha(#1b1b1f, 0.96);
+  border: 1px solid alpha(currentColor, 0.12);
+  border-radius: 10px;
+  padding: 4px 6px;
+  box-shadow: 0 2px 10px alpha(#000, 0.35);
+}
+
+.markbar-tool,
+.markbar-width {
+  padding: 2px 8px;
+  font-size: 0.82rem;
+  border-radius: 6px;
+}
+
+.markbar-tool:checked,
+.markbar-width:checked {
+  background-color: alpha(#7aa2f7, 0.30);
+  color: #e8ecff;
+}
+
+.markbar-swatch {
+  font-size: 1.1rem;
+  padding: 0 2px;
+  min-width: 0;
+  border-radius: 999px;
+}
+
+.markbar-swatch.current {
+  background-color: alpha(currentColor, 0.22);
+}
+
+/* 色板：与 core::mark::Color::PALETTE 顺序一一对应 */
+.swatch-0 { color: #e53935; }
+.swatch-1 { color: #f28b2b; }
+.swatch-2 { color: #f7d03d; }
+.swatch-3 { color: #30c05a; }
+.swatch-4 { color: #3b8ef5; }
+.swatch-5 { color: #9b51e0; }
+.swatch-6 { color: #ffffff; }
+.swatch-7 { color: #181818; }

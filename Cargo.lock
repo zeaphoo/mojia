@@ -2182,6 +2182,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mojia-viewer"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "glib",
+ "gtk4",
+ "mojia-image-core",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "mojia-web"
 version = "0.1.0"
 dependencies = [

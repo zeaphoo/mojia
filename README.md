@@ -30,7 +30,7 @@ the shell, the session, the input method, and the daily apps all live here.
 | Compositor | Wayland native, XWayland, dmabuf, layer-shell, xdg-popup, screencopy, DPMS, multi-output, DRM/KMS backend (modeset + page flip), nested mode for development |
 | Shell | Top bar (workspace / clock / vitals / tray), Dock (pinning, reorder, auto-hide, thumbnails), Alt-Tab with previews, Overview (app grid, search, window thumbnails, drag across workspaces), notification center, OSD, lock screen (PAM) |
 | Input method | `text-input-v3` + `input-method-v2` in the compositor; pinyin engine, user dictionary, candidate window, IBus frontend for other desktops |
-| Apps | `mojia-terminal` (VTE, tabs, split-off), `mojia-files` (tabs, trash, search, batch rename), `mojia-web` (WebKitGTK, tab groups, split view, private window), `mojia-settings` (25 panels, dconf-backed) |
+| Apps | `mojia-terminal` (VTE, tabs, split-off), `mojia-files` (tabs, trash, search, batch rename), `mojia-web` (WebKitGTK, tab groups, split view, private window), `mojia-settings` (25 panels, dconf-backed), `mojia-viewer` (image viewer, V4: LOD zoom/pan, filmstrip, non-destructive crop/rotate + undo, annotations with mosaic/redaction, save-a-copy & clipboard) |
 
 Screenshots: [Overview](docs/images/m3-overview-appgrid.png) ·
 [Lock screen](docs/images/m4-lock.png) ·
@@ -109,7 +109,7 @@ Rust + Wayland（Smithay）+ GTK4。一个仓库、一次 `cargo build`：合成
 | 合成器 | Wayland 原生、XWayland、dmabuf、layer-shell、xdg-popup、截图、DPMS、多输出、DRM/KMS 后端（真 modeset + 页翻转）、开发用 nested 模式 |
 | Shell | 顶栏（工作区 / 时钟 / 系统监视 / 托盘）、Dock（固定、拖拽重排、自动隐藏、悬停缩略图）、带缩略图的 Alt-Tab、Overview（应用网格、搜索、窗口缩略图、跨工作区拖拽）、通知中心、OSD、锁屏（PAM） |
 | 输入法 | 合成器内 `text-input-v3` + `input-method-v2`；拼音引擎、用户词库、候选窗、给别的桌面用的 IBus 前端 |
-| 应用 | `mojia-terminal`（VTE，标签，分离标签）、`mojia-files`（标签、回收站、搜索、批量重命名）、`mojia-web`（WebKitGTK，标签组、左右分屏、隐私窗口）、`mojia-settings`（25 个面板，dconf 驱动） |
+| 应用 | `mojia-terminal`（VTE，标签，分离标签）、`mojia-files`（标签、回收站、搜索、批量重命名）、`mojia-web`（WebKitGTK，标签组、左右分屏、隐私窗口）、`mojia-settings`（25 个面板，dconf 驱动）、`mojia-viewer`（看图，V4：LOD 缩放/平移 + 胶片条 + 非破坏裁切/旋转与撤销 + 标注（含马赛克/遮挡）+ 另存副本与剪贴板） |
 
 截图：[Overview](docs/images/m3-overview-appgrid.png) ·
 [锁屏](docs/images/m4-lock.png) ·

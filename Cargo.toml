@@ -10,8 +10,9 @@ members = [
     "crates/mojia-terminal",
     "crates/mojia-files-core",
     "crates/mojia-files",
-    # 图片查看/标注的纯逻辑层（见 docs/24-image-viewer-plan.md）
+    # 图片查看/标注（见 docs/24-image-viewer-plan.md）
     "crates/mojia-image-core",
+    "crates/mojia-viewer",
     # UDisks2 的共享封装（Shell 磁盘菜单 + 设置中心「存储」）
     "crates/mojia-udisks",
     # 声音（pactl JSON）：设置中心「声音」面板
