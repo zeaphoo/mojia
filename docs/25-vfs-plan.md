@@ -537,8 +537,10 @@ worker 不依赖客户端，传输层不挂在 backend 上）：
 | `mojia-vfs-backend` | `proto` + `async-trait` | Apache-2.0 | `Backend` trait + `Ctx`/取消 + worker 骨架（`serve(backend)`）；**不依赖客户端** |
 | `mojia-vfsd` | `proto` + `backend` | Apache-2.0 | 权威：挂载表、worker 生命周期、凭据代理、跨 mount 协调 |
 | `mojia-vfsd-local` / `-sftp` / `-smb` … | `backend` + 各自协议库 | Apache-2.0 | 纯后端（`local` 用 `std::fs`/`notify`/`trash`） |
-| `mojia-files-core` | 去掉 `gio`，加 `mojia-vfs` | MIT OR Apache-2.0 | 排序/过滤/历史/面包屑/格式化/配置 + **ops 编排**（逻辑不动） |
+| `mojia-files-core` | `mojia-vfs` + `mojia-udisks` + `glib`（**零 gio**） | MIT OR Apache-2.0 | 排序/过滤/历史/面包屑/格式化/配置 + **ops 编排**（逻辑不动） |
 | `mojia-files` | `gtk4` | GPL-3.0-or-later | 不变（本来就没 gio） |
+
+验收就一条 `grep`：`grep -rn 'gio::' crates/mojia-files-core/src` 必须为空。
 
 ### 8.2 模块级动作
 

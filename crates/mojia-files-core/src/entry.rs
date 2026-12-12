@@ -54,7 +54,7 @@ pub struct Entry {
     pub type_label: String,
     /// 图标名（freedesktop 主题名，后端给的优先，其次按类型猜）。
     ///
-    /// 存名字而不是 `gio::Icon`：`Entry` 必须是 `Send`（要过读取线程的通道），
+    /// 存名字而不是图标对象：`Entry` 必须是 `Send`（要过读取线程的通道），
     /// 而 GObject 不是；名字也让 core 保持"纯数据"。
     pub icon_names: Vec<String>,
     /// 隐藏项（`.` 开头或 backend 说隐藏）。

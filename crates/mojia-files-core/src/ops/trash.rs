@@ -4,7 +4,7 @@
 //!
 //! | 动作 | 走哪条路 | 为什么 |
 //! |---|---|---|
-//! | 移入回收站 | `gio::File::trash()` | 进程内实现，会按文件所在卷挑 trash 目录（同卷用家目录的 `$XDG_DATA_HOME/Trash`）|
+//! | 移入回收站 | VFS 的 `trash` | 进程内实现，会按文件所在卷挑 trash 目录（同卷用家目录的 `$XDG_DATA_HOME/Trash`）|
 //! | 撤销"移到回收站"、清空回收站 | **直接读写本机 Trash 目录**（`Trash/files` + `Trash/info/*.trashinfo`）| 不需要 gvfs 守护进程；测试里把 `XDG_DATA_HOME` 指到临时目录就完全隔离 |
 //! | 回收站视图里的"还原" | `gio` 从 `trash:///…` 移回 | 视图本来就是 gvfs 的 trash 后端列出来的，用同一套 |
 //!
@@ -21,8 +21,6 @@
 //!    由界面去问用户"要不要永久删除"。
 
 use std::path::{Path, PathBuf};
-
-use gio::prelude::*;
 
 use super::error::{OpError, OpErrorKind};
 use super::guard::assert_removable;
@@ -90,19 +88,27 @@ pub fn trash_items_now(uris: &[String]) -> TrashReport {
 
 /// [`trash_items_now`] 的异步版。
 pub async fn trash_items(uris: Vec<String>) -> TrashReport {
-    gio::spawn_blocking(move || trash_items_now(&uris))
+    super::run_blocking(move || Ok(trash_items_now(&uris)))
         .await
-        .unwrap_or_else(|payload| TrashReport {
+        .unwrap_or_else(|error| TrashReport {
             trashed: Vec::new(),
-            failed: vec![(String::new(), super::error::panic_error(payload))],
+            failed: vec![(String::new(), error)],
         })
 }
 
 fn trash_one(uri: &str) -> Result<Trashed, OpError> {
     let path = assert_removable(uri)?;
-    let file = gio::File::for_uri(uri);
-    file.trash(gio::Cancellable::NONE)
-        .map_err(|error| OpError::from_glib(&error))?;
+    crate::fs::shared()
+        .and_then(|fs| fs.trash(&[uri.to_string()]))
+        .map_err(|error| {
+            if error.kind == crate::entry::EntryErrorKind::Other
+                && error.message.contains("NotSupported")
+            {
+                OpError::not_supported(error.message)
+            } else {
+                OpError::from_entry(error)
+            }
+        })?;
     Ok(Trashed {
         original_uri: uri.to_string(),
         original_path: path.display().to_string(),
@@ -124,24 +130,17 @@ pub struct Restored {
 /// 条目不存在、原路上级无法创建、目的地不可写。
 pub fn restore_now(trash_uri: &str, original_path: &str) -> Result<Restored, OpError> {
     let destination = restore_destination(original_path)?;
-    gio::File::for_uri(trash_uri)
-        .move_(
-            &destination,
-            gio::FileCopyFlags::NONE,
-            gio::Cancellable::NONE,
-            None,
-        )
-        .map_err(|error| OpError::from_glib(&error))?;
+    crate::fs::shared()
+        .and_then(|fs| fs.rename(trash_uri, &destination))
+        .map_err(OpError::from_entry)?;
     Ok(Restored {
-        to_uri: destination.uri().to_string(),
+        to_uri: destination,
     })
 }
 
 /// [`restore_now`] 的异步版。
 pub async fn restore(trash_uri: String, original_path: String) -> Result<Restored, OpError> {
-    gio::spawn_blocking(move || restore_now(&trash_uri, &original_path))
-        .await
-        .unwrap_or_else(|payload| Err(super::error::panic_error(payload)))
+    super::run_blocking(move || restore_now(&trash_uri, &original_path)).await
 }
 
 /// 按原始路径把东西从**本机回收站目录**捞回来（撤销"移到回收站"用）。
@@ -159,18 +158,16 @@ pub fn restore_original_now(original_path: &str) -> Result<Restored, OpError> {
         )
     })?;
     let destination = restore_destination(original_path)?;
-    gio::File::for_path(&data_file)
-        .move_(
-            &destination,
-            gio::FileCopyFlags::NONE,
-            gio::Cancellable::NONE,
-            None,
-        )
-        .map_err(|error| OpError::from_glib(&error))?;
+    let data_uri = glib::filename_to_uri(&data_file, None::<&str>)
+        .map(|uri| uri.to_string())
+        .map_err(|_| OpError::new(OpErrorKind::Other, "拼不出回收站条目的地址"))?;
+    crate::fs::shared()
+        .and_then(|fs| fs.rename(&data_uri, &destination))
+        .map_err(OpError::from_entry)?;
     // 数据回来了才删元数据；删不掉不算失败（只是一条残留的 .trashinfo）。
     let _ = std::fs::remove_file(info_file);
     Ok(Restored {
-        to_uri: destination.uri().to_string(),
+        to_uri: destination,
     })
 }
 
@@ -263,31 +260,39 @@ pub fn empty_trash_now() -> TrashReport {
 
 /// [`empty_trash_now`] 的异步版。
 pub async fn empty_trash() -> TrashReport {
-    gio::spawn_blocking(empty_trash_now)
+    super::run_blocking(move || Ok(empty_trash_now()))
         .await
-        .unwrap_or_else(|payload| TrashReport {
+        .unwrap_or_else(|error| TrashReport {
             trashed: Vec::new(),
-            failed: vec![(String::new(), super::error::panic_error(payload))],
+            failed: vec![(String::new(), error)],
         })
 }
 
 /// 还原目的地：原路上级不存在就建，同名被占用就取 `name (1).ext`。
-fn restore_destination(original_path: &str) -> Result<gio::File, OpError> {
-    let original = gio::File::for_path(original_path);
-    let parent = original
+fn restore_destination(original_path: &str) -> Result<String, OpError> {
+    let path = std::path::Path::new(original_path);
+    let parent = path
         .parent()
         .ok_or_else(|| OpError::new(OpErrorKind::Refused, "原始位置没有上级目录"))?;
-    if !parent.query_exists(gio::Cancellable::NONE) {
-        parent
-            .make_directory_with_parents(gio::Cancellable::NONE)
-            .map_err(|error| OpError::from_glib(&error))?;
+    let parent_uri = glib::filename_to_uri(parent, None::<&str>)
+        .map(|uri| uri.to_string())
+        .map_err(|_| OpError::new(OpErrorKind::Other, "拼不出原始位置的地址"))?;
+    let fs = crate::fs::shared().map_err(OpError::from_entry)?;
+    if !fs.is_dir(&parent_uri) {
+        // 原路上级可能被删了：按"逐级建"的意思，直接建出来（本地路径才这么做）
+        std::fs::create_dir_all(parent).map_err(|error| {
+            OpError::from_entry(crate::entry::EntryError {
+                kind: crate::entry::EntryErrorKind::Other,
+                message: error.to_string(),
+            })
+        })?;
     }
-    let name = original
-        .basename()
+    let name = path
+        .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let free = next_free_name(parent.uri().as_str(), &name)?;
-    Ok(parent.child(&free))
+    let free = next_free_name(&parent_uri, &name)?;
+    crate::fs::join(&parent_uri, &free).map_err(OpError::from_entry)
 }
 
 /// 本机回收站目录（`$XDG_DATA_HOME/Trash`）。

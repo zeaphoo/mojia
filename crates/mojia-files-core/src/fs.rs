@@ -39,7 +39,11 @@ pub fn shared() -> Result<&'static Fs, EntryError> {
     if let Some(fs) = SHARED.get() {
         return Ok(fs);
     }
-    let fs = Fs::new()?;
+    // 测试/嵌入可以指定运行时目录（否则用 `$XDG_RUNTIME_DIR/mojia-vfs`）。
+    let fs = match std::env::var_os("MOJIA_VFS_SOCKET_DIR") {
+        Some(dir) => Fs::with_socket_dir(dir),
+        None => Fs::new(),
+    }?;
     let _ = SHARED.set(fs);
     SHARED.get().ok_or_else(|| EntryError {
         kind: EntryErrorKind::Other,

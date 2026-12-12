@@ -1,8 +1,11 @@
 //! 回收站的真实 IO 测试。
 //!
-//! **必须**跑在自己的进程里（`tests/*.rs` 就是一个独立测试二进制）：
-//! GLib 会在进程内缓存 XDG 目录，`XDG_DATA_HOME` 只能在本进程碰 gio **之前**设一次。
-//! 这样回收站会落在临时目录里，绝不写真实用户的 `~/.local/share/Trash`。
+//! **必须**跑在自己的进程里（`tests/*.rs` 就是一个独立测试二进制）。
+//!
+//! 回收站由 worker 进程执行，所以除了 `XDG_DATA_HOME` 还要给它一个专属的
+//! `MOJIA_VFS_SOCKET_DIR`——否则会连上别的测试已经拉起的 vfsd，而那套 worker
+//! 用的是真实用户的环境变量。这样回收站会落在临时目录里，绝不写
+//! `~/.local/share/Trash`。
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -23,6 +26,10 @@ fn sandbox() -> &'static PathBuf {
         // 由此回收站落在 $root/data/Trash，配置落在 $root/home/.config。
         std::env::set_var("XDG_DATA_HOME", root.join("data"));
         std::env::set_var("HOME", root.join("home"));
+        // 回收站现在由 **worker 进程** 执行，所以它必须带着这套环境变量起来：
+        // 给这次测试一个专属的 vfsd/worker（而不是复用别的测试拉起的那个）。
+        std::fs::create_dir_all(root.join("run")).expect("建 run");
+        std::env::set_var("MOJIA_VFS_SOCKET_DIR", root.join("run"));
         root
     })
 }

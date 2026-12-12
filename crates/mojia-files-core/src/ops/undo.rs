@@ -11,8 +11,6 @@
 
 use std::collections::VecDeque;
 
-use gio::prelude::*;
-
 use super::delete::delete_items_now;
 use super::error::{OpError, OpErrorKind};
 use super::rename::rename_back_now;
@@ -128,8 +126,7 @@ impl UndoJournal {
                 Ok(format!("已撤销粘贴（删除 {} 项）", to_uris.len()))
             }
             UndoOp::CreatedFolder { uri } => {
-                let folder = gio::File::for_uri(&uri);
-                if !is_empty(&folder)? {
+                if !is_empty(&uri)? {
                     return Err(OpError::new(
                         OpErrorKind::Other,
                         "这个文件夹里已经有东西了，不删",
@@ -145,19 +142,11 @@ impl UndoJournal {
     }
 }
 
-fn is_empty(folder: &gio::File) -> Result<bool, OpError> {
-    let enumerator = folder
-        .enumerate_children(
-            "standard::name",
-            gio::FileQueryInfoFlags::NONE,
-            gio::Cancellable::NONE,
-        )
-        .map_err(|error| OpError::from_glib(&error))?;
-    match enumerator.next_file(gio::Cancellable::NONE) {
-        Ok(None) => Ok(true),
-        Ok(Some(_)) => Ok(false),
-        Err(error) => Err(OpError::from_glib(&error)),
-    }
+fn is_empty(uri: &str) -> Result<bool, OpError> {
+    let rows = crate::fs::shared()
+        .and_then(|fs| fs.list(uri))
+        .map_err(OpError::from_entry)?;
+    Ok(rows.is_empty())
 }
 
 #[cfg(test)]

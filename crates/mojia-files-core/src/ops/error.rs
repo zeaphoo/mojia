@@ -56,43 +56,9 @@ impl OpError {
         }
     }
 
-    /// **过渡期**：写路径里还没切到 VFS 的模块仍会拿到 `glib::Error`。
-    /// 切完之后删掉（`docs/25` R4 的双栈就是这么收尾的）。
-    pub fn from_glib(error: &glib::Error) -> Self {
-        let kind = if error.matches(gio::IOErrorEnum::NotFound) {
-            OpErrorKind::NotFound
-        } else if error.matches(gio::IOErrorEnum::Exists) {
-            OpErrorKind::AlreadyExists
-        } else if error.matches(gio::IOErrorEnum::PermissionDenied) {
-            OpErrorKind::PermissionDenied
-        } else if error.matches(gio::IOErrorEnum::NotSupported) {
-            OpErrorKind::TrashUnsupported
-        } else {
-            OpErrorKind::Other
-        };
-        Self {
-            kind,
-            message: error.to_string(),
-        }
-    }
-
     /// 后端明确说"不支持"时（回收站在 FAT/网络挂载上就不支持）。
     pub fn not_supported(message: impl Into<String>) -> Self {
         Self::new(OpErrorKind::TrashUnsupported, message)
-    }
-}
-
-/// 后台线程 panic 时把它折成一个错误（`gio::spawn_blocking` 的 `JoinHandle`
-/// 解析成 `Result<T, Box<dyn Any + Send>>`）。
-pub fn panic_error(payload: Box<dyn std::any::Any + Send>) -> OpError {
-    let message = payload
-        .downcast_ref::<&str>()
-        .map(|text| (*text).to_string())
-        .or_else(|| payload.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "后台线程异常退出".to_string());
-    OpError {
-        kind: OpErrorKind::Other,
-        message,
     }
 }
 

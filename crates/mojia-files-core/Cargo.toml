@@ -9,8 +9,8 @@ description = "mojia-files 的核心：gio 枚举/属性/回收站/集成 + 排�
 [dependencies]
 # 文件系统语义走自研 VFS（见 docs/25）；UI 层不直接依赖它（docs/20 §4.6）
 mojia-vfs = { path = "../mojia-vfs" }
-# TODO(docs/25 V1)：ops/volume/integration 还留在 gio 上，切完就删掉这一行
-gio = { version = "0.22", features = ["v2_76"] }
+# 卷清单/卸载走 udisks2（docs/25 §1.2：卷不经过 VFS）
+mojia-udisks = { path = "../mojia-udisks" }
 # glib 只用来做文件名排序键、URI 转义、格式化——不碰文件系统
 glib = "0.22"
 # MIME 按扩展名猜（纯 Rust，不启 GLib 类型系统）

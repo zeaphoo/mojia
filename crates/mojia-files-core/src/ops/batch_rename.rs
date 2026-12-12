@@ -14,8 +14,6 @@
 //! 2. 计划阶段就拒掉：非法名字、目标重名、目标已存在（不是自己）；
 //! 3. 执行时再次确认目标不存在，失败**如实报已改了几个**，不假装原子。
 
-use gio::prelude::*;
-
 use super::error::{OpError, OpErrorKind};
 use super::guard::removable_path;
 use super::names::{split_extension, validate_name};
@@ -70,10 +68,9 @@ pub fn plan(sources: &[String], template: &str) -> Result<RenamePlan, OpError> {
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
         .map(|uri| {
-            let file = gio::File::for_uri(&uri);
-            let name = file
-                .basename()
-                .map(|name| name.to_string_lossy().into_owned())
+            let name = crate::fs::address_of(&uri)
+                .ok()
+                .and_then(|address| address.path.name().map(str::to_string))
                 .unwrap_or_default();
             (name, uri)
         })
@@ -89,10 +86,16 @@ pub fn plan(sources: &[String], template: &str) -> Result<RenamePlan, OpError> {
             .replace("{ext}", extension)
             .replace('#', &format!("{:0width$}", index + 1, width = width));
         let to_name = validate_name(&rendered)?.to_string();
-        let parent = gio::File::for_uri(uri)
-            .parent()
+        let parent_uri = crate::fs::address_of(uri)
+            .ok()
+            .and_then(|address| {
+                address
+                    .path
+                    .parent()
+                    .map(|parent| crate::fs::uri_of(&address.spec, &parent))
+            })
             .ok_or_else(|| OpError::new(OpErrorKind::Refused, "没有上级目录"))?;
-        let to_uri = parent.child(&to_name).uri().to_string();
+        let to_uri = crate::fs::join(&parent_uri, &to_name).map_err(OpError::from_entry)?;
         steps.push(RenameStep {
             from_uri: uri.clone(),
             from_name: name.clone(),
@@ -114,8 +117,7 @@ pub fn plan(sources: &[String], template: &str) -> Result<RenamePlan, OpError> {
     }
     // 目标已存在？
     for step in &steps {
-        let target = gio::File::for_uri(&step.to_uri);
-        if target.query_exists(gio::Cancellable::NONE) && step.to_uri != step.from_uri {
+        if crate::fs::exists_strict(&step.to_uri).unwrap_or(false) && step.to_uri != step.from_uri {
             return Err(OpError::new(
                 OpErrorKind::AlreadyExists,
                 format!("{} 已经存在", step.to_name),
@@ -144,11 +146,10 @@ pub fn apply_now(plan: &RenamePlan, token: &TransferToken) -> Result<usize, OpEr
             done += 1;
             continue;
         }
-        let from = gio::File::for_uri(&step.from_uri);
-        let to = gio::File::for_uri(&step.to_uri);
-        from.move_(&to, gio::FileCopyFlags::NONE, gio::Cancellable::NONE, None)
+        crate::fs::shared()
+            .and_then(|fs| fs.rename(&step.from_uri, &step.to_uri))
             .map_err(|error| {
-                let error = OpError::from_glib(&error);
+                let error = OpError::from_entry(error);
                 OpError::new(error.kind, format!("{}（已改名 {done} 个）", error.message))
             })?;
         done += 1;
@@ -159,9 +160,7 @@ pub fn apply_now(plan: &RenamePlan, token: &TransferToken) -> Result<usize, OpEr
 /// [`apply_now`] 的异步版。
 pub async fn apply(plan: RenamePlan) -> Result<usize, OpError> {
     let token = TransferToken::new();
-    gio::spawn_blocking(move || apply_now(&plan, &token))
-        .await
-        .unwrap_or_else(|payload| Err(super::error::panic_error(payload)))
+    super::run_blocking(move || apply_now(&plan, &token)).await
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@
 //! 实现方式：**独立线程 + 自己的 tokio 运行时**跑 zbus 服务端，请求经
 //! `async_channel` 送到 GTK 主循环。这样 core 不需要主循环，UI 也不需要知道 D-Bus。
 //!
-//! 与仓库其它部分一致：D-Bus 用 `zbus`（`mojia-shell` 也是），不用 `gio::DBus`。
+//! 与仓库其它部分一致：D-Bus 用 `zbus`（`mojia-shell` 也是），不用 GLib 的 D-Bus 封装。
 
 use async_channel::Sender;
 

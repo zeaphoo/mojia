@@ -29,7 +29,7 @@ pub use error::{OpError, OpErrorKind};
 
 /// 在一条普通线程上跑阻塞逻辑，结果通过通道回来。
 ///
-/// 取代 `gio::spawn_blocking`：不依赖 GLib 的线程池与主循环，超时/取消由调用方管。
+/// 取代 GLib 的线程池：不依赖 GLib 的线程池与主循环，超时/取消由调用方管。
 pub fn run_blocking<T, F>(work: F) -> impl std::future::Future<Output = Result<T, OpError>>
 where
     T: Send + 'static,
