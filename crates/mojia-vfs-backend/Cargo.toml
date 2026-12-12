@@ -7,6 +7,7 @@ description = "mojia-vfs 的后端契约：worker 只需实现 Backend，协议/
 
 [dependencies]
 mojia-vfs-proto = { path = "../mojia-vfs-proto" }
+mojia-vfs-io = { path = "../mojia-vfs-io" }
 async-trait = "0.1"
 # worker 骨架：AsyncFd 驱动 socket，mpsc 串行化写（docs/25 §4.4）
 tokio = { workspace = true }

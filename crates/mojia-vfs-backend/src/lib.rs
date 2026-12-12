@@ -44,8 +44,10 @@ use mojia_vfs_proto::{
 };
 
 pub mod ctx;
-pub mod io;
 pub mod serve;
+
+/// 传输层在 `mojia-vfs-io`（客户端也要用，不能挂在 backend 上）。
+pub use mojia_vfs_io as io;
 
 pub use ctx::{CancelHandle, Ctx};
 pub use serve::{serve_at, serve_stream};

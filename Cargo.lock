@@ -2250,12 +2250,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "mojia-vfs"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "mojia-vfs-io",
+ "mojia-vfs-proto",
+ "tokio",
+]
+
+[[package]]
 name = "mojia-vfs-backend"
 version = "0.1.0"
 dependencies = [
  "async-trait",
  "libc",
+ "mojia-vfs-io",
  "mojia-vfs-proto",
+ "tokio",
+]
+
+[[package]]
+name = "mojia-vfs-io"
+version = "0.1.0"
+dependencies = [
+ "libc",
  "tokio",
 ]
 

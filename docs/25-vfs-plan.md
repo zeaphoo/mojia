@@ -526,13 +526,14 @@ ConflictAnswer / Watch / Unwatch / Event / Cancel / Ping / Pong`。
 
 ### 8.1 crate 划分
 
-**五层，一次性拆对，以后不再动**（`proto` 不依赖 runtime，`client` 不含后端，
-worker 不依赖客户端）：
+**六层，一次性拆对，以后不再动**（`proto` 不依赖 runtime，`client` 不含后端，
+worker 不依赖客户端，传输层不挂在 backend 上）：
 
 | crate | 依赖 | 许可 | 职责 |
 |---|---|---|---|
 | `mojia-vfs-proto` | `serde`/`serde_json`/`ciborium`（**无 I/O、无 runtime、无 gio**） | Apache-2.0 | 全部公开类型（`Location`/`FileId`/`FileInfo`/`AttrSet`/`Caps`/`ErrorKind`/`Event`）+ 帧编解码 |
-| `mojia-vfs` | `proto` + 内部 runtime（`tokio`/`nix`，**不暴露**） | Apache-2.0 | 薄客户端：连接复用、控制面/数据面、事件对账、批量投递。**零后端** |
+| `mojia-vfs-io` | `tokio` + `libc` | Apache-2.0 | 传输层：带 fd 的 `sendmsg`/`recvmsg`（`SCM_RIGHTS`）+ 同 uid 校验。**客户端与 worker 共用**，所以不能挂在 backend 上 |
+| `mojia-vfs` | `proto` + `io` + 内部 runtime（**不暴露**） | Apache-2.0 | 薄客户端：`resolve`/`mount`、`Listing`/`Watch`（drop 即取消）、`File`（drop 即 `Close`）、控制面。**零后端** |
 | `mojia-vfs-backend` | `proto` + `async-trait` | Apache-2.0 | `Backend` trait + `Ctx`/取消 + worker 骨架（`serve(backend)`）；**不依赖客户端** |
 | `mojia-vfsd` | `proto` + `backend` | Apache-2.0 | 权威：挂载表、worker 生命周期、凭据代理、跨 mount 协调 |
 | `mojia-vfsd-local` / `-sftp` / `-smb` … | `backend` + 各自协议库 | Apache-2.0 | 纯后端（`local` 用 `std::fs`/`notify`/`trash`） |

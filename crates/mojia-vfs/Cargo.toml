@@ -1,0 +1,16 @@
+[package]
+name = "mojia-vfs"
+version.workspace = true
+edition.workspace = true
+license = "Apache-2.0"
+description = "mojia-vfs 的客户端：地址 → 挂载 → 能力/句柄/事件，零 GLib 绑定"
+
+[dependencies]
+mojia-vfs-proto = { path = "../mojia-vfs-proto" }
+# 带 fd 的 socket 收发（与 worker 共用同一份传输层）
+mojia-vfs-io = { path = "../mojia-vfs-io" }
+tokio = { workspace = true }
+
+[dev-dependencies]
+# 测试里收尸用（杀掉自己拉起的 vfsd）
+libc = { workspace = true }

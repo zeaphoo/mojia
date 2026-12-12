@@ -1,0 +1,10 @@
+[package]
+name = "mojia-vfs-io"
+version.workspace = true
+edition.workspace = true
+license = "Apache-2.0"
+description = "mojia-vfs 的传输层：带 fd 的 socket 收发（sendmsg/recvmsg + SCM_RIGHTS）"
+
+[dependencies]
+tokio = { workspace = true }
+libc = { workspace = true }

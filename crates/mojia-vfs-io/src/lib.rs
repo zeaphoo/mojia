@@ -1,5 +1,9 @@
 //! 原始 socket I/O：`sendmsg`/`recvmsg` + `SCM_RIGHTS`。
 //!
+//! 单独一层，因为**客户端与 worker 都要用**：客户端要收 `Opened` 带过来的数据 fd，
+//! worker 要发它。放进 `mojia-vfs-backend` 会让客户端链接 `Backend` trait；放进
+//! `mojia-vfs-proto` 会破坏"proto 零 I/O"。
+//!
 //! tokio 的 `UnixStream` 没有"带 fd 收发"的接口，所以这一层直接落在 libc 上，
 //! 但**仍然由 tokio 的 `AsyncFd` 驱动**：不自己写 epoll，也不阻塞 runtime 线程。
 //!

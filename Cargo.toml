@@ -12,9 +12,11 @@ members = [
     "crates/mojia-files",
     # 虚拟文件系统（见 docs/25-vfs-plan.md）
     "crates/mojia-vfs-proto",
+    "crates/mojia-vfs-io",
     "crates/mojia-vfs-backend",
     "crates/mojia-vfsd-local",
     "crates/mojia-vfsd",
+    "crates/mojia-vfs",
     # 图片查看/标注（见 docs/24-image-viewer-plan.md）
     "crates/mojia-image-core",
     "crates/mojia-viewer",
