@@ -1,0 +1,15 @@
+[package]
+name = "mojia-vfs-proto"
+version.workspace = true
+edition.workspace = true
+# 协议层：worker / vfsd / 客户端 / FUSE 桥共用一份定义，必须宽松许可（docs/25 §8.1）
+license = "Apache-2.0"
+description = "mojia-vfs 的协议层：地址/身份/属性/能力类型，零 I/O、零 runtime、零 GLib"
+
+[dependencies]
+serde = { workspace = true }
+bitflags = { workspace = true }
+ciborium = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

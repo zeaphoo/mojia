@@ -10,6 +10,8 @@ members = [
     "crates/mojia-terminal",
     "crates/mojia-files-core",
     "crates/mojia-files",
+    # 虚拟文件系统（见 docs/25-vfs-plan.md）
+    "crates/mojia-vfs-proto",
     # 图片查看/标注（见 docs/24-image-viewer-plan.md）
     "crates/mojia-image-core",
     "crates/mojia-viewer",
@@ -59,6 +61,8 @@ bitflags = "2"
 chrono = "0.4"
 clap = { version = "4.5", features = ["derive", "env"] }
 crc32fast = "1"
+# VFS 数据面帧体（见 docs/25 §5.3）：比 JSON 小一半，且不依赖 GLib
+ciborium = "0.2"
 futures-util = "0.3"
 log = "0.4"
 memmap2 = "0.9"

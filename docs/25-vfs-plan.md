@@ -139,7 +139,8 @@ pub async fn enumerate(&self, p: &VfsPath, a: AttrSet, out: &mut dyn Sink, cx: &
 bitflags! { pub struct Rights: u32 { const READ; const WRITE; const SEEK; const TRUNCATE; const APPEND; } }
 
 pub async fn open(&self, p: &VfsPath, want: OpenMode, cx: &Ctx)
-    -> Result<Opening, Error>;   // Opening { handle: RawFd, rights: Rights, info: FileInfo }
+    -> Result<Opened, Error>;   // Opened { handle: Handle, rights: Rights, info: FileInfo }
+                               // 数据 fd 随 SCM_RIGHTS 一起回来，不在 body 里
 
 pub async fn stat_handle(&self, h: &Handle, a: AttrSet) -> Result<FileInfo, Error>;
 pub async fn close(&self, h: Handle);
@@ -147,7 +148,10 @@ pub async fn close(&self, h: Handle);
 
 - `open` **返回实际权限**：只读挂载、服务器不允许追加、MTP 不可 seek，都在这里暴露成 `Rights`，
   而不是在第一次 `write`/`seek` 时炸。
-- 句柄就是 fd（`SCM_RIGHTS` 传给客户端），读写直接发生在**客户端进程**，worker 不搬数据。
+- **句柄是 worker 分配的编号，不是客户端进程里的 fd**：数据 fd 在 `open` 时随 `SCM_RIGHTS`
+  送过来（两边进程的 fd 号必然不同），之后的 `stat_handle`/`close` 只能传编号。
+  读写直接发生在**客户端进程**，worker 不搬数据；`close` 必须显式发一帧——客户端
+  `close(fd)` 不会通知 worker，少了这条帧 worker 端就漏一条 fd。
 - **句柄之后不再出现路径**：需要元数据用 `stat_handle`（`fstat` 语义），需要改名用 C4 的 rename
   （改名是路径操作，因为它改变地址）。
 
@@ -408,13 +412,15 @@ GLib 模块 ABI。FUSE 用独立进程拿到同样的覆盖度，并多一层崩
 
 | 类型 | 作用 | 关键点 |
 |---|---|---|
-| `Location` | `(MountId, VfsPath)` | 内部地址；`uri()` 只用于展示 |
+| `Address` | `MountSpec` + `VfsPath` | 地址栏/书签的解析结果；**还没**换到 `MountId` |
+| `Location` | `(MountId, VfsPath)` | 内部地址；URI 只用于展示 |
 | `MountSpec` | 可比较/可哈希/可持久化 | 匹配规则见 C1 |
 | `FileId` | mount 内稳定身份 | 后端原生优先，否则合成；重命名由事件迁移 |
 | `FileInfo` | 枚举/查询结果 | 属性按 `AttrSet` 填，缺的留 `None` |
 | `AttrSet` | 位标志 | 昂贵属性单独请求 |
 | `Caps` | mount 能力 | 唯一真源 |
 | `Rights` | 句柄权限 | `open` 时给出 |
+| `Handle` | 句柄编号 | worker 分配；数据 fd 走 `SCM_RIGHTS` |
 | `ErrorKind` | 18 个错误类 | 闭集；`Retry` 只由客户端消费 |
 | `Event` | 变更事件 | 带 `FileId`；含 `Invalid` 逃生门 |
 | `Sink` | 枚举/进度/事件的统一出口 | `rows / progress / done / fail` |
@@ -443,8 +449,16 @@ GLib 模块 ABI。FUSE 用独立进程拿到同样的覆盖度，并多一层崩
         flags 暂未定义；**未识别的 flag 必须忽略**
 ```
 
-`kind`：`Hello / Query / QueryReply / Enumerate / Rows / End / Fail / Open / Opened(fd) /
-StatHandle / Close / Mutate / Transfer / Progress / Watch / Event / Cancel`。
+`kind`：`Hello / HelloReply / Query / QueryReply / Enumerate / Rows / End / Fail / Open /
+Opened / StatHandle / Close / Mutate / Transfer / Progress / Done / ConflictAsk /
+ConflictAnswer / Watch / Unwatch / Event / Cancel / Ping / Pong`。
+
+- `HelloReply` 单独一种：`Hello` 双向都用同一个 kind 的话，接收端无法判断"这是请求还是回答"，
+  只能靠 `req` 猜。
+- `Done` 与 `End` 分开：`End` 是"枚举完了"（带 `Summary`），`Done` 是"传输完了"（带逐条结果）。
+- `ConflictAsk`/`ConflictAnswer`：`ConflictPolicy::Ask` 的**一问一答**（`docs/25` B6 的结论——
+  没有这条链路，`Ask` 就是一个永远等不到回答的循环）。
+- `Ping`/`Pong`：心跳。没有它，半开的 TCP 连接要等到超时才被发现。
 
 **不用 GVariant**（那是 GIO 的世界）；CBOR 足够，且与行分隔 JSON 互不干扰。
 
@@ -452,7 +466,8 @@ StatHandle / Close / Mutate / Transfer / Progress / Watch / Event / Cancel`。
 
 ```
 地址栏 "sftp://alice@nas/home"
-  → Location::parse  → spec{backend:sftp,host:nas,user:alice}, path=/home
+  → Address::parse  → spec{backend:sftp,host:nas,user:alice}, path=/home
+                     （`Address` = spec + path，还没有 mount id）
   → 客户端查挂载表：有 → 直连 worker socket
                     无 → 控制面 Mount{spec}
                          vfsd spawn worker → worker 连 SSH → 要凭据？
