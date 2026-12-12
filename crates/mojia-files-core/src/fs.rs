@@ -101,6 +101,99 @@ impl Fs {
             .unwrap_or(false)
     }
 
+    /// 一次读完一个目录（小目录/测试用；大目录用 [`Fs::listing`]）。
+    pub fn list(&self, uri: &str) -> Result<Vec<FileInfo>, EntryError> {
+        let mut listing = self.listing(uri)?;
+        let mut rows = Vec::new();
+        loop {
+            match listing.recv_timeout(std::time::Duration::from_secs(60)) {
+                Ok(mojia_vfs::ListingEvent::Rows(batch)) => rows.extend(batch),
+                Ok(mojia_vfs::ListingEvent::Progress(_)) => {}
+                Ok(mojia_vfs::ListingEvent::End(_)) => return Ok(rows),
+                Ok(mojia_vfs::ListingEvent::Failed(error)) => return Err(map_error(error)),
+                Err(mojia_vfs::WaitError::Timeout) => {
+                    return Err(EntryError {
+                        kind: EntryErrorKind::Other,
+                        message: "枚举超时".to_string(),
+                    })
+                }
+                Err(mojia_vfs::WaitError::Closed) => {
+                    return Err(EntryError {
+                        kind: EntryErrorKind::NotMounted,
+                        message: "枚举中途断开".to_string(),
+                    })
+                }
+            }
+        }
+    }
+
+    /// 建目录。
+    pub fn mkdir(&self, uri: &str) -> Result<(), EntryError> {
+        let (mounted, path) = self.mounted(uri)?;
+        mounted.mkdir(&path).map_err(map_error)
+    }
+
+    /// 改名（同 mount 内）。跨 mount 请用 [`Fs::move_to`]。
+    pub fn rename(&self, from: &str, to: &str) -> Result<(), EntryError> {
+        let (mounted, from_path) = self.mounted(from)?;
+        let to_address = address_of(to)?;
+        let to_path = to_address.path;
+        mounted.rename(&from_path, &to_path).map_err(map_error)
+    }
+
+    /// 删除（文件或**空**目录）。递归删除由调用方遍历——后端不偷偷展开。
+    pub fn delete(&self, uri: &str) -> Result<(), EntryError> {
+        let (mounted, path) = self.mounted(uri)?;
+        mounted.delete(&path).map_err(map_error)
+    }
+
+    /// 移到回收站（可以跨目录；不同 mount 的条目分别处理）。
+    pub fn trash(&self, uris: &[String]) -> Result<(), EntryError> {
+        for uri in uris {
+            let (mounted, path) = self.mounted(uri)?;
+            mounted.trash(&[path]).map_err(map_error)?;
+        }
+        Ok(())
+    }
+
+    /// 复制/移动一个条目（同 mount 走服务端语义，跨 mount 走 transfer）。
+    pub fn copy_or_move(
+        &self,
+        from: &str,
+        to: &str,
+        mode: mojia_vfs::TransferMode,
+    ) -> Result<(), EntryError> {
+        let (from_mounted, from_path) = self.mounted(from)?;
+        let to_address = address_of(to)?;
+        let (to_mounted, to_path) = self.mounted(to)?;
+        let plan = mojia_vfs::TransferPlan {
+            items: vec![mojia_vfs::TransferItem {
+                from: mojia_vfs::Location::new(from_mounted.id(), from_path),
+                to: mojia_vfs::Location::new(to_mounted.id(), to_path),
+            }],
+            mode,
+            on_conflict: mojia_vfs::ConflictPolicy::Skip,
+        };
+        let _ = to_address;
+        let report = to_mounted
+            .transfer(plan)
+            .map_err(map_error)?
+            .finish()
+            .map_err(map_error)?;
+        match report.items.into_iter().next() {
+            Some(mojia_vfs::TransferOutcome::Done { .. }) => Ok(()),
+            Some(mojia_vfs::TransferOutcome::Skipped) => Err(EntryError {
+                kind: EntryErrorKind::Other,
+                message: "目标已存在".to_string(),
+            }),
+            Some(mojia_vfs::TransferOutcome::Failed(error)) => Err(map_error(error)),
+            None => Err(EntryError {
+                kind: EntryErrorKind::Other,
+                message: "传输没有结果".to_string(),
+            }),
+        }
+    }
+
     /// 开始枚举（流式）。错误在**建立时**就返回，不会变成异步错误。
     pub fn listing(&self, uri: &str) -> Result<Listing, EntryError> {
         let (mounted, path) = self.mounted(uri)?;
@@ -149,6 +242,25 @@ pub fn uri_of(spec: &MountSpec, path: &VfsPath) -> String {
         }
     }
     spec.to_uri(path)
+}
+
+/// 父目录 URI + 一个名字 → 子条目 URI。
+pub fn join(parent_uri: &str, name: &str) -> Result<String, EntryError> {
+    let address = address_of(parent_uri)?;
+    let child = address.path.join(name).map_err(|e| EntryError {
+        kind: EntryErrorKind::Other,
+        message: e.to_string(),
+    })?;
+    Ok(uri_of(&address.spec, &child))
+}
+
+/// 目标是否存在（`NotFound` 是"不存在"，不是错误）。
+pub fn exists_strict(uri: &str) -> Result<bool, EntryError> {
+    match shared()?.info_with(uri, AttrSet::KIND) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind == EntryErrorKind::Missing => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// VFS 的错误 → 界面要的四大类。

@@ -252,7 +252,7 @@ fn transfer_one(
     let free = match (taken, policy) {
         (false, _) => name.clone(),
         (true, ConflictPolicy::Skip) => return Ok(None),
-        (true, ConflictPolicy::Rename) => next_free_name(destination, &name)?,
+        (true, ConflictPolicy::Rename) => next_free_name(destination.uri().as_str(), &name)?,
         (true, ConflictPolicy::Replace) => {
             // 用户明确选了"替换"：先把目标删掉，再走正常的发布流程。
             let existing = destination.child(&name);
@@ -264,7 +264,7 @@ fn transfer_one(
             existing
                 .move_(&scratch, gio::FileCopyFlags::NONE, Some(cancellable), None)
                 .map_err(|error| OpError::from_glib(&error))?;
-            let removal = super::delete::remove_tree_now(&scratch, cancellable);
+            let removal = super::delete::remove_tree_now(scratch.uri().as_str());
             if let Err(error) = removal {
                 // 删不掉就把它放回去，别让用户丢东西。
                 let _ = scratch.move_(&existing, gio::FileCopyFlags::NONE, Some(cancellable), None);
@@ -480,11 +480,15 @@ mod tests {
         }
 
         fn uri(&self) -> String {
-            gio::File::for_path(&self.0).uri().to_string()
+            glib::filename_to_uri(&self.0, None::<&str>)
+                .unwrap()
+                .to_string()
         }
 
         fn uri_of(&self, name: &str) -> String {
-            gio::File::for_path(self.0.join(name)).uri().to_string()
+            glib::filename_to_uri(self.0.join(name), None::<&str>)
+                .unwrap()
+                .to_string()
         }
     }
 
@@ -575,7 +579,9 @@ mod tests {
         std::fs::write(dir.0.join("a.txt"), b"new").expect("写");
         std::fs::create_dir(dir.0.join("dest")).expect("建目录");
         std::fs::write(dir.0.join("dest/a.txt"), b"old").expect("写");
-        let destination = gio::File::for_path(dir.0.join("dest")).uri().to_string();
+        let destination = glib::filename_to_uri(dir.0.join("dest"), None::<&str>)
+            .unwrap()
+            .to_string();
         let found = conflicts(
             &[dir.uri_of("a.txt"), dir.uri_of("missing.txt")],
             &destination,
@@ -593,7 +599,9 @@ mod tests {
         std::fs::write(dir.0.join("a.txt"), b"new").expect("写");
         std::fs::create_dir(dir.0.join("dest")).expect("建目录");
         std::fs::write(dir.0.join("dest/a.txt"), b"old").expect("写");
-        let destination = gio::File::for_path(dir.0.join("dest")).uri().to_string();
+        let destination = glib::filename_to_uri(dir.0.join("dest"), None::<&str>)
+            .unwrap()
+            .to_string();
         let cancellable = gio::Cancellable::new();
         let report = transfer_now(
             &[dir.uri_of("a.txt")],
@@ -615,7 +623,9 @@ mod tests {
         std::fs::write(dir.0.join("a.txt"), b"new").expect("写");
         std::fs::create_dir(dir.0.join("dest")).expect("建目录");
         std::fs::write(dir.0.join("dest/a.txt"), b"old").expect("写");
-        let destination = gio::File::for_path(dir.0.join("dest")).uri().to_string();
+        let destination = glib::filename_to_uri(dir.0.join("dest"), None::<&str>)
+            .unwrap()
+            .to_string();
         let cancellable = gio::Cancellable::new();
         let report = transfer_now(
             &[dir.uri_of("a.txt")],

@@ -10,8 +10,8 @@
 //! 4. **可撤销**：[`undo::UndoJournal`] 记录三类可逆操作（回收站/重命名/新建），
 //!    撤销失败会原样返回错误，不做无声承诺。
 //!
-//! 阻塞的 gio 调用都收在 `*_now` 里；UI 用 `*_async`（内部 `gio::spawn_blocking`），
-//! 所以主循环不会被大目录的删除卡住。
+//! 阻塞的 I/O 都收在 `*_now` 里；UI 用 `*_async`（内部 [`run_blocking`]：一条普通
+//! 线程 + 通道），所以主循环不会被大目录的删除卡住。
 
 pub mod batch_rename;
 pub mod create;
@@ -26,3 +26,26 @@ pub mod trash;
 pub mod undo;
 
 pub use error::{OpError, OpErrorKind};
+
+/// 在一条普通线程上跑阻塞逻辑，结果通过通道回来。
+///
+/// 取代 `gio::spawn_blocking`：不依赖 GLib 的线程池与主循环，超时/取消由调用方管。
+pub fn run_blocking<T, F>(work: F) -> impl std::future::Future<Output = Result<T, OpError>>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, OpError> + Send + 'static,
+{
+    let (sender, receiver) = async_channel::bounded(1);
+    std::thread::Builder::new()
+        .name("mojia-files-op".to_string())
+        .spawn(move || {
+            let _ = sender.send_blocking(work());
+        })
+        .ok();
+    async move {
+        receiver
+            .recv()
+            .await
+            .map_err(|_| OpError::new(OpErrorKind::Other, "后台线程异常退出".to_string()))?
+    }
+}

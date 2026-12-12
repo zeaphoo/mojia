@@ -3,9 +3,7 @@
 //! 这是一条**不可撤销**的路径，所以守卫最严：根、家目录本体、系统目录本体、
 //! 顶层目录一律拒绝（规则在 [`super::guard`]）。
 
-use gio::prelude::*;
-
-use super::error::{OpError, OpErrorKind};
+use super::error::OpError;
 use super::guard::assert_removable;
 use super::trash::TrashReport;
 
@@ -27,70 +25,50 @@ pub fn delete_items_now(uris: &[String]) -> TrashReport {
 
 /// [`delete_items_now`] 的异步版。
 pub async fn delete_items(uris: Vec<String>) -> TrashReport {
-    gio::spawn_blocking(move || delete_items_now(&uris))
+    super::run_blocking(move || Ok(delete_items_now(&uris)))
         .await
-        .unwrap_or_else(|payload| TrashReport {
+        .unwrap_or_else(|error| TrashReport {
             trashed: Vec::new(),
-            failed: vec![(String::new(), super::error::panic_error(payload))],
+            failed: vec![(String::new(), error)],
         })
 }
 
 fn delete_one(uri: &str) -> Result<(), OpError> {
     assert_removable(uri)?;
-    let cancellable = gio::Cancellable::new();
-    remove_tree_now(&gio::File::for_uri(uri), &cancellable)
+    remove_tree_now(uri)
 }
 
 /// 递归删除一个文件/目录（**不跟随符号链接**：链接只删链接本身）。
 ///
-/// 为什么不用 `File::delete()` 一把梭：GIO 的 `g_file_delete()` 只删**空**目录，
-/// 递归是调用方的事（Nautilus 也是自己写深度遍历）。这里用显式栈做后序遍历，
+/// 为什么不用"后端一把梭"：VFS 的 `delete` 只删**空**目录，递归是调用方的事
+/// （后端偷偷展开会让人无法取消、也无法逐条报错）。这里用显式栈做后序遍历，
 /// 避免深目录把递归栈打爆。
 ///
 /// # Errors
 ///
-/// 没权限、目录不可读、取消。
-pub fn remove_tree_now(file: &gio::File, cancellable: &gio::Cancellable) -> Result<(), OpError> {
-    let mut dirs: Vec<gio::File> = Vec::new();
-    let mut stack: Vec<gio::File> = vec![file.clone()];
+/// 没权限、目录不可读。
+pub fn remove_tree_now(uri: &str) -> Result<(), OpError> {
+    let fs = crate::fs::shared().map_err(OpError::from_entry)?;
+    let mut dirs: Vec<String> = Vec::new();
+    let mut stack: Vec<String> = vec![uri.to_string()];
     while let Some(current) = stack.pop() {
-        if cancellable.is_cancelled() {
-            return Err(OpError::new(OpErrorKind::Other, "已取消"));
-        }
-        let info = current
-            .query_info(
-                "standard::type",
-                gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
-                Some(cancellable),
-            )
-            .map_err(|error| OpError::from_glib(&error))?;
-        if info.file_type() == gio::FileType::Directory {
+        let info = fs
+            .info_with(&current, mojia_vfs::AttrSet::KIND)
+            .map_err(OpError::from_entry)?;
+        if info.kind.is_dir() {
             dirs.push(current.clone());
-            let enumerator = current
-                .enumerate_children(
-                    "standard::name",
-                    gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
-                    Some(cancellable),
-                )
-                .map_err(|error| OpError::from_glib(&error))?;
-            loop {
-                match enumerator.next_file(Some(cancellable)) {
-                    Ok(Some(child)) => stack.push(enumerator.child(&child)),
-                    Ok(None) => break,
-                    Err(error) => return Err(OpError::from_glib(&error)),
-                }
+            let rows = fs.list(&current).map_err(OpError::from_entry)?;
+            for row in rows {
+                let child = crate::fs::join(&current, &row.name).map_err(OpError::from_entry)?;
+                stack.push(child);
             }
-            let _ = enumerator.close(Some(cancellable));
         } else {
-            current
-                .delete(Some(cancellable))
-                .map_err(|error| OpError::from_glib(&error))?;
+            fs.delete(&current).map_err(OpError::from_entry)?;
         }
     }
     // 后序：先访问的目录最后删（子目录已经在它前面删掉了）。
     for dir in dirs.iter().rev() {
-        dir.delete(Some(cancellable))
-            .map_err(|error| OpError::from_glib(&error))?;
+        fs.delete(dir).map_err(OpError::from_entry)?;
     }
     Ok(())
 }
@@ -117,7 +95,9 @@ mod tests {
         }
 
         fn uri_of(&self, name: &str) -> String {
-            gio::File::for_path(self.0.join(name)).uri().to_string()
+            glib::filename_to_uri(self.0.join(name), None::<&str>)
+                .unwrap()
+                .to_string()
         }
     }
 

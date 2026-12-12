@@ -39,7 +39,9 @@ mod tests {
 
     #[test]
     fn showing_a_file_targets_its_folder() {
-        let uri = gio::File::for_path("/tmp/example.txt").uri().to_string();
+        let uri = glib::filename_to_uri("/tmp/example.txt", None::<&str>)
+            .unwrap()
+            .to_string();
         let parent = gio::File::for_uri(&uri).parent().expect("有上级");
         assert_eq!(parent.uri(), "file:///tmp");
     }

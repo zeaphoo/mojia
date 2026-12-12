@@ -3,8 +3,6 @@
 //! "不覆盖"这条纪律的落点就在这里：所有会产生新名字的地方（新建、重命名、
 //! 回收站还原、复制粘贴）都走 [`next_free_name`]。
 
-use gio::prelude::*;
-
 use super::error::{OpError, OpErrorKind};
 
 /// 单个文件名允许的最大字节数（ext4 是 255，按最保守的算）。
@@ -41,38 +39,30 @@ pub fn split_extension(name: &str) -> (&str, &str) {
     }
 }
 
-/// 在 `folder` 里找第一个空闲的名字：`name`、`name (1)`、`name (2)`……
+/// 在 `folder_uri` 里找第一个空闲的名字：`name`、`name (1)`、`name (2)`……
 ///
 /// # Errors
 ///
-/// 名字不合法、或查不到目录（此时把 `name` 原样返回由调用方去撞错误更诚实？不，
-/// 这里直接报错：连目录都读不了，就别假装能放进去）。
-pub fn next_free_name(folder: &gio::File, name: &str) -> Result<String, OpError> {
+/// 名字不合法、或查不到目录（连目录都读不了，就别假装能放进去）。
+pub fn next_free_name(folder_uri: &str, name: &str) -> Result<String, OpError> {
     let name = validate_name(name)?;
-    if !exists(&folder.child(name))? {
+    if !exists(folder_uri, name)? {
         return Ok(name.to_string());
     }
     let (stem, extension) = split_extension(name);
     for index in 1..10_000 {
         let candidate = format!("{stem} ({index}){extension}");
-        if !exists(&folder.child(&candidate))? {
+        if !exists(folder_uri, &candidate)? {
             return Ok(candidate);
         }
     }
     Err(OpError::new(OpErrorKind::AlreadyExists, "找不到可用的名字"))
 }
 
-/// 目标是否已存在（`query_info` 一次，不用 stat 两次）。
-fn exists(file: &gio::File) -> Result<bool, OpError> {
-    match file.query_info(
-        "standard::type",
-        gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
-        gio::Cancellable::NONE,
-    ) {
-        Ok(_) => Ok(true),
-        Err(error) if error.matches(gio::IOErrorEnum::NotFound) => Ok(false),
-        Err(error) => Err(OpError::from_glib(&error)),
-    }
+/// 目标是否已存在（一次查询，`NotFound` 当"不存在"）。
+fn exists(folder_uri: &str, name: &str) -> Result<bool, OpError> {
+    let uri = crate::fs::join(folder_uri, name).map_err(OpError::from_entry)?;
+    crate::fs::exists_strict(&uri).map_err(OpError::from_entry)
 }
 
 fn invalid(message: &str) -> OpError {
@@ -100,8 +90,10 @@ mod tests {
             Self(path)
         }
 
-        fn file(&self) -> gio::File {
-            gio::File::for_path(&self.0)
+        fn uri(&self) -> String {
+            glib::filename_to_uri(&self.0, None::<&str>)
+                .map(|uri| uri.to_string())
+                .unwrap_or_default()
         }
     }
 
@@ -149,16 +141,16 @@ mod tests {
         let dir = TempDir::new("free");
         std::fs::write(dir.0.join("notes.txt"), b"x").expect("写");
         assert_eq!(
-            next_free_name(&dir.file(), "notes.txt").unwrap(),
+            next_free_name(&dir.uri(), "notes.txt").unwrap(),
             "notes (1).txt"
         );
         std::fs::write(dir.0.join("notes (1).txt"), b"x").expect("写");
         assert_eq!(
-            next_free_name(&dir.file(), "notes.txt").unwrap(),
+            next_free_name(&dir.uri(), "notes.txt").unwrap(),
             "notes (2).txt"
         );
         assert_eq!(
-            next_free_name(&dir.file(), "fresh.txt").unwrap(),
+            next_free_name(&dir.uri(), "fresh.txt").unwrap(),
             "fresh.txt"
         );
     }
@@ -168,7 +160,7 @@ mod tests {
         let dir = TempDir::new("hidden");
         std::fs::write(dir.0.join(".bashrc"), b"x").expect("写");
         assert_eq!(
-            next_free_name(&dir.file(), ".bashrc").unwrap(),
+            next_free_name(&dir.uri(), ".bashrc").unwrap(),
             ".bashrc (1)"
         );
     }

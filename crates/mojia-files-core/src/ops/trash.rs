@@ -241,8 +241,10 @@ pub fn empty_trash_now() -> TrashReport {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        let cancellable = gio::Cancellable::new();
-        match super::delete::remove_tree_now(&gio::File::for_path(&path), &cancellable) {
+        let uri = glib::filename_to_uri(&path, None::<&str>)
+            .map(|uri| uri.to_string())
+            .unwrap_or_default();
+        match super::delete::remove_tree_now(&uri) {
             Ok(()) => {
                 let _ = std::fs::remove_file(
                     info.join(format!("{}.trashinfo", entry.file_name().to_string_lossy())),
@@ -284,7 +286,7 @@ fn restore_destination(original_path: &str) -> Result<gio::File, OpError> {
         .basename()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let free = next_free_name(&parent, &name)?;
+    let free = next_free_name(parent.uri().as_str(), &name)?;
     Ok(parent.child(&free))
 }
 

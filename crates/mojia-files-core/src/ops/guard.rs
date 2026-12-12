@@ -76,13 +76,14 @@ fn refused(message: &str) -> OpError {
 
 #[cfg(test)]
 mod tests {
-    use gio::prelude::*;
 
     use super::*;
     use std::path::Path;
 
     fn uri(path: &Path) -> String {
-        gio::File::for_path(path).uri().to_string()
+        glib::filename_to_uri(path, None::<&str>)
+            .unwrap()
+            .to_string()
     }
 
     #[test]

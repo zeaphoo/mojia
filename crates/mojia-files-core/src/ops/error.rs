@@ -38,10 +38,26 @@ impl OpError {
         }
     }
 
-    /// gio 的错误按类别归档。
+    /// VFS 的错误按类别归档。
     ///
     /// 注意 `TrashUnsupported`：有些文件系统（FAT、部分网络挂载）没有回收站，
-    /// gio 报 `NOT_SUPPORTED`。界面必须据此提示"要不要永久删除"，**不能**静默降级。
+    /// 后端报 `NotSupported`。界面必须据此提示"要不要永久删除"，**不能**静默降级。
+    pub fn from_entry(error: crate::entry::EntryError) -> Self {
+        use crate::entry::EntryErrorKind;
+        let kind = match error.kind {
+            EntryErrorKind::Missing => OpErrorKind::NotFound,
+            EntryErrorKind::NotMounted => OpErrorKind::Other,
+            EntryErrorKind::PermissionDenied => OpErrorKind::PermissionDenied,
+            EntryErrorKind::Other => OpErrorKind::Other,
+        };
+        Self {
+            kind,
+            message: error.message,
+        }
+    }
+
+    /// **过渡期**：写路径里还没切到 VFS 的模块仍会拿到 `glib::Error`。
+    /// 切完之后删掉（`docs/25` R4 的双栈就是这么收尾的）。
     pub fn from_glib(error: &glib::Error) -> Self {
         let kind = if error.matches(gio::IOErrorEnum::NotFound) {
             OpErrorKind::NotFound
@@ -51,8 +67,6 @@ impl OpError {
             OpErrorKind::PermissionDenied
         } else if error.matches(gio::IOErrorEnum::NotSupported) {
             OpErrorKind::TrashUnsupported
-        } else if error.matches(gio::IOErrorEnum::InvalidFilename) {
-            OpErrorKind::InvalidName
         } else {
             OpErrorKind::Other
         };
@@ -60,6 +74,11 @@ impl OpError {
             kind,
             message: error.to_string(),
         }
+    }
+
+    /// 后端明确说"不支持"时（回收站在 FAT/网络挂载上就不支持）。
+    pub fn not_supported(message: impl Into<String>) -> Self {
+        Self::new(OpErrorKind::TrashUnsupported, message)
     }
 }
 

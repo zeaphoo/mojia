@@ -1,7 +1,5 @@
 //! 新建文件夹（F2 只做这一种"新建"；空文件/模板在 F3）。
 
-use gio::prelude::*;
-
 use super::error::{OpError, OpErrorKind};
 use super::guard::removable_path;
 use super::names::{next_free_name, validate_name};
@@ -17,26 +15,24 @@ pub fn create_folder_now(parent_uri: &str, name: &str) -> Result<String, OpError
     let name = validate_name(name)?;
     // 只做"本地父目录"：远程父目录要先挂载，那是 F5 的事，这里明确报错而不是猜。
     removable_path(parent_uri)?;
-    let parent = gio::File::for_uri(parent_uri);
-    let free = next_free_name(&parent, name)?;
-    let folder = parent.child(&free);
-    folder
-        .make_directory(gio::Cancellable::NONE)
+    let free = next_free_name(parent_uri, name)?;
+    let folder_uri = crate::fs::join(parent_uri, &free).map_err(OpError::from_entry)?;
+    crate::fs::shared()
+        .and_then(|fs| fs.mkdir(&folder_uri))
         .map_err(|error| {
-            if error.matches(gio::IOErrorEnum::Exists) {
+            if error.kind == crate::entry::EntryErrorKind::Other && error.message.contains("已存在")
+            {
                 OpError::new(OpErrorKind::AlreadyExists, format!("{free} 已存在"))
             } else {
-                OpError::from_glib(&error)
+                OpError::from_entry(error)
             }
         })?;
-    Ok(folder.uri().to_string())
+    Ok(folder_uri)
 }
 
 /// [`create_folder_now`] 的异步版（`gio` 线程池里跑，主循环不等）。
 pub async fn create_folder(parent_uri: String, name: String) -> Result<String, OpError> {
-    gio::spawn_blocking(move || create_folder_now(&parent_uri, &name))
-        .await
-        .unwrap_or_else(|payload| Err(super::error::panic_error(payload)))
+    super::run_blocking(move || create_folder_now(&parent_uri, &name)).await
 }
 
 #[cfg(test)]
@@ -61,7 +57,9 @@ mod tests {
         }
 
         fn uri(&self) -> String {
-            gio::File::for_path(&self.0).uri().to_string()
+            glib::filename_to_uri(&self.0, None::<&str>)
+                .map(|uri| uri.to_string())
+                .unwrap_or_default()
         }
     }
 

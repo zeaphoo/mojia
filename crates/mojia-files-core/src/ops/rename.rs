@@ -159,7 +159,9 @@ mod tests {
         }
 
         fn uri_of(&self, name: &str) -> String {
-            gio::File::for_path(self.0.join(name)).uri().to_string()
+            glib::filename_to_uri(self.0.join(name), None::<&str>)
+                .unwrap()
+                .to_string()
         }
     }
 

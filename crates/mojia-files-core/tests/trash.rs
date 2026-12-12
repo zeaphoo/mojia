@@ -7,8 +7,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-use gio::prelude::*;
-
 use mojia_files_core::ops;
 use mojia_files_core::ops::trash::TrashReport;
 
@@ -42,7 +40,9 @@ fn work() -> &'static Path {
 }
 
 fn uri_of(path: &Path) -> String {
-    gio::File::for_path(path).uri().to_string()
+    glib::filename_to_uri(path, None::<&str>)
+        .unwrap()
+        .to_string()
 }
 
 /// 每次测试用唯一名字，避免共享同一个回收站时互相干扰。
