@@ -3,8 +3,6 @@
 //! 规则：先校验名字 → 目标已存在就**拒绝**（界面可以提示改成 `name (1)`）→
 //! 用 `move_` 做同目录改名（同一文件系统上就是一次 `rename(2)`，原子）。
 
-use gio::prelude::*;
-
 use super::error::{OpError, OpErrorKind};
 use super::guard::removable_path;
 use super::names::validate_name;
@@ -30,13 +28,9 @@ pub struct Renamed {
 pub fn rename_now(uri: &str, new_name: &str) -> Result<Renamed, OpError> {
     let new_name = validate_name(new_name)?;
     removable_path(uri)?;
-    let file = gio::File::for_uri(uri);
-    let parent = file
-        .parent()
-        .ok_or_else(|| OpError::new(OpErrorKind::Refused, "没有上级目录，不能重命名"))?;
-    let from_name = file
-        .basename()
-        .map(|name| name.to_string_lossy().into_owned())
+    let from_name = crate::fs::address_of(uri)
+        .ok()
+        .and_then(|address| address.path.name().map(str::to_string))
         .unwrap_or_default();
     if from_name == new_name {
         return Ok(Renamed {
@@ -46,65 +40,58 @@ pub fn rename_now(uri: &str, new_name: &str) -> Result<Renamed, OpError> {
             to_name: new_name.to_string(),
         });
     }
-    let destination = parent.child(new_name);
-    if destination.equal(&file) {
-        // 大小写不敏感的文件系统上，"Readme" → "README" 只改大小写：
-        // 走两次 move（先到临时名再回来）才安全。
-        return renaming_only_case(&file, &destination, &from_name, new_name);
+    let parent_uri = crate::fs::address_of(uri)
+        .ok()
+        .and_then(|address| {
+            address
+                .path
+                .parent()
+                .map(|parent| crate::fs::uri_of(&address.spec, &parent))
+        })
+        .ok_or_else(|| OpError::new(OpErrorKind::Refused, "没有上级目录，不能重命名"))?;
+    let destination_uri = crate::fs::join(&parent_uri, new_name).map_err(OpError::from_entry)?;
+
+    // 大小写不敏感的文件系统上，"Readme" → "README" 在 VFS 看来目标已存在，
+    // 但其实是同一个条目：先改成临时名再改回来。
+    if uri.to_lowercase() == destination_uri.to_lowercase() {
+        return renaming_only_case(uri, &parent_uri, &destination_uri, &from_name, new_name);
     }
-    if destination.query_exists(gio::Cancellable::NONE) {
+    if crate::fs::exists_strict(&destination_uri).map_err(OpError::from_entry)? {
         return Err(OpError::new(
             OpErrorKind::AlreadyExists,
             format!("{new_name} 已经存在"),
         ));
     }
-    file.move_(
-        &destination,
-        gio::FileCopyFlags::NONE,
-        gio::Cancellable::NONE,
-        None,
-    )
-    .map_err(|error| OpError::from_glib(&error))?;
+    crate::fs::shared()
+        .and_then(|fs| fs.rename(uri, &destination_uri))
+        .map_err(OpError::from_entry)?;
     Ok(Renamed {
         from_uri: uri.to_string(),
-        to_uri: destination.uri().to_string(),
+        to_uri: destination_uri,
         from_name,
         to_name: new_name.to_string(),
     })
 }
 
 /// 只改大小写：`Readme` → `README`。
-///
-/// 在大小写不敏感的文件系统上，目标"已存在"其实就是自己，直接 `move_` 会报
-/// `Exists`；所以先改成一个临时名再改成目标名。
 fn renaming_only_case(
-    file: &gio::File,
-    destination: &gio::File,
+    uri: &str,
+    parent_uri: &str,
+    destination_uri: &str,
     from_name: &str,
     new_name: &str,
 ) -> Result<Renamed, OpError> {
-    let Some(parent) = file.parent() else {
-        return Err(OpError::new(OpErrorKind::Other, "没有上级目录"));
-    };
-    let temporary = parent.child(format!(".mojia-rename-{}", std::process::id()));
-    file.move_(
-        &temporary,
-        gio::FileCopyFlags::NONE,
-        gio::Cancellable::NONE,
-        None,
-    )
-    .map_err(|error| OpError::from_glib(&error))?;
-    temporary
-        .move_(
-            destination,
-            gio::FileCopyFlags::NONE,
-            gio::Cancellable::NONE,
-            None,
-        )
-        .map_err(|error| OpError::from_glib(&error))?;
+    let temporary_uri =
+        crate::fs::join(parent_uri, &format!(".mojia-rename-{}", std::process::id()))
+            .map_err(OpError::from_entry)?;
+    let fs = crate::fs::shared().map_err(OpError::from_entry)?;
+    fs.rename(uri, &temporary_uri)
+        .map_err(OpError::from_entry)?;
+    fs.rename(&temporary_uri, destination_uri)
+        .map_err(OpError::from_entry)?;
     Ok(Renamed {
-        from_uri: file.uri().to_string(),
-        to_uri: destination.uri().to_string(),
+        from_uri: uri.to_string(),
+        to_uri: destination_uri.to_string(),
         from_name: from_name.to_string(),
         to_name: new_name.to_string(),
     })
@@ -112,9 +99,7 @@ fn renaming_only_case(
 
 /// [`rename_now`] 的异步版。
 pub async fn rename(uri: String, new_name: String) -> Result<Renamed, OpError> {
-    gio::spawn_blocking(move || rename_now(&uri, &new_name))
-        .await
-        .unwrap_or_else(|payload| Err(super::error::panic_error(payload)))
+    super::run_blocking(move || rename_now(&uri, &new_name)).await
 }
 
 /// 把 `uri` 挪回 `original_uri`（撤销重命名用；目标存在时报错）。
@@ -123,18 +108,12 @@ pub async fn rename(uri: String, new_name: String) -> Result<Renamed, OpError> {
 ///
 /// 目标已存在、源不存在、没权限。
 pub fn rename_back_now(from_uri: &str, original_uri: &str) -> Result<(), OpError> {
-    let file = gio::File::for_uri(from_uri);
-    let destination = gio::File::for_uri(original_uri);
-    if destination.query_exists(gio::Cancellable::NONE) {
+    if crate::fs::exists_strict(original_uri).map_err(OpError::from_entry)? {
         return Err(OpError::new(OpErrorKind::AlreadyExists, "原名已被占用"));
     }
-    file.move_(
-        &destination,
-        gio::FileCopyFlags::NONE,
-        gio::Cancellable::NONE,
-        None,
-    )
-    .map_err(|error| OpError::from_glib(&error))
+    crate::fs::shared()
+        .and_then(|fs| fs.rename(from_uri, original_uri))
+        .map_err(OpError::from_entry)
 }
 
 #[cfg(test)]
