@@ -258,7 +258,12 @@ impl Daemon {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .env("MOJIA_VFS_CREDENTIALS_FD", "3");
+            .env("MOJIA_VFS_CREDENTIALS_FD", "3")
+            // spec（主机/用户/端口）不是秘密，但也没理由挂在 cmdline 上
+            .env(
+                "MOJIA_VFS_SPEC",
+                serde_json::to_string(spec).unwrap_or_default(),
+            );
         // SAFETY: `dup2` 是 async-signal-safe 的；`reader_fd` 在 exec 前一直有效。
         unsafe {
             command.pre_exec(move || {

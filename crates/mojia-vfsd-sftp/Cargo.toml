@@ -1,0 +1,24 @@
+[package]
+name = "mojia-vfsd-sftp"
+version.workspace = true
+edition.workspace = true
+license = "Apache-2.0"
+description = "mojia-vfs 的 SFTP worker：russh + russh-sftp，和 local 走同一套 Backend/协议"
+
+[lib]
+name = "mojia_vfsd_sftp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mojia-vfsd-sftp"
+path = "src/main.rs"
+
+[dependencies]
+mojia-vfs-proto = { path = "../mojia-vfs-proto" }
+mojia-vfs-backend = { path = "../mojia-vfs-backend" }
+async-trait = "0.1"
+libc = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+russh = "0.66"
+russh-sftp = "4"
