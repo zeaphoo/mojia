@@ -617,6 +617,7 @@ grep -rn "gio::" crates/mojia-files-core/src | grep -v "docs/25 §8.4" && exit 1
 | R5 | worker 僵尸/泄漏 | 只由 vfsd spawn，统一 `waitpid` + 超时强杀 |
 | R6 | 凭据泄漏 | 密码只走控制面帧，日志统一 `[redacted]`；keyring key 不含密码 |
 | R7 | 远程没有事件 | `watch=Poll(n)` 写进契约，UI 明示"自动刷新" |
+| R8 | worker 出站队列无界：客户端不读时内存涨 | 客户端侧本来就连续读；V2 把背压做成契约（writer 高水位 → `Ctx` 暂停枚举），而不是偷偷丢行 |
 
 ---
 

@@ -62,6 +62,8 @@ bitflags = "2"
 chrono = "0.4"
 clap = { version = "4.5", features = ["derive", "env"] }
 crc32fast = "1"
+# 数据面：SCM_RIGHTS 传 fd、SO_PEERCRED 校验同 uid（docs/25 §5.3）
+libc = "0.2"
 # VFS 数据面帧体（见 docs/25 §5.3）：比 JSON 小一半，且不依赖 GLib
 ciborium = "0.2"
 futures-util = "0.3"
@@ -92,7 +94,7 @@ image = { version = "0.25", default-features = false, features = [
 # 只用来读 EXIF orientation + 拍摄信息，不写回
 kamadak-exif = "0.6"
 thiserror = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync", "net"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }

@@ -60,3 +60,7 @@ pub use transfer::{
     ConflictPolicy, TransferItem, TransferMode, TransferOutcome, TransferPlan, TransferReport,
 };
 pub use wire::{Frame, Kind, Message, MutateOp, ReqId, WireError, MAX_FRAME};
+
+/// 数据面协议版本。**只增不改语义**：改了就抬版本，老 worker 会用 `Hello`
+/// 回一条 `Fail(NotSupported)`，而不是把新字段当垃圾解析。
+pub const PROTO_VERSION: u16 = 1;

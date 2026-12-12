@@ -44,8 +44,11 @@ use mojia_vfs_proto::{
 };
 
 pub mod ctx;
+pub mod io;
+pub mod serve;
 
 pub use ctx::{CancelHandle, Ctx};
+pub use serve::{serve_at, serve_stream};
 
 /// `open` 的完整结果：协议要发的那部分 + 一条真实的数据 fd。
 #[derive(Debug)]
