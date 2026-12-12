@@ -1,0 +1,13 @@
+[package]
+name = "mojia-vfs-backend"
+version.workspace = true
+edition.workspace = true
+license = "Apache-2.0"
+description = "mojia-vfs 的后端契约：worker 只需实现 Backend，协议/生命周期/取消由骨架负责"
+
+[dependencies]
+mojia-vfs-proto = { path = "../mojia-vfs-proto" }
+async-trait = "0.1"
+
+[dev-dependencies]
+tokio = { workspace = true }
