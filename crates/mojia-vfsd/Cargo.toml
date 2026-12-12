@@ -18,3 +18,4 @@ mojia-vfs-proto = { path = "../mojia-vfs-proto" }
 mojia-vfs-backend = { path = "../mojia-vfs-backend" }
 tokio = { workspace = true }
 libc = { workspace = true }
+serde_json = { workspace = true }

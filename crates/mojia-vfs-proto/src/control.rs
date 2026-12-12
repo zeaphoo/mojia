@@ -68,6 +68,12 @@ pub enum ControlBody {
     // ── 挂载表 ──
     Mount {
         spec: MountSpec,
+        /// 凭据（`user`/`password`/`key`/…）。
+        ///
+        /// **由调用方提供**：弹窗在应用进程里，`vfsd` 只把它转交给 worker。
+        /// 空表示"这个后端不需要凭据"（本地）或"从 keyring 取"（V3）。
+        #[serde(default)]
+        credentials: BTreeMap<String, String>,
     },
     /// 回答 `Mount`。带上 `socket`，客户端之后直连它。
     MountAdded {
@@ -153,7 +159,13 @@ mod tests {
         let spec = MountSpec::new(BackendId::Sftp)
             .with("host", "nas")
             .with("user", "alice");
-        let f = ControlFrame::new(ReqId::new(3), ControlBody::Mount { spec: spec.clone() });
+        let f = ControlFrame::new(
+            ReqId::new(3),
+            ControlBody::Mount {
+                spec: spec.clone(),
+                credentials: BTreeMap::new(),
+            },
+        );
         let line = f.encode();
         assert!(!line.contains('\n'), "一行一帧，不能带换行");
         assert_eq!(ControlFrame::decode(&line).unwrap(), f);

@@ -140,19 +140,30 @@ fn mount_spawns_a_worker_and_the_client_talks_to_it_directly() {
     }
 
     // 3) 挂载：vfsd 拉起 worker，把 socket 交给我们
-    let (id, socket, caps) =
-        match ctl.call(ReqId::new(3), ControlBody::Mount { spec: local_spec() }) {
-            ControlBody::MountAdded {
-                id, socket, caps, ..
-            } => (id, socket, caps),
-            other => panic!("期望 MountAdded，得到 {other:?}"),
-        };
+    let (id, socket, caps) = match ctl.call(
+        ReqId::new(3),
+        ControlBody::Mount {
+            spec: local_spec(),
+            credentials: Default::default(),
+        },
+    ) {
+        ControlBody::MountAdded {
+            id, socket, caps, ..
+        } => (id, socket, caps),
+        other => panic!("期望 MountAdded，得到 {other:?}"),
+    };
     assert_eq!(id, MountId::from_raw(1));
     assert!(socket.exists(), "worker 的 socket 该已经建好");
     assert!(caps.seek.can_seek(), "能力必须随 MountAdded 一起回来");
 
     // 4) 同一个 spec 再挂一次：复用，不重复 spawn
-    match ctl.call(ReqId::new(4), ControlBody::Mount { spec: local_spec() }) {
+    match ctl.call(
+        ReqId::new(4),
+        ControlBody::Mount {
+            spec: local_spec(),
+            credentials: Default::default(),
+        },
+    ) {
         ControlBody::MountAdded { id: again, .. } => assert_eq!(again, id),
         other => panic!("期望 MountAdded，得到 {other:?}"),
     }
@@ -227,7 +238,13 @@ fn mount_spawns_a_worker_and_the_client_talks_to_it_directly() {
 fn mount_table_survives_and_unmount_is_idempotent_in_effect() {
     let env = Env::start();
     let mut ctl = env.control();
-    let id = match ctl.call(ReqId::new(1), ControlBody::Mount { spec: local_spec() }) {
+    let id = match ctl.call(
+        ReqId::new(1),
+        ControlBody::Mount {
+            spec: local_spec(),
+            credentials: Default::default(),
+        },
+    ) {
         ControlBody::MountAdded { id, .. } => id,
         other => panic!("期望 MountAdded，得到 {other:?}"),
     };
@@ -241,7 +258,13 @@ fn mount_table_survives_and_unmount_is_idempotent_in_effect() {
     }
 
     // 再挂一次拿到同一个 id（书签/历史重开同一个连接）
-    match ctl.call(ReqId::new(3), ControlBody::Mount { spec: local_spec() }) {
+    match ctl.call(
+        ReqId::new(3),
+        ControlBody::Mount {
+            spec: local_spec(),
+            credentials: Default::default(),
+        },
+    ) {
         ControlBody::MountAdded { id: same, .. } => assert_eq!(same, id),
         other => panic!("期望 MountAdded，得到 {other:?}"),
     }
@@ -254,7 +277,13 @@ fn mount_table_survives_and_unmount_is_idempotent_in_effect() {
             force: false,
         },
     );
-    match ctl.call(ReqId::new(5), ControlBody::Mount { spec: local_spec() }) {
+    match ctl.call(
+        ReqId::new(5),
+        ControlBody::Mount {
+            spec: local_spec(),
+            credentials: Default::default(),
+        },
+    ) {
         ControlBody::MountAdded { id: fresh, .. } => assert_ne!(fresh, id),
         other => panic!("期望 MountAdded，得到 {other:?}"),
     }
@@ -266,10 +295,19 @@ fn unknown_backend_and_eject_are_refused_clearly() {
     let mut ctl = env.control();
 
     let spec = MountSpec::new(BackendId::Sftp).with("host", "nas");
-    match ctl.call(ReqId::new(1), ControlBody::Mount { spec }) {
+    // 这个测试给 vfsd 传了 `--worker <local>`，所以 sftp 会真的去 spawn 它；
+    // vfsd 必须在握手时发现"worker 说自己是 local"，而不是把本地文件系统
+    // 冒充成 sftp 交出去。
+    match ctl.call(
+        ReqId::new(1),
+        ControlBody::Mount {
+            spec,
+            credentials: Default::default(),
+        },
+    ) {
         ControlBody::Error { error } => {
-            assert_eq!(error.kind, mojia_vfs_proto::ErrorKind::NotSupported);
-            assert!(error.message.contains("sftp"), "{}", error.message);
+            assert_eq!(error.kind, mojia_vfs_proto::ErrorKind::Other);
+            assert!(error.message.contains("后端"), "{}", error.message);
         }
         other => panic!("期望 Error，得到 {other:?}"),
     }

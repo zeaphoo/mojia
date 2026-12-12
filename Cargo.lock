@@ -2351,6 +2351,7 @@ dependencies = [
  "libc",
  "mojia-vfs-backend",
  "mojia-vfs-proto",
+ "serde_json",
  "tokio",
 ]
 

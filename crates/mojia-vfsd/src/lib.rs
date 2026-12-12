@@ -17,8 +17,12 @@
 //! 所以启动时：能连上已有 socket → 直接退出（0）；连不上 → 清掉死文件再 bind。
 //! bind 之后还要确认"路径上的 inode 就是我"——两个实例同时抢时，输的那个自己退出。
 
+use std::collections::BTreeMap;
 use std::io;
+use std::io::Write;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -36,8 +40,8 @@ const READY_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct Daemon {
     dir: PathBuf,
-    /// worker 可执行文件。默认是 `vfsd` 的同级目录（安装后与 cargo test 都成立）。
-    worker: PathBuf,
+    /// `--worker` 覆盖：给了就所有后端都用它（测试/非常规安装）。
+    worker: Option<PathBuf>,
     state: Mutex<State>,
 }
 
@@ -69,7 +73,7 @@ impl Daemon {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
-            worker: worker_path("mojia-vfsd-local"),
+            worker: None,
             state: Mutex::new(State {
                 next_id: 0,
                 mounts: Vec::new(),
@@ -79,8 +83,20 @@ impl Daemon {
 
     /// 覆盖 worker 路径（测试/非常规安装）。
     pub fn with_worker(mut self, path: impl Into<PathBuf>) -> Self {
-        self.worker = path.into();
+        self.worker = Some(path.into());
         self
+    }
+
+    /// 后端 → worker 可执行文件。
+    ///
+    /// 约定：`local` 用 `mojia-vfsd-local`，其余用 `mojia-vfsd-<backend>`
+    /// （`mojia-vfsd-sftp`、`mojia-vfsd-smb` …）。这样加一个后端只需要加一个 crate，
+    /// `vfsd` 不认识任何后端细节（`docs/25` §8.1）。
+    fn worker_for(&self, backend: &BackendId) -> PathBuf {
+        if let Some(worker) = &self.worker {
+            return worker.clone();
+        }
+        worker_path(&format!("mojia-vfsd-{backend}"))
     }
 
     pub fn socket_path(&self) -> PathBuf {
@@ -184,7 +200,8 @@ impl Daemon {
                     entries: st.mounts.iter().map(Mount::entry).collect(),
                 })
             }
-            ControlBody::Mount { spec } => match self.mount(&spec).await {
+            ControlBody::Mount { spec, credentials } => match self.mount(&spec, &credentials).await
+            {
                 Ok(entry) => reply(ControlBody::MountAdded {
                     id: entry.id,
                     spec: entry.spec,
@@ -211,25 +228,29 @@ impl Daemon {
     }
 
     /// 有就复用，没有就 spawn。**幂等**：同一 spec 并发 `Mount` 只起一个 worker。
-    async fn mount(&self, spec: &MountSpec) -> Result<MountEntry, Error> {
+    async fn mount(
+        &self,
+        spec: &MountSpec,
+        credentials: &BTreeMap<String, String>,
+    ) -> Result<MountEntry, Error> {
         let mut st = self.state.lock().await;
 
         if let Some(m) = st.mounts.iter().find(|m| spec.matches(&m.spec)) {
             return Ok(m.entry());
         }
-        if spec.backend != BackendId::Local {
-            return Err(Error::new(
-                ErrorKind::NotSupported,
-                format!("V1 只有 local worker，没有 {} 后端", spec.backend),
-            ));
-        }
+        let worker = self.worker_for(&spec.backend);
 
         st.next_id += 1;
         let id = MountId::from_raw(st.next_id);
         let socket = self.dir.join(format!("{id}.sock"));
         let _ = std::fs::remove_file(&socket);
 
-        let mut child = Command::new(&self.worker)
+        // 凭据走一条匿名管道（fd 3）：不进 argv（`/proc/<pid>/cmdline` 人人可读），
+        // 也不进环境变量（子进程会继承给它的子进程）。
+        let (mut cred_writer, cred_reader) = pipe()?;
+        let reader_fd = cred_reader.as_raw_fd();
+        let mut command = Command::new(&worker);
+        command
             .arg("--socket")
             .arg(&socket)
             .arg("--mount")
@@ -237,15 +258,32 @@ impl Daemon {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| {
-                Error::new(
-                    ErrorKind::Io,
-                    format!("起不了 worker {}：{e}", self.worker.display()),
-                )
-            })?;
+            .env("MOJIA_VFS_CREDENTIALS_FD", "3");
+        // SAFETY: `dup2` 是 async-signal-safe 的；`reader_fd` 在 exec 前一直有效。
+        unsafe {
+            command.pre_exec(move || {
+                if libc::dup2(reader_fd, 3) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn().map_err(|e| {
+            Error::new(
+                ErrorKind::Io,
+                format!("起不了 worker {}：{e}", worker.display()),
+            )
+        })?;
 
-        let caps = match probe(&socket, id, READY_TIMEOUT).await {
+        // 凭据写进管道后立刻关闭：worker 读一次就够，不需要长期通道。
+        {
+            let payload = serde_json::to_vec(credentials).unwrap_or_else(|_| b"{}".to_vec());
+            let _ = cred_writer.write_all(&payload);
+            let _ = cred_writer.flush();
+        }
+        drop(cred_writer);
+
+        let caps = match probe(&socket, id, spec, READY_TIMEOUT).await {
             Ok(caps) => caps,
             Err(e) => {
                 terminate(&mut child);
@@ -304,7 +342,12 @@ impl Drop for Daemon {
 ///
 /// 顺带验证"worker 说的 mount id 就是我要的那个"——`vfsd` 与 worker 的编号不一致
 /// 会让客户端把句柄发到错误的进程。
-async fn probe(socket: &Path, expect: MountId, timeout: Duration) -> Result<Caps, Error> {
+async fn probe(
+    socket: &Path,
+    expect: MountId,
+    spec: &MountSpec,
+    timeout: Duration,
+) -> Result<Caps, Error> {
     let deadline = Instant::now() + timeout;
     let stream = loop {
         match UnixStream::connect(socket).await {
@@ -349,11 +392,28 @@ async fn probe(socket: &Path, expect: MountId, timeout: Duration) -> Result<Caps
         buf.extend_from_slice(&chunk[..n]);
         match Frame::decode(&buf) {
             Ok(Some((frame, _))) => match frame.message {
-                Message::HelloReply { caps, mount, .. } => {
+                Message::HelloReply {
+                    caps,
+                    mount,
+                    spec: worker_spec,
+                    ..
+                } => {
                     if mount != expect {
                         return Err(Error::new(
                             ErrorKind::Other,
                             format!("worker 的 mount id 是 {mount}，要的是 {expect}"),
+                        ));
+                    }
+                    // worker 报告的后端必须就是请求的那个：`--worker` 覆盖、
+                    // 装错二进制、或客户端发错 spec，都会在这里被拦下，
+                    // 而不是让一个"本地 worker"去冒充 sftp。
+                    if worker_spec.backend != spec.backend {
+                        return Err(Error::new(
+                            ErrorKind::Other,
+                            format!(
+                                "worker 的后端是 {}，要的是 {}",
+                                worker_spec.backend, spec.backend
+                            ),
                         ));
                     }
                     return Ok(caps);
@@ -370,6 +430,17 @@ async fn probe(socket: &Path, expect: MountId, timeout: Duration) -> Result<Caps
             Err(e) => return Err(Error::new(ErrorKind::Other, e.to_string())),
         }
     }
+}
+
+/// 一条匿名管道：读端给 worker（fd 3），写端留给 `vfsd`。
+fn pipe() -> std::io::Result<(std::fs::File, OwnedFd)> {
+    let mut fds = [0i32; 2];
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let reader = unsafe { OwnedFd::from_raw_fd(fds[0]) };
+    let writer = unsafe { std::fs::File::from_raw_fd(fds[1]) };
+    Ok((writer, reader))
 }
 
 /// 先礼后兵：SIGTERM，两秒不走就 SIGKILL，最后 `wait` 收尸（不留僵尸）。

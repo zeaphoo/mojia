@@ -111,13 +111,27 @@ impl Client {
     ///
     /// 能力在连接时随 `Hello` 拿到，所以**枚举之前**调用方就知道这个挂载支不支持写。
     pub fn mount(&self, spec: MountSpec) -> Result<Arc<Mounted>, Error> {
+        self.mount_with(spec, std::collections::BTreeMap::new())
+    }
+
+    /// 带凭据挂载（sftp/smb 这类需要登录的后端）。
+    ///
+    /// 凭据由**调用方**收集（弹窗在应用进程里，`docs/25` §5.2），这里只负责转交。
+    pub fn mount_with(
+        &self,
+        spec: MountSpec,
+        credentials: std::collections::BTreeMap<String, String>,
+    ) -> Result<Arc<Mounted>, Error> {
         let key = spec.stable_key();
         if let Some(m) = self.inner.mounts.lock().unwrap().get(&key) {
             return Ok(m.clone());
         }
 
         self.ensure_daemon()?;
-        let body = self.control(ControlBody::Mount { spec: spec.clone() })?;
+        let body = self.control(ControlBody::Mount {
+            spec: spec.clone(),
+            credentials,
+        })?;
         let (id, spec, caps, socket) = match body {
             ControlBody::MountAdded {
                 id,
