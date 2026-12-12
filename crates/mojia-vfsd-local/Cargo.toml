@@ -1,0 +1,22 @@
+[package]
+name = "mojia-vfsd-local"
+version.workspace = true
+edition.workspace = true
+license = "Apache-2.0"
+description = "mojia-vfs 的本地后端 worker：和 sftp/smb 同等的一个后端，不是特例"
+
+[lib]
+name = "mojia_vfsd_local"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mojia-vfsd-local"
+path = "src/main.rs"
+
+[dependencies]
+mojia-vfs-proto = { path = "../mojia-vfs-proto" }
+mojia-vfs-backend = { path = "../mojia-vfs-backend" }
+async-trait = "0.1"
+libc = { workspace = true }
+notify = { workspace = true }
+tokio = { workspace = true }
