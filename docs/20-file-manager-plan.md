@@ -39,7 +39,7 @@
 |---|---|---|
 | UI 工具包 | **GTK4 4.14+，手写 CSS** | 与 `mojia-shell` / `mojia-terminal` 同版本：`gtk4 0.11.5`（`features = ["v4_14"]`）、`glib/gio 0.22.11`；本机 `pkg-config gtk4` = **4.14.2** |
 | libadwaita | **不用**（沿用 `docs/19` §2 的决定） | 本机只有 `libadwaita-1.so.0` 运行库，**没有 `.pc` / 头文件**；用就得再编一个系统依赖。Nautilus 46 本身也重度使用 GTK 原生控件 + 自绘，抄它不需要 Adw |
-| 文件系统层 | **`gio`（GIO），且只在 `mojia-files-core` 里声明**；不用 `std::fs` + `notify` | 一次 `GFileInfo` 就带齐 name/size/mtime/content-type/icon；`GFileMonitor` 已处理重命名折叠、溢出、挂载点；回收站、挂载、`GAppInfo` 全在同一套 API 里。分层见 §4.1，纪律见 §4.6 |
+| 文件系统层 | **`mojia-vfs`（自研），见 [`docs/25-vfs-plan.md`](25-vfs-plan.md)**；`gio` 不再承担文件系统语义（C1 起迁移） | 初版曾定 `gio`（理由见 §2.1/§2.4）；该决定已由 `docs/25` 反转——mojia 有自己的文件管理器与桌面，不需要寄生 GIO/gvfs。分层见 §4.1 与 docs/25 §8.1，纪律见 §4.6 与 docs/25 §8.4 |
 | 视图控件 | **`GtkGridView`（图标）+ `GtkColumnView`（列表）**，共用同一个 `gio::ListStore` | 虚拟化、复用、无障碍、键盘导航全部免费；**不**用 `GtkFixed`/自绘（那是 2000 行起） |
 | 排序/过滤 | `GtkSortListModel` + `GtkFilterListModel` + 自定义 `GtkSorter`/`GtkFilter` | 排序规则（目录优先、自然序、locale 折叠）在 core 里算 key，GTK 只负责比较 |
 | 图标 | `GtkIconTheme`（主题图标）+ `GdkPixbuf`（缩略图） | `gtk::gdk_pixbuf` 已被 gtk4 crate re-export，**无需新增依赖** |
@@ -51,6 +51,10 @@
 `serde`（已有 workspace）。其余靠 `gtk4` / `gio` / `glib` —— 这就是"可移植"的全部含义。
 
 ### 2.1 为什么 gio 而不是 `std::fs` + `notify`
+
+> 本节是**初版选型记录**，保留以便对照。文件系统层现由 [`docs/25-vfs-plan.md`](25-vfs-plan.md)
+> 接手（`mojia-vfs`）；本节列出的"GIO 白送的东西"哪些归 VFS、哪些归其它组件，
+> 见 docs/25 §1.2 与 §7。
 
 | 需求 | `std::fs` + `notify` | `gio` |
 |---|---|---|
@@ -116,9 +120,17 @@
 `freedesktop-icons` + `zbus`，代价是**放弃远程挂载**（只做本地）。我们两条都不想要：
 既要远程（gvfs 白送），又不想写一个。
 
-**所以定调**：文件系统语义继续走 `gio`（对我们是零新增依赖——`gtk4 → gdk4 → gio 0.22` 已传入）；
+**初版定调**：文件系统语义继续走 `gio`（对我们是零新增依赖——`gtk4 → gdk4 → gio 0.22` 已传入）；
 **但 `FileManager1` 的 D-Bus 服务端用 `zbus` 而不是 `gio::DBus`**（仓库已统一 zbus，
 见 `mojia-comp` / `mojia-shell`），这样也不用在 GTK 主循环里养一个 `GDBusConnection`。
+
+> **反转记录（2026-12，见 [`docs/25-vfs-plan.md`](25-vfs-plan.md)）**：本节上面两条论证的前提是
+> "文件管理器寄生在别人的生态里"——抄 Nautilus、复用 `GTK FileDialog`、远程能力靠 gvfs 白送。
+> mojia 演进成"自己的桌面 + 自己的文件管理器 + 自己的发行版"之后，前提不再成立：
+> 要替换的是 **mojia 自己用的那层**，不是系统里给 Nautilus 用的 gvfs。于是
+> "等于重写 gvfs"实际只剩 **URI 规范 + 后端 + 操作引擎**，而操作引擎（`ops/*`）已经写完且是纯逻辑。
+> 结论：文件系统语义迁到 `mojia-vfs`（客户端 crate + 每挂载一个 worker），
+> `gio` 只保留 GTK 界面契约（`Settings`/`Action`/`Menu`/`FileDialog`，白名单见 docs/25 §8.4）。
 
 ### 2.5 "独立运行"到底依赖什么
 
@@ -221,6 +233,10 @@ app 只留 §4.6 的四个白名单点。
 ## 4. 架构
 
 ### 4.1 crate 划分：**gio 只在 core**
+
+> **docs/25 落地后的边界**：`gio` 不再是文件系统层，只剩 GTK 界面契约
+> （`Settings`/`Action`/`Menu`/`FileDialog`）；文件系统语义在 `mojia-vfs`。
+> 新的 crate 表与检查门见 docs/25 §8.1 / §8.4，本节保留为 C1 之前的状态。
 
 | crate | Cargo 依赖 | 许可 | 职责 |
 |---|---|---|---|
