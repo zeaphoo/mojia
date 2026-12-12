@@ -309,7 +309,10 @@ impl Backend for SftpBackend {
         // 起两个泵把字节搬进搬出，客户端拿到其中一端。
         let (local, worker_end) = std::os::unix::net::UnixStream::pair()
             .map_err(|error| Error::new(ErrorKind::Io, error.to_string()))?;
-        let local = tokio::net::UnixStream::from_std(local)
+        // 交给客户端的那一端**保持阻塞**（客户端当成普通文件读写）；
+        // worker 这一端必须非阻塞，tokio 只接受非阻塞 fd。
+        worker_end
+            .set_nonblocking(true)
             .map_err(|error| Error::new(ErrorKind::Io, error.to_string()))?;
         let worker_end = tokio::net::UnixStream::from_std(worker_end)
             .map_err(|error| Error::new(ErrorKind::Io, error.to_string()))?;
@@ -361,11 +364,7 @@ impl Backend for SftpBackend {
             Handle::new(handle),
             rights,
             info,
-            std::os::fd::OwnedFd::from(
-                local
-                    .into_std()
-                    .map_err(|error| Error::new(ErrorKind::Io, error.to_string()))?,
-            ),
+            std::os::fd::OwnedFd::from(local),
         ))
     }
 
