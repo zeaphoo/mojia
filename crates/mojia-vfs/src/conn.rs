@@ -27,7 +27,7 @@ use mojia_vfs_proto::{
 use tokio::io::unix::AsyncFd;
 use tokio::sync::mpsc as tmpsc;
 
-use crate::listing::{Listing, ListingEvent};
+use crate::listing::{Listing, ListingEvent, Transfer, TransferEvent};
 
 /// 一次性请求的默认等待上限。远程后端慢起来真的会慢，但"永远等"更糟。
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -41,6 +41,7 @@ pub(crate) struct Reply {
 pub(crate) enum Pending {
     One(Sender<Reply>),
     Stream(Sender<ListingEvent>),
+    Transfer(Sender<TransferEvent>),
 }
 
 struct Out {
@@ -271,6 +272,17 @@ impl Conn {
         Ok(Listing::new(self.clone(), rx, req))
     }
 
+    pub(crate) fn start_transfer(
+        self: &Arc<Self>,
+        plan: mojia_vfs_proto::TransferPlan,
+    ) -> Result<Transfer, Error> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let req = self.next_req();
+        self.register(req, Pending::Transfer(tx));
+        self.fire_req(req, Message::Transfer { plan });
+        Ok(Transfer::new(self.clone(), rx, req))
+    }
+
     pub(crate) fn watch(&self, path: &VfsPath, recursive: bool) -> Result<Receiver<Event>, Error> {
         let (tx, rx) = std::sync::mpsc::channel();
         self.watches.lock().unwrap().push((path.clone(), tx));
@@ -317,6 +329,29 @@ impl Conn {
                     message: frame.message,
                     fds,
                 });
+            }
+            Some(Pending::Transfer(tx)) => {
+                let done = match &frame.message {
+                    Message::Progress { progress } => {
+                        let _ = tx.send(TransferEvent::Progress(progress.clone()));
+                        false
+                    }
+                    Message::Done { report } => {
+                        let _ = tx.send(TransferEvent::Done(report.clone()));
+                        true
+                    }
+                    Message::Fail { error } => {
+                        let _ = tx.send(TransferEvent::Failed(error.clone()));
+                        true
+                    }
+                    _ => false,
+                };
+                if !done {
+                    self.pending
+                        .lock()
+                        .unwrap()
+                        .insert(frame.req.raw(), Pending::Transfer(tx));
+                }
             }
             Some(Pending::Stream(tx)) => {
                 let done = match &frame.message {

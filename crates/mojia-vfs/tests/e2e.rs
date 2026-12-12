@@ -9,7 +9,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use mojia_vfs::{collect, Client, ListingEvent, OpenMode, WaitError};
+use mojia_vfs::{
+    collect, Client, ConflictPolicy, ListingEvent, Location, MountId, OpenMode, TransferEvent,
+    TransferItem, TransferMode, TransferOutcome, TransferPlan, WaitError,
+};
 use mojia_vfs_proto::{AttrSet, EntryKind, ErrorKind, Event, VfsPath};
 
 /// 集成测试拿不到别的 crate 的 `CARGO_BIN_EXE_*`，所以自己编一次。
@@ -98,7 +101,7 @@ fn resolve_mounts_and_reports_caps_before_any_listing() {
     // 能力在枚举之前就到手（docs/25 §5.4）
     assert!(mounted.caps().seek.can_seek());
     assert!(mounted.caps().watch.is_supported());
-    assert!(!mounted
+    assert!(mounted
         .caps()
         .write
         .contains(mojia_vfs_proto::WriteCaps::TRASH));
@@ -193,11 +196,12 @@ fn mutate_roundtrip() {
         Some("b.txt")
     );
 
-    // 回收站还没实现：能力里就是 false，调用明确回 NotSupported
-    assert_eq!(
-        mounted.trash(&[f.vp("dir/b.txt")]).unwrap_err().kind,
-        ErrorKind::NotSupported
-    );
+    // 回收站本身在 backend 的测试里验（那里把 XDG_DATA_HOME 指到临时目录，
+    // 免得往真实用户的回收站里塞东西）；这里只确认能力位对得上
+    assert!(mounted
+        .caps()
+        .write
+        .contains(mojia_vfs_proto::WriteCaps::TRASH));
 
     mounted.delete(&f.vp("dir/b.txt")).unwrap();
     mounted.delete(&f.vp("dir/link")).unwrap();
@@ -292,5 +296,127 @@ fn mounts_snapshot_and_unmount() {
 #[test]
 fn listing_events_are_public() {
     fn takes(_: ListingEvent) {}
+    let _ = takes;
+}
+
+#[test]
+fn transfer_copies_and_moves_through_the_client() {
+    let f = Fixture::new();
+    std::fs::create_dir_all(f.data()).unwrap();
+    std::fs::write(f.data().join("a.txt"), b"payload").unwrap();
+    std::fs::create_dir(f.data().join("dir")).unwrap();
+    std::fs::write(f.data().join("dir/inner.txt"), b"inner").unwrap();
+
+    let (mounted, _) = f.client.resolve(f.data().to_str().unwrap()).unwrap();
+    let loc = |rel: &str| Location::new(mounted.id(), f.vp(rel));
+
+    let plan = TransferPlan {
+        items: vec![
+            TransferItem {
+                from: loc("a.txt"),
+                to: loc("copy.txt"),
+            },
+            TransferItem {
+                from: loc("dir"),
+                to: loc("dir-copy"),
+            },
+        ],
+        mode: TransferMode::Copy,
+        on_conflict: ConflictPolicy::Skip,
+    };
+    let mut transfer = mounted.transfer(plan).unwrap();
+    // 进度是契约：至少能收到一条，然后才是 Done
+    let mut saw_progress = false;
+    loop {
+        match transfer.recv_timeout(Duration::from_secs(5)) {
+            Ok(TransferEvent::Progress(_)) => saw_progress = true,
+            Ok(TransferEvent::Done(report)) => {
+                assert!(report.is_all_ok());
+                assert_eq!(report.items.len(), 2);
+                break;
+            }
+            Ok(TransferEvent::Failed(e)) => panic!("传输失败：{e}"),
+            Err(WaitError::Timeout) => panic!("5 秒还没结束"),
+            Err(WaitError::Closed) => panic!("连接断了"),
+        }
+    }
+    assert!(saw_progress, "长操作必须有进度（docs/25 §3 C6 规则 5）");
+    assert_eq!(
+        std::fs::read_to_string(f.data().join("copy.txt")).unwrap(),
+        "payload"
+    );
+    assert_eq!(
+        std::fs::read_to_string(f.data().join("dir-copy/inner.txt")).unwrap(),
+        "inner"
+    );
+
+    // 移动：源消失，身份不变
+    let before = mounted.query(&f.vp("copy.txt"), AttrSet::BASIC).unwrap();
+    let plan = TransferPlan {
+        items: vec![TransferItem {
+            from: loc("copy.txt"),
+            to: loc("moved.txt"),
+        }],
+        mode: TransferMode::Move,
+        on_conflict: ConflictPolicy::Skip,
+    };
+    let report = mounted.transfer(plan).unwrap().finish().unwrap();
+    assert!(matches!(report.items[0], TransferOutcome::Done { .. }));
+    assert!(!f.data().join("copy.txt").exists());
+    let after = mounted.query(&f.vp("moved.txt"), AttrSet::BASIC).unwrap();
+    assert_eq!(before.id, after.id, "移动不换身份");
+}
+
+#[test]
+fn transfer_conflict_rename_lands_on_a_free_name() {
+    let f = Fixture::new();
+    std::fs::create_dir_all(f.data()).unwrap();
+    std::fs::write(f.data().join("src.txt"), b"new").unwrap();
+    std::fs::write(f.data().join("dst.txt"), b"old").unwrap();
+    let (mounted, _) = f.client.resolve(f.data().to_str().unwrap()).unwrap();
+
+    let plan = TransferPlan {
+        items: vec![TransferItem {
+            from: Location::new(mounted.id(), f.vp("src.txt")),
+            to: Location::new(mounted.id(), f.vp("dst.txt")),
+        }],
+        mode: TransferMode::Copy,
+        on_conflict: ConflictPolicy::Rename,
+    };
+    let report = mounted.transfer(plan).unwrap().finish().unwrap();
+    match &report.items[0] {
+        TransferOutcome::Done { to, .. } => assert_eq!(to.path.name(), Some("dst (1).txt")),
+        other => panic!("期望 Done，得到 {other:?}"),
+    }
+    assert_eq!(
+        std::fs::read_to_string(f.data().join("dst.txt")).unwrap(),
+        "old"
+    );
+}
+
+#[test]
+fn transfer_ask_is_refused_with_a_clear_reason() {
+    let f = Fixture::new();
+    std::fs::create_dir_all(f.data()).unwrap();
+    std::fs::write(f.data().join("a"), b"1").unwrap();
+    let (mounted, _) = f.client.resolve(f.data().to_str().unwrap()).unwrap();
+
+    let plan = TransferPlan {
+        items: vec![TransferItem {
+            from: Location::new(mounted.id(), f.vp("a")),
+            to: Location::new(mounted.id(), f.vp("b")),
+        }],
+        mode: TransferMode::Copy,
+        on_conflict: ConflictPolicy::Ask,
+    };
+    let err = mounted.transfer(plan).unwrap().finish().unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NotSupported);
+    assert!(err.message.contains("Ask"), "{}", err.message);
+}
+
+/// `Location`/`MountId` 在公开 API 里，别被重构悄悄删掉。
+#[test]
+fn location_types_are_public() {
+    fn takes(_: Location, _: MountId) {}
     let _ = takes;
 }

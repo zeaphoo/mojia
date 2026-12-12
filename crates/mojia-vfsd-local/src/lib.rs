@@ -19,9 +19,9 @@
 //! - **非 UTF-8 文件名**在 V1 不可见：`VfsPath` 是 UTF-8 字符串，而 Linux 文件名是
 //!   字节串。这里选择**跳过**而不是 lossy 转换——lossy 会把两个不同的名字映射成
 //!   同一个路径，然后对错误的文件执行操作。
-//! - `transfer` 还没实现（`Caps.transfer` 全 false）：同 mount 的复制/移动要么走
-//!   服务端语义、要么按 8 条规则做原子写，不该在"先跑起来"的阶段草率糊一个。
-//! - `trash` 还没实现（`WriteCaps::TRASH` 为 false）：接 `trash` crate 时一起做。
+//! - 复制不保留 mtime/ACL（`std::fs::copy` 只带权限位）；要保留得引 `filetime`。
+//! - 递归复制是**同步阻塞**的（在 worker 的 async 任务里直接 `std::fs`）。
+//!   大目录会占住一个 runtime 线程——`docs/25` §11 R8 的背压问题一起解决。
 
 use std::collections::HashMap;
 use std::fs;
@@ -36,8 +36,9 @@ use async_trait::async_trait;
 use mojia_vfs_backend::{Backend, Ctx, EventSink, Opening};
 use mojia_vfs_proto::{
     AttrSet, AuthCaps, Caps, EntryKind, Error, ErrorKind, Event, FileId, FileInfo, Handle, Limits,
-    LinkCaps, MountSpec, MutateOp, OpenMode, Perms, Progress, Rights, SeekCaps, Sink, Summary,
-    Timestamp, TransferPlan, TransferReport, VfsPath, WatchCaps, WriteCaps,
+    LinkCaps, Location, MountSpec, MutateOp, OpenMode, Perms, Progress, Rights, SeekCaps, Sink,
+    Summary, Timestamp, TransferMode, TransferOutcome, TransferPlan, TransferReport, VfsPath,
+    WatchCaps, WriteCaps,
 };
 use notify::Watcher;
 
@@ -81,13 +82,19 @@ impl LocalBackend {
                 write: WriteCaps::CREATE
                     | WriteCaps::RENAME
                     | WriteCaps::DELETE
+                    | WriteCaps::TRASH
                     | WriteCaps::SYMLINK
                     | WriteCaps::ATOMIC_RENAME,
                 seek: SeekCaps::Random,
                 append: true,
                 truncate: true,
                 watch: WatchCaps::Ids,
-                transfer: Default::default(),
+                // 本地没有"服务端"：rename 是 O(1) 的元数据操作（算服务端移动），
+                // copy 必然要读+写。
+                transfer: mojia_vfs_proto::TransferCaps {
+                    server_side_copy: false,
+                    server_side_move: true,
+                },
                 writeback: mojia_vfs_proto::WritebackCaps::None,
                 links: LinkCaps::SYMLINK | LinkCaps::HARDLINK,
                 limits: Limits {
@@ -347,10 +354,16 @@ impl Backend for LocalBackend {
                 self.inner.ids.lock().unwrap().remove(&os);
                 Ok(())
             }
-            MutateOp::Trash { .. } => Err(Error::new(
-                ErrorKind::NotSupported,
-                "本地回收站还没接上（Caps.write.TRASH 为 false）",
-            )),
+            MutateOp::Trash { paths } => {
+                // freedesktop 规范由 `trash` crate 实现（纯 Rust，不走 gio）
+                let os: Vec<PathBuf> = paths.iter().map(Self::os).collect();
+                for p in &os {
+                    cx.check()?;
+                    trash::delete(p).map_err(|e| Error::new(ErrorKind::Io, e.to_string()))?;
+                    self.inner.ids.lock().unwrap().remove(p);
+                }
+                Ok(())
+            }
             MutateOp::Symlink { target, path } => {
                 let os = Self::os(&path);
                 std::os::unix::fs::symlink(&target, &os).map_err(|e| io_error(&os, &e))
@@ -360,14 +373,77 @@ impl Backend for LocalBackend {
 
     async fn transfer(
         &self,
-        _plan: &TransferPlan,
-        _sink: &mut dyn Sink,
-        _cx: &Ctx,
+        plan: &TransferPlan,
+        sink: &mut dyn Sink,
+        cx: &Ctx,
     ) -> Result<TransferReport, Error> {
-        Err(Error::new(
-            ErrorKind::NotSupported,
-            "本地后端的 transfer 还没实现（Caps.transfer 全 false）",
-        ))
+        // 后端没有"问用户"的能力：Ask 必须由客户端先展开成 Skip/Rename/Overwrite
+        if plan.on_conflict == mojia_vfs_proto::ConflictPolicy::Ask {
+            return Err(Error::new(
+                ErrorKind::NotSupported,
+                "ConflictPolicy::Ask 要客户端先展开成具体策略",
+            ));
+        }
+
+        let total = plan.items.len() as u64;
+        let mut report = TransferReport::default();
+        for (i, item) in plan.items.iter().enumerate() {
+            // 取消之后不再开始新条目；剩下的**如实**记成 Cancelled，
+            // 而不是让调用方以为"整批都没做"
+            if let Err(e) = cx.check() {
+                report.items.push(TransferOutcome::Failed(e));
+                continue;
+            }
+
+            let from = Self::os(&item.from.path);
+            let to = Self::os(&item.to.path);
+            sink.progress(Progress {
+                done: i as u64,
+                total: Some(total),
+                current: Some(item.from.path.clone()),
+            });
+
+            let outcome = match resolve_target(&to, plan.on_conflict) {
+                Ok(None) => TransferOutcome::Skipped,
+                Ok(Some(target)) => {
+                    let r = match plan.mode {
+                        TransferMode::Move => move_path(&from, &target, cx),
+                        TransferMode::Copy => copy_path(&from, &target, cx),
+                    };
+                    match r {
+                        Ok(bytes) => {
+                            // 身份跟着走：移动后旧路径的缓存要清掉，新路径记上新 id
+                            if plan.mode == TransferMode::Move {
+                                let id = self.recall(&from);
+                                self.inner.ids.lock().unwrap().remove(&from);
+                                if let Some(id) = id {
+                                    self.remember(&target, id);
+                                }
+                            } else if let Ok(md) = fs::symlink_metadata(&target) {
+                                self.remember(&target, FileId::from_dev_ino(md.dev(), md.ino()));
+                            }
+                            TransferOutcome::Done {
+                                to: Location::new(
+                                    item.to.mount,
+                                    to_vfs_path(&target).unwrap_or_else(|| item.to.path.clone()),
+                                ),
+                                bytes,
+                            }
+                        }
+                        Err(e) => TransferOutcome::Failed(e),
+                    }
+                }
+                Err(e) => TransferOutcome::Failed(e),
+            };
+            report.items.push(outcome);
+        }
+
+        sink.progress(Progress {
+            done: total,
+            total: Some(total),
+            current: None,
+        });
+        Ok(report)
     }
 
     async fn watch(
@@ -633,6 +709,149 @@ fn info_from_stat(st: &libc::stat, name: &str) -> FileInfo {
         icon: None,
         perms: perms_from_mode(st.st_mode),
         target: None,
+    }
+}
+
+// ── 复制/移动 ──────────────────────────────────────────────────────────────
+//
+// 规则来自 `docs/20` §6.1 的 8 条：先写临时名再原子改名、失败清理临时文件、
+// 逐条如实回报、全程可取消、符号链接不跟随。
+
+/// 目标已存在时按策略决定：`None` = 跳过，`Some(路径)` = 写到哪儿。
+fn resolve_target(
+    dst: &Path,
+    policy: mojia_vfs_proto::ConflictPolicy,
+) -> Result<Option<PathBuf>, Error> {
+    use mojia_vfs_proto::ConflictPolicy;
+    let exists = fs::symlink_metadata(dst).is_ok();
+    if !exists {
+        return Ok(Some(dst.to_path_buf()));
+    }
+    match policy {
+        ConflictPolicy::Skip => Ok(None),
+        ConflictPolicy::Rename => Ok(Some(unique_name(dst))),
+        ConflictPolicy::Overwrite => Ok(Some(dst.to_path_buf())),
+        ConflictPolicy::Ask => Err(Error::new(ErrorKind::NotSupported, "Ask 不该走到后端")),
+    }
+}
+
+/// `a.txt` → `a (1).txt` → `a (2).txt` …（保留扩展名，和文件管理器一致）。
+fn unique_name(dst: &Path) -> PathBuf {
+    let parent = dst.parent().unwrap_or(Path::new("/"));
+    let stem = dst
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into());
+    let ext = dst
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    for n in 1..10_000 {
+        let candidate = parent.join(format!("{stem} ({n}){ext}"));
+        if fs::symlink_metadata(&candidate).is_err() {
+            return candidate;
+        }
+    }
+    parent.join(format!("{stem} (copy){ext}"))
+}
+
+fn remove_existing(dst: &Path) -> Result<(), Error> {
+    let md = match fs::symlink_metadata(dst) {
+        Ok(md) => md,
+        Err(_) => return Ok(()),
+    };
+    let r = if md.is_dir() {
+        fs::remove_dir_all(dst)
+    } else {
+        fs::remove_file(dst)
+    };
+    r.map_err(|e| io_error(dst, &e))
+}
+
+/// 复制（目录递归、符号链接原样复制）。返回写出的字节数。
+fn copy_path(src: &Path, dst: &Path, cx: &Ctx) -> Result<u64, Error> {
+    cx.check()?;
+    let md = fs::symlink_metadata(src).map_err(|e| io_error(src, &e))?;
+
+    // 符号链接：复制链接本身，**不跟随**（跟随会把目录树复制成另一棵树）
+    if md.file_type().is_symlink() {
+        let target = fs::read_link(src).map_err(|e| io_error(src, &e))?;
+        remove_existing(dst)?;
+        std::os::unix::fs::symlink(&target, dst).map_err(|e| io_error(dst, &e))?;
+        return Ok(0);
+    }
+
+    if md.is_dir() {
+        if let Ok(existing) = fs::symlink_metadata(dst) {
+            if !existing.is_dir() {
+                remove_existing(dst)?;
+            }
+        }
+        fs::create_dir_all(dst).map_err(|e| io_error(dst, &e))?;
+        let mut bytes = 0;
+        let entries = fs::read_dir(src).map_err(|e| io_error(src, &e))?;
+        for entry in entries {
+            cx.check()?;
+            let entry = entry.map_err(|e| io_error(src, &e))?;
+            bytes += copy_path(&entry.path(), &dst.join(entry.file_name()), cx)?;
+        }
+        return Ok(bytes);
+    }
+
+    copy_file_atomic(src, dst, cx)
+}
+
+/// 先写临时名再原子改名：中途失败/取消都不会留下"写了一半的目标文件"。
+fn copy_file_atomic(src: &Path, dst: &Path, cx: &Ctx) -> Result<u64, Error> {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let name = dst
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into());
+    let tmp = dst.with_file_name(format!(
+        ".{name}.mojia-tmp-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+
+    let r = (|| -> Result<u64, Error> {
+        let bytes = fs::copy(src, &tmp).map_err(|e| io_error(src, &e))?;
+        cx.check()?;
+        if let Ok(md) = fs::symlink_metadata(dst) {
+            if md.is_dir() {
+                remove_existing(dst)?;
+            }
+        }
+        fs::rename(&tmp, dst).map_err(|e| io_error(dst, &e))?;
+        Ok(bytes)
+    })();
+
+    if r.is_err() {
+        // 失败或取消：临时文件必须清掉
+        let _ = fs::remove_file(&tmp);
+    }
+    r
+}
+
+/// 移动：同设备就是 `rename(2)`（O(1)），跨设备退化成"复制成功后再删源"。
+fn move_path(src: &Path, dst: &Path, cx: &Ctx) -> Result<u64, Error> {
+    cx.check()?;
+    // 目标类型不一致时先清掉（目录盖文件、文件盖目录都不该发生）
+    if let (Ok(s), Ok(d)) = (fs::symlink_metadata(src), fs::symlink_metadata(dst)) {
+        if s.is_dir() != d.is_dir() {
+            remove_existing(dst)?;
+        }
+    }
+    match fs::rename(src, dst) {
+        Ok(()) => Ok(0),
+        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
+            let bytes = copy_path(src, dst, cx)?;
+            cx.check()?;
+            // 复制成功之后才删源：宁可留副本，也不能两边都没有
+            remove_existing(src)?;
+            Ok(bytes)
+        }
+        Err(e) => Err(io_error(dst, &e)),
     }
 }
 

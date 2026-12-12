@@ -19,4 +19,5 @@ mojia-vfs-backend = { path = "../mojia-vfs-backend" }
 async-trait = "0.1"
 libc = { workspace = true }
 notify = { workspace = true }
+trash = { workspace = true }
 tokio = { workspace = true }

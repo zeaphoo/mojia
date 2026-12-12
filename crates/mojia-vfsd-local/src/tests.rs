@@ -58,6 +58,7 @@ impl Drop for TempDir {
 #[derive(Default)]
 struct Collect {
     rows: Vec<FileInfo>,
+    progress: Vec<mojia_vfs_proto::Progress>,
     done: Option<Summary>,
     failed: Option<mojia_vfs_proto::Error>,
 }
@@ -66,7 +67,9 @@ impl Sink for Collect {
     fn rows(&mut self, rows: Vec<FileInfo>) {
         self.rows.extend(rows);
     }
-    fn progress(&mut self, _p: mojia_vfs_proto::Progress) {}
+    fn progress(&mut self, p: mojia_vfs_proto::Progress) {
+        self.progress.push(p);
+    }
     fn done(&mut self, s: Summary) {
         self.done = Some(s);
     }
@@ -299,39 +302,285 @@ async fn mkdir_symlink_and_delete() {
     assert!(!d.path().join("newdir").exists());
 }
 
-#[tokio::test]
-async fn trash_and_transfer_are_honestly_unsupported() {
+#[test]
+fn trash_moves_the_file_into_the_recycle_bin() {
     let d = TempDir::new();
-    fs::write(d.path().join("a"), b"x").unwrap();
+    fs::write(d.path().join("a.txt"), b"x").unwrap();
+    let b = LocalBackend::new();
+    let cx = Ctx::new();
+    assert!(b.caps().write.contains(mojia_vfs_proto::WriteCaps::TRASH));
+
+    // `trash` crate 按 freedesktop 规范找回收站：把 XDG_DATA_HOME 指到临时目录，
+    // 免得测试往真实用户的回收站里塞东西。
+    let _guard = ENV_LOCK.lock().unwrap();
+    let data_home = d.path().join("xdg-data");
+    fs::create_dir_all(&data_home).unwrap();
+    let old = std::env::var_os("XDG_DATA_HOME");
+    std::env::set_var("XDG_DATA_HOME", &data_home);
+
+    // 用 block_on 而不是 `.await`：环境变量是进程级的，锁必须持有到调用结束
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let r = rt.block_on(b.mutate(
+        MutateOp::Trash {
+            paths: vec![d.vp("a.txt")],
+        },
+        &cx,
+    ));
+
+    match old {
+        Some(v) => std::env::set_var("XDG_DATA_HOME", v),
+        None => std::env::remove_var("XDG_DATA_HOME"),
+    }
+    r.expect("回收站该成功");
+    assert!(!d.path().join("a.txt").exists(), "原文件该不在了");
+    let files = data_home.join("Trash/files");
+    assert!(files.is_dir(), "该建出 Trash/files");
+    assert_eq!(fs::read_dir(&files).unwrap().count(), 1);
+}
+
+static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn plan(
+    items: Vec<(&TempDir, &str, &str)>,
+    mode: mojia_vfs_proto::TransferMode,
+    on_conflict: mojia_vfs_proto::ConflictPolicy,
+) -> mojia_vfs_proto::TransferPlan {
+    mojia_vfs_proto::TransferPlan {
+        items: items
+            .iter()
+            .map(|(d, from, to)| mojia_vfs_proto::TransferItem {
+                from: mojia_vfs_proto::Location::new(
+                    mojia_vfs_proto::MountId::from_raw(1),
+                    d.vp(from),
+                ),
+                to: mojia_vfs_proto::Location::new(mojia_vfs_proto::MountId::from_raw(1), d.vp(to)),
+            })
+            .collect(),
+        mode,
+        on_conflict,
+    }
+}
+
+#[tokio::test]
+async fn copy_file_and_directory_recursively() {
+    let d = TempDir::new();
+    fs::write(d.path().join("a.txt"), b"hello").unwrap();
+    fs::create_dir(d.path().join("tree")).unwrap();
+    fs::write(d.path().join("tree/one.txt"), b"1").unwrap();
+    fs::create_dir(d.path().join("tree/sub")).unwrap();
+    fs::write(d.path().join("tree/sub/two.txt"), b"22").unwrap();
+
+    let b = LocalBackend::new();
+    let cx = Ctx::new();
+    let mut sink = Collect::default();
+    let report = b
+        .transfer(
+            &plan(
+                vec![(&d, "a.txt", "b.txt"), (&d, "tree", "tree-copy")],
+                mojia_vfs_proto::TransferMode::Copy,
+                mojia_vfs_proto::ConflictPolicy::Skip,
+            ),
+            &mut sink,
+            &cx,
+        )
+        .await
+        .unwrap();
+
+    assert!(report.is_all_ok());
+    assert_eq!(fs::read_to_string(d.path().join("b.txt")).unwrap(), "hello");
+    assert_eq!(
+        fs::read_to_string(d.path().join("tree-copy/sub/two.txt")).unwrap(),
+        "22"
+    );
+    // 复制不删源
+    assert!(d.path().join("a.txt").exists());
+    // 逐条都有结果
+    assert_eq!(report.items.len(), 2);
+    // 进度：至少有一条带 current
+    assert!(!sink.progress.is_empty());
+}
+
+#[tokio::test]
+async fn copy_does_not_follow_symlinks() {
+    let d = TempDir::new();
+    fs::write(d.path().join("real.txt"), b"x").unwrap();
+    std::os::unix::fs::symlink("real.txt", d.path().join("link")).unwrap();
+
+    let b = LocalBackend::new();
+    let mut sink = Collect::default();
+    b.transfer(
+        &plan(
+            vec![(&d, "link", "link2")],
+            mojia_vfs_proto::TransferMode::Copy,
+            mojia_vfs_proto::ConflictPolicy::Skip,
+        ),
+        &mut sink,
+        &Ctx::new(),
+    )
+    .await
+    .unwrap();
+
+    // 复制出来还是链接，不是文件
+    let md = fs::symlink_metadata(d.path().join("link2")).unwrap();
+    assert!(md.file_type().is_symlink());
+    assert_eq!(
+        fs::read_link(d.path().join("link2")).unwrap().to_str(),
+        Some("real.txt")
+    );
+}
+
+#[tokio::test]
+async fn move_keeps_the_same_file_id() {
+    let d = TempDir::new();
+    fs::write(d.path().join("a.txt"), b"data").unwrap();
+    let b = LocalBackend::new();
+    let cx = Ctx::new();
+    let before = b.query(&d.vp("a.txt"), AttrSet::BASIC, &cx).await.unwrap();
+
+    let mut sink = Collect::default();
+    let report = b
+        .transfer(
+            &plan(
+                vec![(&d, "a.txt", "moved.txt")],
+                mojia_vfs_proto::TransferMode::Move,
+                mojia_vfs_proto::ConflictPolicy::Skip,
+            ),
+            &mut sink,
+            &cx,
+        )
+        .await
+        .unwrap();
+    assert!(report.is_all_ok());
+
+    let after = b
+        .query(&d.vp("moved.txt"), AttrSet::BASIC, &cx)
+        .await
+        .unwrap();
+    assert_eq!(before.id, after.id, "移动不换身份");
+    assert!(!d.path().join("a.txt").exists());
+}
+
+#[tokio::test]
+async fn conflict_policies() {
+    let d = TempDir::new();
+    fs::write(d.path().join("src.txt"), b"new").unwrap();
+    fs::write(d.path().join("dst.txt"), b"old").unwrap();
     let b = LocalBackend::new();
     let cx = Ctx::new();
 
-    // 能力清单里没有 TRASH，就不能"看起来能删到回收站"
-    assert!(!b.caps().write.contains(mojia_vfs_proto::WriteCaps::TRASH));
-    assert_eq!(
-        b.mutate(
-            MutateOp::Trash {
-                paths: vec![d.vp("a")]
-            },
-            &cx
+    // Skip：什么都不做
+    let mut sink = Collect::default();
+    let r = b
+        .transfer(
+            &plan(
+                vec![(&d, "src.txt", "dst.txt")],
+                mojia_vfs_proto::TransferMode::Copy,
+                mojia_vfs_proto::ConflictPolicy::Skip,
+            ),
+            &mut sink,
+            &cx,
         )
         .await
-        .unwrap_err()
-        .kind,
-        ErrorKind::NotSupported
-    );
+        .unwrap();
+    assert!(matches!(
+        r.items[0],
+        mojia_vfs_proto::TransferOutcome::Skipped
+    ));
+    assert_eq!(fs::read_to_string(d.path().join("dst.txt")).unwrap(), "old");
 
+    // Rename：落成 dst (1).txt
     let mut sink = Collect::default();
-    let plan = mojia_vfs_proto::TransferPlan {
-        items: vec![],
-        mode: mojia_vfs_proto::TransferMode::Copy,
-        on_conflict: mojia_vfs_proto::ConflictPolicy::Skip,
-    };
-    assert_eq!(
-        b.transfer(&plan, &mut sink, &cx).await.unwrap_err().kind,
-        ErrorKind::NotSupported
-    );
-    assert!(!b.caps().transfer.server_side_copy);
+    let r = b
+        .transfer(
+            &plan(
+                vec![(&d, "src.txt", "dst.txt")],
+                mojia_vfs_proto::TransferMode::Copy,
+                mojia_vfs_proto::ConflictPolicy::Rename,
+            ),
+            &mut sink,
+            &cx,
+        )
+        .await
+        .unwrap();
+    match &r.items[0] {
+        mojia_vfs_proto::TransferOutcome::Done { to, .. } => {
+            assert_eq!(to.path.name(), Some("dst (1).txt"))
+        }
+        other => panic!("期望 Done，得到 {other:?}"),
+    }
+
+    // Overwrite：内容被换掉，且不留临时文件
+    let mut sink = Collect::default();
+    let r = b
+        .transfer(
+            &plan(
+                vec![(&d, "src.txt", "dst.txt")],
+                mojia_vfs_proto::TransferMode::Copy,
+                mojia_vfs_proto::ConflictPolicy::Overwrite,
+            ),
+            &mut sink,
+            &cx,
+        )
+        .await
+        .unwrap();
+    assert!(r.is_all_ok());
+    assert_eq!(fs::read_to_string(d.path().join("dst.txt")).unwrap(), "new");
+    let leftovers: Vec<_> = fs::read_dir(d.path())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains("mojia-tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "临时文件必须清干净");
+}
+
+#[tokio::test]
+async fn ask_is_refused_and_cancel_is_reported_per_item() {
+    let d = TempDir::new();
+    fs::write(d.path().join("a"), b"1").unwrap();
+    fs::write(d.path().join("b"), b"2").unwrap();
+    let b = LocalBackend::new();
+
+    // Ask 由客户端展开，后端不该收到
+    let mut sink = Collect::default();
+    let err = b
+        .transfer(
+            &plan(
+                vec![(&d, "a", "a2")],
+                mojia_vfs_proto::TransferMode::Copy,
+                mojia_vfs_proto::ConflictPolicy::Ask,
+            ),
+            &mut sink,
+            &Ctx::new(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::NotSupported);
+
+    // 一开始就取消：每一条都如实记成 Cancelled
+    let cx = Ctx::new();
+    cx.handle().cancel();
+    let mut sink = Collect::default();
+    let r = b
+        .transfer(
+            &plan(
+                vec![(&d, "a", "a2"), (&d, "b", "b2")],
+                mojia_vfs_proto::TransferMode::Copy,
+                mojia_vfs_proto::ConflictPolicy::Skip,
+            ),
+            &mut sink,
+            &cx,
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.items.len(), 2);
+    assert!(r.items.iter().all(|i| matches!(
+        i,
+        mojia_vfs_proto::TransferOutcome::Failed(e) if e.kind == ErrorKind::Cancelled
+    )));
+    assert!(!d.path().join("a2").exists());
 }
 
 #[tokio::test]
@@ -456,7 +705,9 @@ async fn caps_match_what_is_implemented() {
         .write
         .contains(mojia_vfs_proto::WriteCaps::ATOMIC_RENAME));
     assert!(caps.write.contains(mojia_vfs_proto::WriteCaps::SYMLINK));
-    assert!(!caps.write.contains(mojia_vfs_proto::WriteCaps::TRASH));
+    assert!(caps.write.contains(mojia_vfs_proto::WriteCaps::TRASH));
+    assert!(caps.transfer.server_side_move);
+    assert!(!caps.transfer.server_side_copy);
     assert!(caps.seek.can_seek());
     assert!(caps.watch.is_supported());
     assert_eq!(caps.limits.name_len_known(), Some(255));

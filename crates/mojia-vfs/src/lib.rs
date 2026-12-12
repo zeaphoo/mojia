@@ -40,15 +40,15 @@ use mojia_vfs_proto::ReqId;
 use tokio::runtime::Runtime;
 
 pub use file::File;
-pub use listing::{collect, Listing, ListingEvent, WaitError, Watch};
+pub use listing::{collect, Listing, ListingEvent, Transfer, TransferEvent, WaitError, Watch};
 
 /// 应用只依赖 `mojia-vfs`，不必直接依赖协议层。
 pub use mojia_vfs_proto::{
-    Address, AttrSet, AuthCaps, Caps, EntryKind, Error, ErrorKind, Event, FileId, FileInfo, Handle,
-    Limits, LinkCaps, Location, MountEntry, MountId, MountSpec, MutateOp, OpenMode, Opened, Perms,
-    Progress, Rights, SeekCaps, Summary, Timestamp, TransferCaps, TransferItem, TransferMode,
-    TransferOutcome, TransferPlan, TransferReport, VfsPath, WatchCaps, WriteCaps, WritebackCaps,
-    PROTO_VERSION,
+    Address, AttrSet, AuthCaps, Caps, ConflictPolicy, EntryKind, Error, ErrorKind, Event, FileId,
+    FileInfo, Handle, Limits, LinkCaps, Location, MountEntry, MountId, MountSpec, MutateOp,
+    OpenMode, Opened, Perms, Progress, Rights, SeekCaps, Summary, Timestamp, TransferCaps,
+    TransferItem, TransferMode, TransferOutcome, TransferPlan, TransferReport, VfsPath, WatchCaps,
+    WriteCaps, WritebackCaps, PROTO_VERSION,
 };
 
 use conn::Conn;
@@ -323,6 +323,14 @@ impl Mounted {
             target: target.to_string(),
             path: path.clone(),
         })
+    }
+
+    /// 复制/移动。**逐条结果**在 `Transfer::finish()` 里，进度在 `recv_timeout()` 里。
+    ///
+    /// `ConflictPolicy::Ask` 会被后端拒绝：要问用户就先把策略展开成
+    /// `Skip`/`Rename`/`Overwrite`（`docs/25` B6）。
+    pub fn transfer(&self, plan: TransferPlan) -> Result<Transfer, Error> {
+        self.conn.start_transfer(plan)
     }
 
     /// 订阅变更。drop 即取消订阅。

@@ -98,6 +98,80 @@ impl Drop for Listing {
     }
 }
 
+/// 复制/移动的一次输出。逐条结果在 `Done` 里，**不折叠成一个 `Result`**。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum TransferEvent {
+    Progress(Progress),
+    Done(mojia_vfs_proto::TransferReport),
+    Failed(Error),
+}
+
+/// 一次复制/移动。drop 会发 `Cancel`（除非已经结束）。
+pub struct Transfer {
+    conn: Arc<Conn>,
+    rx: Receiver<TransferEvent>,
+    req: ReqId,
+    finished: bool,
+}
+
+impl Transfer {
+    pub(crate) fn new(conn: Arc<Conn>, rx: Receiver<TransferEvent>, req: ReqId) -> Self {
+        Self {
+            conn,
+            rx,
+            req,
+            finished: false,
+        }
+    }
+
+    pub fn recv_timeout(&mut self, wait: Duration) -> Result<TransferEvent, WaitError> {
+        match self.rx.recv_timeout(wait) {
+            Ok(ev) => {
+                if matches!(ev, TransferEvent::Done(_) | TransferEvent::Failed(_)) {
+                    self.finished = true;
+                }
+                Ok(ev)
+            }
+            Err(RecvTimeoutError::Timeout) => Err(WaitError::Timeout),
+            Err(RecvTimeoutError::Disconnected) => Err(WaitError::Closed),
+        }
+    }
+
+    /// 阻塞到结束，返回逐条结果。
+    pub fn finish(mut self) -> Result<mojia_vfs_proto::TransferReport, Error> {
+        loop {
+            match self.recv_timeout(Duration::from_secs(3600)) {
+                Ok(TransferEvent::Progress(_)) => continue,
+                Ok(TransferEvent::Done(report)) => return Ok(report),
+                Ok(TransferEvent::Failed(e)) => return Err(e),
+                Err(WaitError::Closed) => {
+                    return Err(Error::new(ErrorKind::NotMounted, "传输中途断开"))
+                }
+                Err(WaitError::Timeout) => {
+                    return Err(Error::of(ErrorKind::Timeout));
+                }
+            }
+        }
+    }
+
+    pub fn cancel(mut self) {
+        self.cancel_inner();
+    }
+
+    fn cancel_inner(&mut self) {
+        if !self.finished {
+            self.finished = true;
+            self.conn.cancel(self.req);
+        }
+    }
+}
+
+impl Drop for Transfer {
+    fn drop(&mut self) {
+        self.cancel_inner();
+    }
+}
+
 /// 一个目录（或子树）的变更订阅。drop 会发 `Unwatch`。
 pub struct Watch {
     conn: Arc<Conn>,
