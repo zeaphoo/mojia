@@ -815,7 +815,10 @@ fn copy_file_atomic(src: &Path, dst: &Path, cx: &Ctx) -> Result<u64, Error> {
     ));
 
     let r = (|| -> Result<u64, Error> {
-        let bytes = fs::copy(src, &tmp).map_err(|e| io_error(src, &e))?;
+        // 分块复制：每个块之间检查取消。`fs::copy` 是一次不可中断的 syscall，
+        // 取消只能等到它结束——那样"取消后不留半成品"就成了运气问题。
+        let bytes = copy_in_chunks(src, &tmp, cx)?;
+        // 发布之前再查一次：取消可能刚好落在最后一个块之后
         cx.check()?;
         if let Ok(md) = fs::symlink_metadata(dst) {
             if md.is_dir() {
@@ -831,6 +834,28 @@ fn copy_file_atomic(src: &Path, dst: &Path, cx: &Ctx) -> Result<u64, Error> {
         let _ = fs::remove_file(&tmp);
     }
     r
+}
+
+/// 分块复制（256 KiB 一块），每块之间检查取消。
+fn copy_in_chunks(src: &Path, dst: &Path, cx: &Ctx) -> Result<u64, Error> {
+    use std::io::{Read, Write};
+    let mut input = fs::File::open(src).map_err(|e| io_error(src, &e))?;
+    let mut output = fs::File::create(dst).map_err(|e| io_error(dst, &e))?;
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        cx.check()?;
+        let read = input.read(&mut buffer).map_err(|e| io_error(src, &e))?;
+        if read == 0 {
+            break;
+        }
+        output
+            .write_all(&buffer[..read])
+            .map_err(|e| io_error(dst, &e))?;
+        total += read as u64;
+    }
+    output.flush().map_err(|e| io_error(dst, &e))?;
+    Ok(total)
 }
 
 /// 移动：同设备就是 `rename(2)`（O(1)），跨设备退化成"复制成功后再删源"。

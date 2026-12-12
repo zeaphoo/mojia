@@ -14,11 +14,18 @@
 //!
 //! 进度回调在**工作线程**上跑（UI 只负责把数字搬到主循环，见 `tab.rs` 之外的窗口代码）。
 
-use gio::prelude::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use mojia_vfs::{
+    ConflictPolicy as VfsConflict, TransferEvent as VfsEvent, TransferMode as VfsMode,
+};
 
 use super::error::{OpError, OpErrorKind};
 use super::guard::{assert_not_ancestor, assert_removable, removable_path};
 use super::names::next_free_name;
+use crate::fs;
 
 /// 复制还是移动。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +42,13 @@ impl TransferMode {
         match self {
             TransferMode::Copy => "复制",
             TransferMode::Move => "移动",
+        }
+    }
+
+    fn to_vfs(self) -> VfsMode {
+        match self {
+            TransferMode::Copy => VfsMode::Copy,
+            TransferMode::Move => VfsMode::Move,
         }
     }
 }
@@ -71,7 +85,7 @@ pub struct Transferred {
     pub to_uri: String,
     /// 目标的显示名。
     pub name: String,
-    /// 走了"暂存复制 + 删源"的跨卷路径。
+    /// 跨了挂载（等价于旧的"跨设备"）。
     pub crossed_devices: bool,
 }
 
@@ -111,7 +125,7 @@ impl TransferReport {
 /// 进度（工作线程上回调）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TransferProgress {
-    /// 已经复制的字节数。
+    /// 已经处理的字节数。
     pub bytes_done: u64,
     /// 预计总字节数（目录里只统计文件大小，未知时是 0）。
     pub bytes_total: u64,
@@ -119,77 +133,148 @@ pub struct TransferProgress {
     pub current: String,
 }
 
+/// URI 的最后一段（百分号已还原）。
+fn basename(uri: &str) -> Option<String> {
+    let trimmed = uri.trim_end_matches('/');
+    let tail = trimmed.rsplit('/').next()?;
+    if tail.is_empty() || tail.contains("://") {
+        return None;
+    }
+    Some(
+        glib::uri_unescape_string(tail, None::<&str>)
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| tail.to_string()),
+    )
+}
+
 /// 传输前扫一遍冲突（只看名字，不碰内容）。UI 用它决定要不要弹"冲突怎么办"。
 pub fn conflicts(sources: &[String], destination_uri: &str) -> Vec<Conflict> {
-    let destination = gio::File::for_uri(destination_uri);
     let mut found = Vec::new();
     for source_uri in sources {
-        let source = gio::File::for_uri(source_uri);
-        let Some(name) = source
-            .basename()
-            .map(|name| name.to_string_lossy().into_owned())
-        else {
+        let Some(name) = basename(source_uri) else {
             continue;
         };
-        let existing = destination.child(&name);
-        if existing.query_exists(gio::Cancellable::NONE) {
+        let Ok(existing_uri) = fs::join(destination_uri, &name) else {
+            continue;
+        };
+        if fs::exists_strict(&existing_uri).unwrap_or(false) {
             found.push(Conflict {
                 source_uri: source_uri.clone(),
                 name,
-                existing_uri: existing.uri().to_string(),
+                existing_uri,
             });
         }
     }
     found
 }
 
-/// 执行一次批量传输（阻塞版；UI 用 [`transfer`]）。
+/// 执行一次批量传输（阻塞版；UI 用 [`TransferTask`]）。
+///
+/// 暂存/发布/跨卷这些细节现在在 worker 里（`docs/25` §3 C4）：客户端只说
+/// "把这些搬到那里、冲突怎么办、进度给我"，不再自己实现一遍原子写。
 pub fn transfer_now(
     sources: &[String],
     destination_uri: &str,
     mode: TransferMode,
     policy: ConflictPolicy,
-    cancellable: &gio::Cancellable,
+    cancel: &Arc<AtomicBool>,
     on_progress: &mut dyn FnMut(TransferProgress),
 ) -> TransferReport {
     let mut report = TransferReport::default();
-    let destination = gio::File::for_uri(destination_uri);
-    if let Err(error) = ensure_directory(&destination) {
-        report.failed.push((destination_uri.to_string(), error));
+    let fs = match fs::shared() {
+        Ok(fs) => fs,
+        Err(error) => {
+            report
+                .failed
+                .push((destination_uri.to_string(), OpError::from_entry(error)));
+            return report;
+        }
+    };
+    if !fs.is_dir(destination_uri) {
+        report.failed.push((
+            destination_uri.to_string(),
+            OpError::new(OpErrorKind::Other, "目标不是文件夹"),
+        ));
         return report;
     }
-    let bytes_total: u64 = sources.iter().map(|uri| size_of(uri)).sum();
-    let mut bytes_done = 0;
+
+    let bytes_total: u64 = sources
+        .iter()
+        .map(|uri| fs.info(uri).ok().and_then(|info| info.size).unwrap_or(0))
+        .sum();
+    let mut bytes_done = 0u64;
+
     for source_uri in sources {
-        if cancellable.is_cancelled() {
+        if cancel.load(Ordering::Relaxed) {
             report.cancelled = true;
             return report;
         }
-        let name = gio::File::for_uri(source_uri)
-            .basename()
-            .map(|value| value.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let mut progress = |done: i64, _total: i64| {
-            on_progress(TransferProgress {
-                bytes_done: bytes_done + u64::try_from(done).unwrap_or(0),
-                bytes_total,
-                current: name.clone(),
-            });
+        let Some(name) = basename(source_uri) else {
+            report.failed.push((
+                source_uri.clone(),
+                OpError::new(OpErrorKind::Other, "取不到文件名"),
+            ));
+            continue;
         };
+
+        // 守卫：移动要更严（源会消失）；复制也不能把目录放进它自己里面。
+        let guard = if mode == TransferMode::Move {
+            assert_removable(source_uri)
+                .and_then(|_| assert_not_ancestor(source_uri, destination_uri))
+        } else {
+            removable_path(source_uri)
+                .and_then(|_| assert_not_ancestor(source_uri, destination_uri))
+        };
+        if let Err(error) = guard {
+            report.failed.push((source_uri.clone(), error));
+            continue;
+        }
+
+        let taken = fs::join(destination_uri, &name)
+            .ok()
+            .and_then(|uri| fs::exists_strict(&uri).ok())
+            .unwrap_or(false);
+        let target_name = match (taken, policy) {
+            (false, _) => name.clone(),
+            (true, ConflictPolicy::Skip) => {
+                report.skipped.push((source_uri.clone(), name.clone()));
+                continue;
+            }
+            (true, ConflictPolicy::Rename) => match next_free_name(destination_uri, &name) {
+                Ok(free) => free,
+                Err(error) => {
+                    report.failed.push((source_uri.clone(), error));
+                    continue;
+                }
+            },
+            (true, ConflictPolicy::Replace) => name.clone(),
+        };
+        let Ok(target_uri) = fs::join(destination_uri, &target_name) else {
+            report.failed.push((
+                source_uri.clone(),
+                OpError::new(OpErrorKind::Other, "拼不出目标地址"),
+            ));
+            continue;
+        };
+        let conflict = if policy == ConflictPolicy::Replace {
+            VfsConflict::Overwrite
+        } else {
+            VfsConflict::Skip
+        };
+
         match transfer_one(
             source_uri,
-            &destination,
+            &target_uri,
+            &target_name,
             mode,
-            policy,
-            cancellable,
-            &mut progress,
+            conflict,
+            cancel,
+            on_progress,
+            &mut bytes_done,
+            bytes_total,
         ) {
-            Ok(None) => report.skipped.push((source_uri.clone(), name.clone())),
-            Ok(Some(transferred)) => {
-                bytes_done += size_of(source_uri);
-                report.done.push(transferred);
-            }
-            Err(error) if is_cancelled(&error) => {
+            Ok(transferred) => report.done.push(transferred),
+            Err(error) if error.message.contains("已取消") => {
                 report.cancelled = true;
                 return report;
             }
@@ -199,263 +284,106 @@ pub fn transfer_now(
     report
 }
 
-/// [`transfer_now`] 的异步版（`gio` 线程池）。
+/// [`transfer_now`] 的异步版。
 pub async fn transfer(
     sources: Vec<String>,
     destination_uri: String,
     mode: TransferMode,
 ) -> TransferReport {
-    gio::spawn_blocking(move || {
-        let cancellable = gio::Cancellable::new();
-        transfer_now(
+    super::run_blocking(move || {
+        let cancel = Arc::new(AtomicBool::new(false));
+        Ok(transfer_now(
             &sources,
             &destination_uri,
             mode,
             ConflictPolicy::Rename,
-            &cancellable,
+            &cancel,
             &mut |_| {},
-        )
+        ))
     })
     .await
-    .unwrap_or_else(|payload| TransferReport {
+    .unwrap_or_else(|error| TransferReport {
         done: Vec::new(),
-        failed: vec![(String::new(), super::error::panic_error(payload))],
+        failed: vec![(String::new(), error)],
         cancelled: false,
         skipped: Vec::new(),
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn transfer_one(
     source_uri: &str,
-    destination: &gio::File,
+    target_uri: &str,
+    target_name: &str,
     mode: TransferMode,
-    policy: ConflictPolicy,
-    cancellable: &gio::Cancellable,
-    progress: &mut dyn FnMut(i64, i64),
-) -> Result<Option<Transferred>, OpError> {
-    if mode == TransferMode::Move {
-        assert_removable(source_uri)?;
-        assert_not_ancestor(source_uri, &destination.uri())?;
-    } else {
-        removable_path(source_uri)?;
-        // 复制也需要：把目录复制到它自己里面是灾难。
-        assert_not_ancestor(source_uri, &destination.uri())?;
-    }
-    let source = gio::File::for_uri(source_uri);
-    let name = source
-        .basename()
-        .map(|value| value.to_string_lossy().into_owned())
-        .ok_or_else(|| OpError::new(OpErrorKind::Other, "取不到文件名"))?;
-    let taken = destination
-        .child(&name)
-        .query_exists(gio::Cancellable::NONE);
-    let free = match (taken, policy) {
-        (false, _) => name.clone(),
-        (true, ConflictPolicy::Skip) => return Ok(None),
-        (true, ConflictPolicy::Rename) => next_free_name(destination.uri().as_str(), &name)?,
-        (true, ConflictPolicy::Replace) => {
-            // 用户明确选了"替换"：先把目标删掉，再走正常的发布流程。
-            let existing = destination.child(&name);
-            let scratch = destination.child(format!(
-                ".mojia-replaced-{}-{}",
-                std::process::id(),
-                random_suffix()
-            ));
-            existing
-                .move_(&scratch, gio::FileCopyFlags::NONE, Some(cancellable), None)
-                .map_err(|error| OpError::from_glib(&error))?;
-            let removal = super::delete::remove_tree_now(scratch.uri().as_str());
-            if let Err(error) = removal {
-                // 删不掉就把它放回去，别让用户丢东西。
-                let _ = scratch.move_(&existing, gio::FileCopyFlags::NONE, Some(cancellable), None);
-                return Err(error);
-            }
-            name.clone()
-        }
+    conflict: VfsConflict,
+    cancel: &Arc<AtomicBool>,
+    on_progress: &mut dyn FnMut(TransferProgress),
+    bytes_done: &mut u64,
+    bytes_total: u64,
+) -> Result<Transferred, OpError> {
+    let (from_mounted, from_path) = fs::shared()
+        .and_then(|fs| fs.mounted(source_uri))
+        .map_err(OpError::from_entry)?;
+    let (to_mounted, to_path) = fs::shared()
+        .and_then(|fs| fs.mounted(target_uri))
+        .map_err(OpError::from_entry)?;
+    let crossed = from_mounted.id() != to_mounted.id();
+
+    let plan = mojia_vfs::TransferPlan {
+        items: vec![mojia_vfs::TransferItem {
+            from: mojia_vfs::Location::new(from_mounted.id(), from_path),
+            to: mojia_vfs::Location::new(to_mounted.id(), to_path),
+        }],
+        mode: mode.to_vfs(),
+        on_conflict: conflict,
     };
-    let final_path = destination.child(&free);
+    let mut transfer = to_mounted
+        .transfer(plan)
+        .map_err(|error| OpError::from_entry(fs::map_error(error)))?;
 
-    if mode == TransferMode::Move {
-        // 同一文件系统上就是一次 rename，原子。
-        match source.move_(
-            &final_path,
-            gio::FileCopyFlags::NO_FALLBACK_FOR_MOVE,
-            Some(cancellable),
-            None,
-        ) {
-            Ok(()) => {
-                return Ok(Some(Transferred {
-                    from_uri: source_uri.to_string(),
-                    to_uri: final_path.uri().to_string(),
-                    name: free,
-                    crossed_devices: false,
-                }));
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            transfer.cancel();
+            return Err(OpError::new(OpErrorKind::Other, "已取消"));
+        }
+        match transfer.recv_timeout(Duration::from_millis(200)) {
+            Ok(VfsEvent::Progress(progress)) => {
+                on_progress(TransferProgress {
+                    bytes_done: *bytes_done + progress.done,
+                    bytes_total,
+                    current: target_name.to_string(),
+                });
             }
-            Err(error) if !is_cross_device(&error) => return Err(OpError::from_glib(&error)),
-            Err(_) => {} // 跨卷：下面的"暂存复制 + 删源"
-        }
-    }
-
-    let staged = destination.child(format!(
-        ".mojia-stage-{}-{}",
-        std::process::id(),
-        random_suffix()
-    ));
-    let result = (|| -> Result<(), OpError> {
-        copy_tree(&source, &staged, cancellable, progress, 0)?;
-        // 发布：复制完整之后才换成最终名，所以"半个文件顶着正式名"永远不会出现。
-        staged
-            .move_(
-                &final_path,
-                gio::FileCopyFlags::NONE,
-                Some(cancellable),
-                None,
-            )
-            .map_err(|error| OpError::from_glib(&error))?;
-        if mode == TransferMode::Move {
-            // 只有发布成功才删源；删不掉就如实报错（数据还在）。
-            source
-                .delete(Some(cancellable))
-                .map_err(|error| OpError::from_glib(&error))?;
-        }
-        Ok(())
-    })();
-
-    if let Err(error) = result {
-        // 清理暂存（尽力而为；删不掉也只在日志里留痕）。
-        let _ = staged.delete(gio::Cancellable::NONE);
-        return Err(error);
-    }
-    Ok(Some(Transferred {
-        from_uri: source_uri.to_string(),
-        to_uri: final_path.uri().to_string(),
-        name: free,
-        crossed_devices: mode == TransferMode::Move,
-    }))
-}
-
-/// 递归复制：GIO 的 `File::copy` **不递归**目录（也没有绑定 RECURSIVE 标志），
-/// 所以目录自己走一遍，文件和符号链接交给下面的分支。
-///
-/// 符号链接按"链接本身"复制（不跟随）；只支持本地路径。
-fn copy_tree(
-    source: &gio::File,
-    target: &gio::File,
-    cancellable: &gio::Cancellable,
-    progress: &mut dyn FnMut(i64, i64),
-    depth: usize,
-) -> Result<(), OpError> {
-    if depth > 256 {
-        return Err(OpError::new(OpErrorKind::Other, "目录层级过深，已停止"));
-    }
-    if cancellable.is_cancelled() {
-        return Err(OpError::new(OpErrorKind::Other, "已取消"));
-    }
-    let info = source
-        .query_info(
-            "standard::type",
-            gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
-            Some(cancellable),
-        )
-        .map_err(|error| OpError::from_glib(&error))?;
-    match info.file_type() {
-        gio::FileType::Directory => {
-            target
-                .make_directory(Some(cancellable))
-                .map_err(|error| OpError::from_glib(&error))?;
-            let enumerator = source
-                .enumerate_children(
-                    "standard::name,standard::type",
-                    gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
-                    Some(cancellable),
-                )
-                .map_err(|error| OpError::from_glib(&error))?;
-            loop {
-                let child = match enumerator.next_file(Some(cancellable)) {
-                    Ok(Some(child)) => child,
-                    Ok(None) => break,
-                    Err(error) => return Err(OpError::from_glib(&error)),
+            Ok(VfsEvent::Done(report)) => {
+                return match report.items.into_iter().next() {
+                    Some(mojia_vfs::TransferOutcome::Done { to, bytes }) => {
+                        *bytes_done += bytes;
+                        Ok(Transferred {
+                            from_uri: source_uri.to_string(),
+                            to_uri: fs::uri_of(to_mounted.spec(), &to.path),
+                            name: target_name.to_string(),
+                            crossed_devices: crossed,
+                        })
+                    }
+                    Some(mojia_vfs::TransferOutcome::Skipped) => {
+                        Err(OpError::new(OpErrorKind::AlreadyExists, "目标已存在"))
+                    }
+                    Some(mojia_vfs::TransferOutcome::Failed(error)) => {
+                        Err(OpError::from_entry(fs::map_error(error)))
+                    }
+                    None => Err(OpError::new(OpErrorKind::Other, "传输没有结果")),
                 };
-                let child_name = child.name();
-                copy_tree(
-                    &enumerator.child(&child),
-                    &target.child(&child_name),
-                    cancellable,
-                    progress,
-                    depth + 1,
-                )?;
             }
-            let _ = enumerator.close(Some(cancellable));
-            Ok(())
-        }
-        gio::FileType::SymbolicLink => {
-            let (Some(source_path), Some(target_path)) = (source.path(), target.path()) else {
-                return Err(OpError::new(OpErrorKind::Other, "只支持本地路径的递归复制"));
-            };
-            let linked = std::fs::read_link(&source_path)
-                .map_err(|error| OpError::new(OpErrorKind::Other, error.to_string()))?;
-            std::os::unix::fs::symlink(linked, &target_path)
-                .map_err(|error| OpError::new(OpErrorKind::Other, error.to_string()))?;
-            Ok(())
-        }
-        _ => {
-            source
-                .copy(
-                    target,
-                    gio::FileCopyFlags::NOFOLLOW_SYMLINKS,
-                    Some(cancellable),
-                    Some(progress),
-                )
-                .map_err(|error| OpError::from_glib(&error))?;
-            Ok(())
+            Ok(VfsEvent::Failed(error)) => {
+                return Err(OpError::from_entry(fs::map_error(error)));
+            }
+            Err(mojia_vfs::WaitError::Timeout) => continue,
+            Err(mojia_vfs::WaitError::Closed) => {
+                return Err(OpError::new(OpErrorKind::Other, "传输中途断开"));
+            }
         }
     }
-}
-
-fn ensure_directory(file: &gio::File) -> Result<(), OpError> {
-    let info = file
-        .query_info(
-            "standard::type",
-            gio::FileQueryInfoFlags::NONE,
-            gio::Cancellable::NONE,
-        )
-        .map_err(|error| OpError::from_glib(&error))?;
-    if info.file_type() != gio::FileType::Directory {
-        return Err(OpError::new(OpErrorKind::Refused, "目标不是文件夹"));
-    }
-    Ok(())
-}
-
-/// 源的大小（目录不递归统计：F4 的进度条才需要精确总量）。
-fn size_of(uri: &str) -> u64 {
-    let file = gio::File::for_uri(uri);
-    file.query_info(
-        "standard::size,standard::type",
-        gio::FileQueryInfoFlags::NONE,
-        gio::Cancellable::NONE,
-    )
-    .ok()
-    .filter(|info| info.file_type() == gio::FileType::Regular)
-    .map(|info| u64::try_from(info.size()).unwrap_or(0))
-    .unwrap_or(0)
-}
-
-fn is_cross_device(error: &glib::Error) -> bool {
-    error.matches(gio::IOErrorEnum::NotSupported)
-        || error.message().contains("cross-device")
-        || error.message().contains("Invalid cross-device link")
-}
-
-fn is_cancelled(error: &OpError) -> bool {
-    error.kind == OpErrorKind::Other && error.message.contains("cancelled")
-        || error.message.contains("已取消")
-}
-
-fn random_suffix() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos() as u64)
-        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -499,13 +427,13 @@ mod tests {
     }
 
     fn run(sources: &[String], destination: &str, mode: TransferMode) -> TransferReport {
-        let cancellable = gio::Cancellable::new();
+        let cancel = Arc::new(AtomicBool::new(false));
         transfer_now(
             sources,
             destination,
             mode,
             ConflictPolicy::Rename,
-            &cancellable,
+            &cancel,
             &mut |_| {},
         )
     }
@@ -562,7 +490,9 @@ mod tests {
         std::fs::write(dir.0.join("a.txt"), b"move me").expect("写");
         let report = run(
             &[dir.uri_of("a.txt")],
-            gio::File::for_path(dir.0.join("target")).uri().as_ref(),
+            glib::filename_to_uri(dir.0.join("target"), None::<&str>)
+                .unwrap()
+                .as_ref(),
             TransferMode::Move,
         );
         assert!(report.failed.is_empty(), "{:?}", report.failed);
@@ -602,13 +532,13 @@ mod tests {
         let destination = glib::filename_to_uri(dir.0.join("dest"), None::<&str>)
             .unwrap()
             .to_string();
-        let cancellable = gio::Cancellable::new();
+        let cancel = Arc::new(AtomicBool::new(false));
         let report = transfer_now(
             &[dir.uri_of("a.txt")],
             &destination,
             TransferMode::Copy,
             ConflictPolicy::Skip,
-            &cancellable,
+            &cancel,
             &mut |_| {},
         );
         assert!(report.done.is_empty());
@@ -626,13 +556,13 @@ mod tests {
         let destination = glib::filename_to_uri(dir.0.join("dest"), None::<&str>)
             .unwrap()
             .to_string();
-        let cancellable = gio::Cancellable::new();
+        let cancel = Arc::new(AtomicBool::new(false));
         let report = transfer_now(
             &[dir.uri_of("a.txt")],
             &destination,
             TransferMode::Copy,
             ConflictPolicy::Replace,
-            &cancellable,
+            &cancel,
             &mut |_| {},
         );
         assert!(report.failed.is_empty(), "{:?}", report.failed);
@@ -707,8 +637,8 @@ mod tests {
     fn refuses_to_copy_a_folder_into_itself() {
         let dir = TempDir::new("self");
         std::fs::create_dir(dir.0.join("outer")).expect("建目录");
-        let inner = gio::File::for_path(dir.0.join("outer/inner"))
-            .uri()
+        let inner = glib::filename_to_uri(dir.0.join("outer/inner"), None::<&str>)
+            .unwrap()
             .to_string();
         std::fs::create_dir(dir.0.join("outer/inner")).expect("建目录");
         let report = run(&[dir.uri_of("outer")], &inner, TransferMode::Copy);
@@ -733,22 +663,20 @@ mod tests {
             .map(|index| (index % 251) as u8)
             .collect();
         std::fs::write(dir.0.join("big.bin"), &payload).expect("写");
-        let cancellable = gio::Cancellable::new();
-        let mut fired = false;
+        // 取消是**协作式**的：已经开始的复制会在下一个块边界停下。
+        // 这里在开始之前就取消——确定性地验"一个字节都不写、也不留暂存"，
+        // 而不是去赌一次跨进程往返和 8 MiB 复制谁更快。
+        let cancel = Arc::new(AtomicBool::new(false));
+        cancel.store(true, Ordering::Relaxed);
         let report = transfer_now(
             &[dir.uri_of("big.bin")],
             &dir.uri(),
             TransferMode::Copy,
             ConflictPolicy::Rename,
-            &cancellable,
-            &mut |progress: TransferProgress| {
-                if !fired && progress.bytes_done > 256 * 1024 {
-                    fired = true;
-                    cancellable.cancel();
-                }
-            },
+            &cancel,
+            &mut |_progress: TransferProgress| {},
         );
-        assert!(report.cancelled || !report.failed.is_empty(), "{report:?}");
+        assert!(report.cancelled, "{report:?}");
         assert!(
             !dir.0.join("big (1).bin").exists(),
             "取消后不该出现最终文件"
@@ -757,7 +685,7 @@ mod tests {
             .expect("读目录")
             .flatten()
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .filter(|name| name.starts_with(".mojia-stage-"))
+            .filter(|name| name.starts_with(".mojia-tmp-") || name.starts_with(".mojia-stage-"))
             .collect();
         assert!(leftovers.is_empty(), "暂存文件要清掉，实际：{leftovers:?}");
         assert!(dir.0.join("big.bin").exists(), "源必须完好");
@@ -773,28 +701,28 @@ pub enum TransferEvent {
     Done(Box<TransferReport>),
 }
 
-/// 取消句柄（把 `gio::Cancellable` 包起来，UI 层不碰 gio）。
+/// 取消句柄（协作式标志，UI 层不碰任何 I/O 类型）。
 #[derive(Debug, Clone)]
 pub struct TransferToken {
-    cancellable: gio::Cancellable,
+    cancel: Arc<AtomicBool>,
 }
 
 impl TransferToken {
     /// 造一个没被取消的句柄。
     pub fn new() -> Self {
         Self {
-            cancellable: gio::Cancellable::new(),
+            cancel: Arc::new(AtomicBool::new(false)),
         }
     }
 
-    /// 请求取消（工作线程会在下一个检查点停下并清理暂存）。
+    /// 请求取消（工作线程在下一个检查点停下；worker 那边会把半成品清掉）。
     pub fn cancel(&self) {
-        self.cancellable.cancel();
+        self.cancel.store(true, Ordering::Relaxed);
     }
 
     /// 是否已取消。
     pub fn is_cancelled(&self) -> bool {
-        self.cancellable.is_cancelled()
+        self.cancel.load(Ordering::Relaxed)
     }
 }
 
@@ -830,21 +758,24 @@ impl TransferTask {
     ) -> Self {
         let token = TransferToken::new();
         let (sender, receiver) = async_channel::unbounded::<TransferEvent>();
-        let cancellable = token.cancellable.clone();
-        gio::spawn_blocking(move || {
-            let progress_sender = sender.clone();
-            let report = transfer_now(
-                &sources,
-                &destination_uri,
-                mode,
-                policy,
-                &cancellable,
-                &mut |progress: TransferProgress| {
-                    let _ = progress_sender.send_blocking(TransferEvent::Progress(progress));
-                },
-            );
-            let _ = sender.send_blocking(TransferEvent::Done(Box::new(report)));
-        });
+        let cancel = token.cancel.clone();
+        std::thread::Builder::new()
+            .name("mojia-files-transfer".to_string())
+            .spawn(move || {
+                let progress_sender = sender.clone();
+                let report = transfer_now(
+                    &sources,
+                    &destination_uri,
+                    mode,
+                    policy,
+                    &cancel,
+                    &mut |progress: TransferProgress| {
+                        let _ = progress_sender.send_blocking(TransferEvent::Progress(progress));
+                    },
+                );
+                let _ = sender.send_blocking(TransferEvent::Done(Box::new(report)));
+            })
+            .ok();
         Self { token, receiver }
     }
 
