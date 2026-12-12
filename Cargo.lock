@@ -2067,6 +2067,7 @@ dependencies = [
  "glib",
  "gtk4",
  "mojia-files-core",
+ "mojia-vfs",
  "tracing",
  "tracing-subscriber",
 ]
@@ -2076,9 +2077,9 @@ name = "mojia-files-core"
 version = "0.1.0"
 dependencies = [
  "async-channel",
- "gio",
  "glib",
  "mime_guess",
+ "mojia-udisks",
  "mojia-vfs",
  "serde",
  "thiserror 1.0.69",

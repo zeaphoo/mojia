@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 # 公共逻辑层：双许可（见 README「许可证」）
 license = "MIT OR Apache-2.0"
-description = "mojia-files 的核心：gio 枚举/属性/回收站/集成 + 排序/路径/历史/格式化，零 GTK"
+description = "mojia-files 的核心：VFS 读写/回收站/集成 + 排序/路径/历史/格式化，零 GTK、零 gio"
 
 [dependencies]
 # 文件系统语义走自研 VFS（见 docs/25）；UI 层不直接依赖它（docs/20 §4.6）
@@ -19,7 +19,7 @@ async-channel = "2"
 thiserror = { workspace = true }
 serde = { workspace = true }
 toml = "0.8"
-# FileManager1 服务端（和 Shell 一样用 zbus，不用 gio::DBus）
+# FileManager1 服务端（和 Shell 一样用 zbus，不用 GLib 的 D-Bus 封装）
 zbus = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }

@@ -540,7 +540,7 @@ worker 不依赖客户端，传输层不挂在 backend 上）：
 | `mojia-files-core` | `mojia-vfs` + `mojia-udisks` + `glib`（**零 gio**） | MIT OR Apache-2.0 | 排序/过滤/历史/面包屑/格式化/配置 + **ops 编排**（逻辑不动） |
 | `mojia-files` | `gtk4` | GPL-3.0-or-later | 不变（本来就没 gio） |
 
-验收就一条 `grep`：`grep -rn 'gio::' crates/mojia-files-core/src` 必须为空。
+验收就一条命令：`scripts/vfs-check.sh`（files-core 零 gio、客户端零 GTK/GLib、proto 零 I/O、backend 不依赖客户端）。
 
 ### 8.2 模块级动作
 

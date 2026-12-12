@@ -10,6 +10,8 @@ name = "mojia-files"
 path = "src/main.rs"
 
 [dependencies]
+# 测试里造 Entry 用（正常路径不直接用 VFS）
+mojia-vfs = { path = "../mojia-vfs" }
 mojia-files-core = { path = "../mojia-files-core" }
 
 # 注意：这里**没有** `gio` —— 文件系统语义只在 core（见 docs/20 §4.1/§4.6）。

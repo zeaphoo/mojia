@@ -330,11 +330,20 @@ impl Window {
         });
 
         // 卷插拔：刷新侧栏（监视器要一直活着，存进字段）。
+        //
+        // 轮询线程是 **Send** 的（它跑在 core 自己的线程上，不碰 GTK），所以这里
+        // 用一条通道把"变了"送回主循环——桥在消费方，core 不认识主循环。
         {
-            let weak = Rc::downgrade(this);
+            let (sender, receiver) = async_channel::unbounded::<()>();
             let watch = mojia_files_core::volume::watch_changes(move || {
-                if let Some(this) = weak.upgrade() {
-                    this.sidebar.refresh_devices();
+                let _ = sender.send_blocking(());
+            });
+            let weak = Rc::downgrade(this);
+            glib::spawn_future_local(async move {
+                while receiver.recv().await.is_ok() {
+                    if let Some(this) = weak.upgrade() {
+                        this.sidebar.refresh_devices();
+                    }
                 }
             });
             this.volume_watch.replace(Some(watch));
