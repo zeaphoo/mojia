@@ -14,6 +14,7 @@ members = [
     "crates/mojia-vfs-proto",
     "crates/mojia-vfs-backend",
     "crates/mojia-vfsd-local",
+    "crates/mojia-vfsd",
     # 图片查看/标注（见 docs/24-image-viewer-plan.md）
     "crates/mojia-image-core",
     "crates/mojia-viewer",
@@ -97,7 +98,7 @@ image = { version = "0.25", default-features = false, features = [
 # 只用来读 EXIF orientation + 拍摄信息，不写回
 kamadak-exif = "0.6"
 thiserror = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync", "net", "io-util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }

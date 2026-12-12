@@ -1,0 +1,20 @@
+[package]
+name = "mojia-vfsd"
+version.workspace = true
+edition.workspace = true
+license = "Apache-2.0"
+description = "mojia-vfs 的权威进程：挂载表、worker 生命周期、凭据转发（不做 I/O）"
+
+[lib]
+name = "mojia_vfsd"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mojia-vfsd"
+path = "src/main.rs"
+
+[dependencies]
+mojia-vfs-proto = { path = "../mojia-vfs-proto" }
+mojia-vfs-backend = { path = "../mojia-vfs-backend" }
+tokio = { workspace = true }
+libc = { workspace = true }

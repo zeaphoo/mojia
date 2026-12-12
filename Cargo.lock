@@ -2265,8 +2265,19 @@ version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
  "ciborium",
+ "libc",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "mojia-vfsd"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "mojia-vfs-backend",
+ "mojia-vfs-proto",
+ "tokio",
 ]
 
 [[package]]

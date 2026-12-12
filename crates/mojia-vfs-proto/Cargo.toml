@@ -10,6 +10,9 @@ description = "mojia-vfs 的协议层：地址/身份/属性/能力类型，零 
 serde = { workspace = true }
 bitflags = { workspace = true }
 ciborium = { workspace = true }
+# 控制面是行分隔 JSON（docs/25 §5.2）
+serde_json = { workspace = true }
+# 只为 `socket_dir()` 的 uid 兜底，不做任何 I/O
+libc = { workspace = true }
 
 [dev-dependencies]
-serde_json = { workspace = true }

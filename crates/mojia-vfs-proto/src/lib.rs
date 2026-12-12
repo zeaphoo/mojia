@@ -35,6 +35,7 @@
 
 pub mod attr;
 pub mod caps;
+pub mod control;
 pub mod error;
 pub mod event;
 mod flags;
@@ -50,6 +51,7 @@ pub use caps::{
     AuthCaps, Caps, Handle, Limits, LinkCaps, OpenMode, Opened, Rights, SeekCaps, TransferCaps,
     WatchCaps, WriteCaps, WritebackCaps,
 };
+pub use control::{ControlBody, ControlFrame, MountEntry};
 pub use error::{Error, ErrorKind};
 pub use event::{Event, Progress, Summary};
 pub use id::{BackendId, FileId, MountId};
