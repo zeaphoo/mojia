@@ -417,7 +417,7 @@ GLib 模块 ABI。FUSE 用独立进程拿到同样的覆盖度，并多一层崩
 | `MountSpec` | 可比较/可哈希/可持久化 | 匹配规则见 C1 |
 | `FileId` | mount 内稳定身份 | 后端原生优先，否则合成；重命名由事件迁移 |
 | `FileInfo` | 枚举/查询结果 | 属性按 `AttrSet` 填，缺的留 `None` |
-| `AttrSet` | 位标志 | 昂贵属性单独请求 |
+| `AttrSet` | 位标志 | 昂贵属性单独请求；`MODE`/`OWNER` 要查 passwd/group，不在 `BASIC` 里 |
 | `Caps` | mount 能力 | 唯一真源 |
 | `Rights` | 句柄权限 | `open` 时给出 |
 | `Handle` | 句柄编号 | worker 分配；数据 fd 走 `SCM_RIGHTS` |
@@ -620,7 +620,7 @@ grep -rn "gio::" crates/mojia-files-core/src | grep -v "docs/25 §8.4" && exit 1
 | R5 | worker 僵尸/泄漏 | 只由 vfsd spawn，统一 `waitpid` + 超时强杀 |
 | R6 | 凭据泄漏 | 密码只走控制面帧，日志统一 `[redacted]`；keyring key 不含密码 |
 | R7 | 远程没有事件 | `watch=Poll(n)` 写进契约，UI 明示"自动刷新" |
-| R8 | worker 出站队列无界：客户端不读时内存涨 | 客户端侧本来就连续读；V2 把背压做成契约（writer 高水位 → `Ctx` 暂停枚举），而不是偷偷丢行 |
+| R8 | worker 出站队列无界：客户端不读时内存涨 | **已修**：行帧有高水位（64 帧），超过就让产行任务小睡；控制帧（`End`/`Fail`）不受水位限制，否则客户端永远等不到结束 |
 
 ---
 

@@ -386,6 +386,7 @@ impl Backend for LocalBackend {
         }
 
         let total = plan.items.len() as u64;
+        let mut bytes_done: u64 = 0;
         let mut report = TransferReport::default();
         for (i, item) in plan.items.iter().enumerate() {
             // 取消之后不再开始新条目；剩下的**如实**记成 Cancelled，
@@ -406,9 +407,17 @@ impl Backend for LocalBackend {
             let outcome = match resolve_target(&to, plan.on_conflict) {
                 Ok(None) => TransferOutcome::Skipped,
                 Ok(Some(target)) => {
+                    let mut tick = |n: u64| {
+                        bytes_done += n;
+                        sink.progress(Progress {
+                            done: bytes_done,
+                            total: None,
+                            current: Some(item.from.path.clone()),
+                        });
+                    };
                     let r = match plan.mode {
-                        TransferMode::Move => move_path(&from, &target, cx),
-                        TransferMode::Copy => copy_path(&from, &target, cx),
+                        TransferMode::Move => move_path(&from, &target, cx, &mut tick),
+                        TransferMode::Copy => copy_path(&from, &target, cx, &mut tick),
                     };
                     match r {
                         Ok(bytes) => {
@@ -439,8 +448,8 @@ impl Backend for LocalBackend {
         }
 
         sink.progress(Progress {
-            done: total,
-            total: Some(total),
+            done: bytes_done,
+            total: Some(bytes_done.max(1)),
             current: None,
         });
         Ok(report)
@@ -692,6 +701,17 @@ fn info_from_meta(md: &fs::Metadata, name: &str, attrs: AttrSet) -> FileInfo {
             Perms::empty()
         },
         target: None,
+        mode: attrs.contains(AttrSet::MODE).then(|| md.mode()),
+        owner: if attrs.contains(AttrSet::OWNER) {
+            user_name(md.uid())
+        } else {
+            None
+        },
+        group: if attrs.contains(AttrSet::OWNER) {
+            group_name(md.gid())
+        } else {
+            None
+        },
     }
 }
 
@@ -709,7 +729,57 @@ fn info_from_stat(st: &libc::stat, name: &str) -> FileInfo {
         icon: None,
         perms: perms_from_mode(st.st_mode),
         target: None,
+        mode: Some(st.st_mode),
+        owner: user_name(st.st_uid),
+        group: group_name(st.st_gid),
     }
+}
+
+/// uid → 用户名（查不到就返回 `None`，不编数字）。
+fn user_name(uid: u32) -> Option<String> {
+    let mut buf = vec![0u8; 1024];
+    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut result: *mut libc::passwd = std::ptr::null_mut();
+    let rc = unsafe {
+        libc::getpwuid_r(
+            uid,
+            &mut pwd,
+            buf.as_mut_ptr() as *mut libc::c_char,
+            buf.len(),
+            &mut result,
+        )
+    };
+    if rc != 0 || result.is_null() {
+        return None;
+    }
+    unsafe { cstr(pwd.pw_name) }
+}
+
+/// gid → 组名。
+fn group_name(gid: u32) -> Option<String> {
+    let mut buf = vec![0u8; 1024];
+    let mut grp: libc::group = unsafe { std::mem::zeroed() };
+    let mut result: *mut libc::group = std::ptr::null_mut();
+    let rc = unsafe {
+        libc::getgrgid_r(
+            gid,
+            &mut grp,
+            buf.as_mut_ptr() as *mut libc::c_char,
+            buf.len(),
+            &mut result,
+        )
+    };
+    if rc != 0 || result.is_null() {
+        return None;
+    }
+    unsafe { cstr(grp.gr_name) }
+}
+
+unsafe fn cstr(ptr: *const libc::c_char) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
+    Some(std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned())
 }
 
 // ── 复制/移动 ──────────────────────────────────────────────────────────────
@@ -769,7 +839,7 @@ fn remove_existing(dst: &Path) -> Result<(), Error> {
 }
 
 /// 复制（目录递归、符号链接原样复制）。返回写出的字节数。
-fn copy_path(src: &Path, dst: &Path, cx: &Ctx) -> Result<u64, Error> {
+fn copy_path(src: &Path, dst: &Path, cx: &Ctx, tick: &mut dyn FnMut(u64)) -> Result<u64, Error> {
     cx.check()?;
     let md = fs::symlink_metadata(src).map_err(|e| io_error(src, &e))?;
 
@@ -793,16 +863,21 @@ fn copy_path(src: &Path, dst: &Path, cx: &Ctx) -> Result<u64, Error> {
         for entry in entries {
             cx.check()?;
             let entry = entry.map_err(|e| io_error(src, &e))?;
-            bytes += copy_path(&entry.path(), &dst.join(entry.file_name()), cx)?;
+            bytes += copy_path(&entry.path(), &dst.join(entry.file_name()), cx, tick)?;
         }
         return Ok(bytes);
     }
 
-    copy_file_atomic(src, dst, cx)
+    copy_file_atomic(src, dst, cx, tick)
 }
 
 /// 先写临时名再原子改名：中途失败/取消都不会留下"写了一半的目标文件"。
-fn copy_file_atomic(src: &Path, dst: &Path, cx: &Ctx) -> Result<u64, Error> {
+fn copy_file_atomic(
+    src: &Path,
+    dst: &Path,
+    cx: &Ctx,
+    tick: &mut dyn FnMut(u64),
+) -> Result<u64, Error> {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let name = dst
         .file_name()
@@ -817,7 +892,7 @@ fn copy_file_atomic(src: &Path, dst: &Path, cx: &Ctx) -> Result<u64, Error> {
     let r = (|| -> Result<u64, Error> {
         // 分块复制：每个块之间检查取消。`fs::copy` 是一次不可中断的 syscall，
         // 取消只能等到它结束——那样"取消后不留半成品"就成了运气问题。
-        let bytes = copy_in_chunks(src, &tmp, cx)?;
+        let bytes = copy_in_chunks(src, &tmp, cx, tick)?;
         // 发布之前再查一次：取消可能刚好落在最后一个块之后
         cx.check()?;
         if let Ok(md) = fs::symlink_metadata(dst) {
@@ -837,7 +912,12 @@ fn copy_file_atomic(src: &Path, dst: &Path, cx: &Ctx) -> Result<u64, Error> {
 }
 
 /// 分块复制（256 KiB 一块），每块之间检查取消。
-fn copy_in_chunks(src: &Path, dst: &Path, cx: &Ctx) -> Result<u64, Error> {
+fn copy_in_chunks(
+    src: &Path,
+    dst: &Path,
+    cx: &Ctx,
+    tick: &mut dyn FnMut(u64),
+) -> Result<u64, Error> {
     use std::io::{Read, Write};
     let mut input = fs::File::open(src).map_err(|e| io_error(src, &e))?;
     let mut output = fs::File::create(dst).map_err(|e| io_error(dst, &e))?;
@@ -853,13 +933,14 @@ fn copy_in_chunks(src: &Path, dst: &Path, cx: &Ctx) -> Result<u64, Error> {
             .write_all(&buffer[..read])
             .map_err(|e| io_error(dst, &e))?;
         total += read as u64;
+        tick(read as u64);
     }
     output.flush().map_err(|e| io_error(dst, &e))?;
     Ok(total)
 }
 
 /// 移动：同设备就是 `rename(2)`（O(1)），跨设备退化成"复制成功后再删源"。
-fn move_path(src: &Path, dst: &Path, cx: &Ctx) -> Result<u64, Error> {
+fn move_path(src: &Path, dst: &Path, cx: &Ctx, tick: &mut dyn FnMut(u64)) -> Result<u64, Error> {
     cx.check()?;
     // 目标类型不一致时先清掉（目录盖文件、文件盖目录都不该发生）
     if let (Ok(s), Ok(d)) = (fs::symlink_metadata(src), fs::symlink_metadata(dst)) {
@@ -870,7 +951,7 @@ fn move_path(src: &Path, dst: &Path, cx: &Ctx) -> Result<u64, Error> {
     match fs::rename(src, dst) {
         Ok(()) => Ok(0),
         Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
-            let bytes = copy_path(src, dst, cx)?;
+            let bytes = copy_path(src, dst, cx, tick)?;
             cx.check()?;
             // 复制成功之后才删源：宁可留副本，也不能两边都没有
             remove_existing(src)?;

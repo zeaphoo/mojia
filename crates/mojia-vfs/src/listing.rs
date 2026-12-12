@@ -158,6 +158,15 @@ impl Transfer {
         self.cancel_inner();
     }
 
+    /// 请求取消但**继续收**终态：worker 可能已经把这一项做完了，
+    /// 调用方需要知道真实结果（"取消了但文件其实已经在了"不能谎报成取消）。
+    pub fn request_cancel(&mut self) {
+        if !self.finished {
+            self.conn
+                .fire(mojia_vfs_proto::Message::Cancel { target: self.req });
+        }
+    }
+
     fn cancel_inner(&mut self) {
         if !self.finished {
             self.finished = true;

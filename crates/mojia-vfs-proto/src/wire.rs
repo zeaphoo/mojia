@@ -455,6 +455,9 @@ mod tests {
             icon: None,
             perms: Perms::READ | Perms::WRITE,
             target: None,
+            mode: None,
+            owner: None,
+            group: None,
         }
     }
 

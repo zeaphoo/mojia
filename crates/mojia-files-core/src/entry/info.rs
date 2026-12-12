@@ -63,6 +63,9 @@ mod tests {
             icon: None,
             perms: Perms::READ | Perms::WRITE | Perms::RENAME | Perms::DELETE,
             target: None,
+            mode: None,
+            owner: None,
+            group: None,
         }
     }
 

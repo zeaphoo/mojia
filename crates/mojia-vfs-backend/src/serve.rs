@@ -23,12 +23,14 @@
 //! 每个请求 spawn 一个任务，`Cancel{target}` 通过 `CancelHandle` 触发对应任务的
 //! 协作式取消（[`crate::Ctx`]）。
 //!
-//! ## 已知限制（V1）
+//! ## 背压（`docs/25` §11 R8）
 //!
-//! 出站队列是**无界**的。客户端完全不读时，worker 会一直往队列里塞行（内存涨）。
-//! 换有界队列要求 `Sink` 能 await，而 `Sink` 刻意是执行器无关的同步 trait
-//! （`docs/25` §4.6）；正确做法是让 writer 在高水位时暂停枚举（用 `Ctx` 反压），
-//! 留到 V2 和客户端背压一起做。
+//! 出站队列本身无界（控制帧不能被行批次挡住），但**行帧**有水位：队列里超过
+//! [`HIGH_WATER`] 帧时，产行的那条任务原地小睡，直到 writer 把队列排空。
+//! 客户端不读的时候 worker 会停下来，而不是一直往内存里堆行。
+//!
+//! 为什么是"小睡"而不是 await：`Sink` 是执行器无关的同步 trait（`docs/25` §4.6），
+//! 它没法 await；`sleep(1ms)` 会交出线程，所以 writer 一定能被调度到。
 
 use std::collections::HashMap;
 use std::io;
@@ -47,6 +49,9 @@ use tokio::sync::mpsc;
 
 use crate::io::{self as raw, peer_uid};
 use crate::{Backend, CancelHandle, Ctx, EventSink};
+
+/// 行帧的水位：队列里超过这么多帧就让产行任务歇一下（每帧最多 512 行）。
+pub const HIGH_WATER: usize = 64;
 
 /// 一条待发出的帧（`fds` 会随这次 `sendmsg` 一起走，之后由 `OwnedFd` 关掉本地那份）。
 struct Outgoing {
@@ -118,14 +123,16 @@ pub async fn serve_stream(
     let afd = Arc::new(unsafe { AsyncFd::register(fd)? });
     let (tx, rx) = mpsc::unbounded_channel();
 
+    let inflight = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let conn = Arc::new(Conn {
         backend,
         mount,
         out: tx,
+        inflight: inflight.clone(),
         cancels: Mutex::new(HashMap::new()),
     });
 
-    let writer = tokio::spawn(writer_loop(afd.clone(), rx));
+    let writer = tokio::spawn(writer_loop(afd.clone(), rx, inflight));
     let read = reader_loop(afd, conn.clone()).await;
 
     // 让 writer 把队列里剩下的帧（尤其是最后那条 `Fail`）发完再收
@@ -138,6 +145,8 @@ struct Conn {
     backend: Arc<dyn Backend>,
     mount: MountId,
     out: mpsc::UnboundedSender<Outgoing>,
+    /// 队列里还没写出去的帧数（背压用）。
+    inflight: Arc<std::sync::atomic::AtomicUsize>,
     /// 在飞请求 → 取消柄。`Cancel{target}` 查这张表。
     cancels: Mutex<HashMap<u32, CancelHandle>>,
 }
@@ -147,6 +156,8 @@ impl Conn {
         match Frame::new(req, message).encode() {
             Ok(bytes) => {
                 // 接收端没了就静默丢弃：这条连接已经没有意义
+                self.inflight
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let _ = self.out.send(Outgoing { bytes, fds });
             }
             Err(e) => eprintln!("mojia-vfs: 编码失败（{e}）"),
@@ -222,6 +233,7 @@ impl Conn {
                 tokio::spawn(async move {
                     let mut sink = RowsSink {
                         out: this.out.clone(),
+                        inflight: this.inflight.clone(),
                         req,
                         finished: AtomicBool::new(false),
                     };
@@ -361,13 +373,25 @@ impl Conn {
 /// 枚举/查询的出口：直接把 `Sink` 调用变成 `Rows`/`End`/`Fail` 帧。
 struct RowsSink {
     out: mpsc::UnboundedSender<Outgoing>,
+    inflight: Arc<std::sync::atomic::AtomicUsize>,
     req: ReqId,
     finished: AtomicBool,
 }
 
 impl RowsSink {
     fn emit(&self, message: Message) {
+        // 行批次：队列太深就先歇一下（背压）。控制帧（`End`/`Fail`）走
+        // `emit_now`——它们不能被行挡住，否则客户端永远等不到结束。
+        while self.inflight.load(std::sync::atomic::Ordering::Relaxed) > HIGH_WATER {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        self.emit_now(message);
+    }
+
+    fn emit_now(&self, message: Message) {
         if let Ok(bytes) = Frame::new(self.req, message).encode() {
+            self.inflight
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let _ = self.out.send(Outgoing {
                 bytes,
                 fds: Vec::new(),
@@ -389,12 +413,12 @@ impl Sink for RowsSink {
     }
 
     fn done(&mut self, summary: Summary) {
-        self.emit(Message::End { summary });
+        self.emit_now(Message::End { summary });
         self.finished.store(true, Ordering::Relaxed);
     }
 
     fn fail(&mut self, error: Error) {
-        self.emit(Message::Fail { error });
+        self.emit_now(Message::Fail { error });
         self.finished.store(true, Ordering::Relaxed);
     }
 }
@@ -436,8 +460,13 @@ impl EventSink for EventOut {
 }
 
 /// 串行写。fd 与"它属于哪一帧"绑在同一次 `sendmsg` 上，所以只能有一个写者。
-async fn writer_loop(afd: Arc<AsyncFd<OwnedFd>>, mut rx: mpsc::UnboundedReceiver<Outgoing>) {
+async fn writer_loop(
+    afd: Arc<AsyncFd<OwnedFd>>,
+    mut rx: mpsc::UnboundedReceiver<Outgoing>,
+    inflight: Arc<std::sync::atomic::AtomicUsize>,
+) {
     while let Some(out) = rx.recv().await {
+        inflight.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         let fds: Vec<std::os::fd::RawFd> = out.fds.iter().map(|f| f.as_raw_fd()).collect();
         let mut written = 0;
         while written < out.bytes.len() {

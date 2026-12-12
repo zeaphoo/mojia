@@ -94,9 +94,9 @@ pub fn details_now(uri: &str) -> Result<ItemDetails, OpError> {
         content_type,
         size: (!is_dir).then_some(info.size.unwrap_or(0)),
         modified: info.mtime.map(|time| time.secs),
-        permissions: None,
-        owner: None,
-        group: None,
+        permissions: info.mode.and_then(permission_string),
+        owner: info.owner.clone(),
+        group: info.group.clone(),
         symlink_target: info.target.clone(),
     })
 }
@@ -149,6 +149,28 @@ pub async fn folder_size(uri: String, token: TransferToken) -> Result<FolderSize
     super::run_blocking(move || folder_size_now(&uri, &token, &mut |_| {})).await
 }
 
+/// `unix::mode` → `rwxr-xr-x`。
+fn permission_string(mode: u32) -> Option<String> {
+    (mode & 0o7777 != 0).then(|| {
+        let bits = [
+            (0o400, 'r'),
+            (0o200, 'w'),
+            (0o100, 'x'),
+            (0o040, 'r'),
+            (0o020, 'w'),
+            (0o010, 'x'),
+            (0o004, 'r'),
+            (0o002, 'w'),
+            (0o001, 'x'),
+        ];
+        let mut text = String::with_capacity(9);
+        for (mask, ch) in bits {
+            text.push(if mode & mask != 0 { ch } else { '-' });
+        }
+        text
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,11 +212,12 @@ mod tests {
         let details = details_now(&dir.uri_of("a.txt")).expect("读属性");
         assert_eq!(details.size, Some(5));
         assert_eq!(details.kind, "文件");
-        // `unix::mode` / owner 还不在 VFS 的属性集里（docs/25 §3 C2 的
-        // `AttrSet` 目前只有 size/mtime/kind/perms/content-type/icon/target）。
-        // 详情面板的这两列暂时留空，等 `AttrSet::MODE` 加上再补。
-        assert!(details.permissions.is_none());
-        assert!(details.owner.is_none());
+        // `AttrSet::MODE` / `OWNER` 现在有了（docs/25 §3 C2）
+        assert!(details
+            .permissions
+            .as_deref()
+            .is_some_and(|text| text.len() == 9));
+        assert!(details.owner.is_some(), "属主该查得到");
         assert!(!details.type_label.is_empty());
     }
 

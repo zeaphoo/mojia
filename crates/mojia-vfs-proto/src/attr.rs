@@ -28,6 +28,10 @@ bitflags! {
         const ICON = 1 << 6;
         /// 符号链接指向的原始字符串（可能是相对路径，所以不是 `VfsPath`）。
         const SYMLINK_TARGET = 1 << 7;
+        /// `unix::mode` 的权限位（`0o755` 这种）。详情面板要它。
+        const MODE = 1 << 8;
+        /// 属主/属组名。要查 passwd/group，所以单独一位、**不在** `BASIC` 里。
+        const OWNER = 1 << 9;
 
         /// 枚举时请求的廉价集合。**新增昂贵属性时不要往这里加**。
         const BASIC = Self::ID.bits() | Self::SIZE.bits() | Self::MTIME.bits()
@@ -35,7 +39,8 @@ bitflags! {
 
         const ALL = Self::ID.bits() | Self::SIZE.bits() | Self::MTIME.bits()
             | Self::KIND.bits() | Self::PERMS.bits() | Self::CONTENT_TYPE.bits()
-            | Self::ICON.bits() | Self::SYMLINK_TARGET.bits();
+            | Self::ICON.bits() | Self::SYMLINK_TARGET.bits() | Self::MODE.bits()
+            | Self::OWNER.bits();
     }
 }
 
@@ -151,6 +156,12 @@ pub struct FileInfo {
     pub perms: Perms,
     /// 符号链接的原始目标（可能相对、可能越界，所以不解析成 `VfsPath`）。
     pub target: Option<String>,
+    /// `unix::mode` 的权限位（只请求了 [`AttrSet::MODE`] 时才有）。
+    pub mode: Option<u32>,
+    /// 属主名（只请求了 [`AttrSet::OWNER`] 时才有）。
+    pub owner: Option<String>,
+    /// 属组名。
+    pub group: Option<String>,
 }
 
 impl FileInfo {
@@ -166,6 +177,9 @@ impl FileInfo {
             icon: None,
             perms: Perms::empty(),
             target: None,
+            mode: None,
+            owner: None,
+            group: None,
         }
     }
 

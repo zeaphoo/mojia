@@ -342,10 +342,13 @@ fn transfer_one(
         .transfer(plan)
         .map_err(|error| OpError::from_entry(fs::map_error(error)))?;
 
+    let mut asked = false;
     loop {
-        if cancel.load(Ordering::Relaxed) {
-            transfer.cancel();
-            return Err(OpError::new(OpErrorKind::Other, "已取消"));
+        if !asked && cancel.load(Ordering::Relaxed) {
+            // 请求取消，但**继续收终态**：worker 可能刚好已经把这一项做完了，
+            // 那就如实报成功——"取消了但其实文件已经在"不能谎报成取消。
+            asked = true;
+            transfer.request_cancel();
         }
         match transfer.recv_timeout(Duration::from_millis(200)) {
             Ok(VfsEvent::Progress(progress)) => {
