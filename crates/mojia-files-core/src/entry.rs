@@ -2,37 +2,19 @@
 //!
 //! 分工照 `openxplorer` 的 `ox-core::entry`（只借鉴设计）：
 //!
-//! - [`enumerate`]：阻塞枚举 + 读取线程 + 分批投递（`GFileInfo` 的转换**不在主循环**）；
-//! - [`info`]：`GFileInfo` → [`Entry`]，全仓唯一的转换点；
-//! - [`attributes`]：可选属性的读取（gvfs 后端常常缺属性）；
-//! - [`classify`]：类型判定与"类型"列的文案。
+//! - [`enumerate`]：阻塞枚举 + 读取线程 + 分批投递（`FileInfo` 的转换**不在主循环**）；
+//! - [`info`]：`mojia_vfs::FileInfo` → [`Entry`]，全仓唯一的转换点；
+//! - [`classify`]：类型判定、"类型"列的文案与图标名。
 //!
-//! `Entry` 里的 `icon` 是 `gio::Icon` —— 这是唯一的 gio 类型泄漏，因为它就是
-//! 图标的表示，GTK 直接吃（`gtk::Image::from_gicon`）。
+//! `Entry` 现在带 [`mojia_vfs::FileId`]：**身份**不再是 URI（`docs/25` §3 C2）。
+//! 重命名之后 id 不变，UI 的选中/缓存才不会丢。
 
-pub mod attributes;
 pub mod classify;
 pub mod enumerate;
 pub mod info;
 
 pub use enumerate::{block_on, read_all, EntryError, EntryErrorKind, Listing, ListingHandle, Read};
 pub use info::entry_from_info;
-
-/// 枚举一个文件夹时请求的属性。
-///
-/// **故意不含 `thumbnail::*`**：GIO 会为枚举到的每一行（包括用户永远滚不到的）
-/// 计算 URI 哈希并查缩略图缓存，实测 2 万个本地文件慢约 3 倍。
-/// 缩略图在行被绑定时单独查，见 [`THUMBNAIL_ATTRIBUTES`]。
-pub const ATTRIBUTES: &str = concat!(
-    "standard::name,standard::display-name,standard::type,standard::is-hidden,",
-    "standard::is-symlink,standard::size,standard::content-type,standard::fast-content-type,",
-    "standard::is-virtual,standard::icon,time::modified,owner::user,owner::group,unix::mode,",
-    "access::can-rename,access::can-trash,access::can-delete,access::can-write,",
-    "trash::orig-path,trash::deletion-date",
-);
-
-/// 行被视图绑定时才查的缩略图属性。
-pub const THUMBNAIL_ATTRIBUTES: &str = "thumbnail::path,thumbnail::is-valid,thumbnail::failed";
 
 /// 条目是什么。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,10 +31,11 @@ pub enum EntryKind {
 
 /// 文件夹里的一行。
 ///
-/// 只放"显示和排序需要"的字段：不缓存 `GFileInfo`（一万行里每行多几百字节），
-/// 需要时用 [`Entry::uri`] 现造 `gio::File`。
+/// 只放"显示和排序需要"的字段：不缓存 `FileInfo`（一万行里每行多几百字节）。
 #[derive(Debug, Clone)]
 pub struct Entry {
+    /// 稳定身份（mount 内唯一、改名不变）。UI 的选中/缓存按它走。
+    pub id: mojia_vfs::FileId,
     /// 完整 URI（本地就是 `file:///…`）。
     pub uri: String,
     /// 显示名。
@@ -115,11 +98,6 @@ impl Entry {
             .map(|(path, _)| path)
     }
 
-    /// 现造 `gio::File`。
-    pub fn file(&self) -> gio::File {
-        gio::File::for_uri(&self.uri)
-    }
-
     /// 父目录的 URI（纯字符串操作：`file:///tmp/a/b` → `file:///tmp/a`）。
     pub fn parent_uri(&self) -> Option<String> {
         let trimmed = self.uri.trim_end_matches('/');
@@ -144,6 +122,7 @@ mod tests {
 
     fn entry(kind: EntryKind, name: &str, size: Option<u64>) -> Entry {
         Entry {
+            id: mojia_vfs::FileId::from_u64(name.len() as u64),
             uri: format!("file:///tmp/{name}"),
             name: name.to_string(),
             sort_key: name.into(),
@@ -169,12 +148,6 @@ mod tests {
         let dir = entry(EntryKind::Directory, "src", None);
         assert!(dir.is_dir());
         assert_eq!(dir.size_text(), "—");
-    }
-
-    #[test]
-    fn attributes_never_ask_for_thumbnails() {
-        assert!(!ATTRIBUTES.contains("thumbnail::"));
-        assert!(THUMBNAIL_ATTRIBUTES.contains("thumbnail::path"));
     }
 
     #[test]

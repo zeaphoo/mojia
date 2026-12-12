@@ -85,6 +85,7 @@ mod tests {
 
     fn entry(kind: EntryKind, name: &str, size: u64, modified: i64, type_label: &str) -> Entry {
         Entry {
+            id: mojia_vfs::FileId::from_u64(0),
             uri: format!("file:///tmp/{name}"),
             name: name.to_string(),
             sort_key: name.into(),

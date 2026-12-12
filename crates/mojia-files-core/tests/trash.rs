@@ -249,9 +249,15 @@ fn stats_count_items_and_bytes_then_drop_to_zero() {
 
     let after = ops::trash::trash_stats_now();
     assert_eq!(after.items, before.items + 1, "一个目录算一条");
-    assert!(after.bytes >= before.bytes + 1024, "大小要把目录里的文件算进去");
+    assert!(
+        after.bytes >= before.bytes + 1024,
+        "大小要把目录里的文件算进去"
+    );
 
     let emptied = ops::trash::empty_trash_now();
     assert!(!emptied.all_failed());
-    assert_eq!(ops::trash::trash_stats_now(), ops::trash::TrashStats::default());
+    assert_eq!(
+        ops::trash::trash_stats_now(),
+        ops::trash::TrashStats::default()
+    );
 }

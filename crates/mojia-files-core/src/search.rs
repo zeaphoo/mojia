@@ -10,11 +10,14 @@
 //!
 //! 阻塞遍历跑在独立线程上，UI 只消费事件流（和 `ops::transfer` 一个套路）。
 
-use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 
-use gio::prelude::*;
+use mojia_vfs::{AttrSet, ListingEvent, WaitError};
 
-use crate::entry::{entry_from_info, Entry, EntryError, ATTRIBUTES};
+use crate::entry::{entry_from_info, Entry, EntryError};
+use crate::fs;
 
 /// 一次搜索请求。
 #[derive(Debug, Clone)]
@@ -59,28 +62,28 @@ pub enum SearchEvent {
     Failed(EntryError),
 }
 
-/// 取消句柄。
+/// 取消句柄（协作式：遍历线程在每个条目之间看一次）。
 #[derive(Debug, Clone)]
 pub struct SearchToken {
-    cancellable: gio::Cancellable,
+    cancel: Arc<AtomicBool>,
 }
 
 impl SearchToken {
     /// 取消。
     pub fn cancel(&self) {
-        self.cancellable.cancel();
+        self.cancel.store(true, Ordering::Relaxed);
     }
 
     /// 是否已取消。
     pub fn is_cancelled(&self) -> bool {
-        self.cancellable.is_cancelled()
+        self.cancel.load(Ordering::Relaxed)
     }
 }
 
 impl Default for SearchToken {
     fn default() -> Self {
         Self {
-            cancellable: gio::Cancellable::new(),
+            cancel: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -96,11 +99,11 @@ impl SearchTask {
     pub fn start(query: SearchQuery) -> Self {
         let token = SearchToken::default();
         let (sender, receiver) = async_channel::unbounded();
-        let cancellable = token.cancellable.clone();
+        let cancel = token.cancel.clone();
         let thread_sender = sender.clone();
         let thread = std::thread::Builder::new()
             .name("mojia-files-search".to_string())
-            .spawn(move || run(query, &cancellable, &thread_sender));
+            .spawn(move || run(query, &cancel, &thread_sender));
         if thread.is_err() {
             let _ = sender.send_blocking(SearchEvent::Failed(EntryError {
                 kind: crate::entry::EntryErrorKind::Other,
@@ -142,73 +145,96 @@ impl SearchHandle {
 }
 
 /// 遍历线程。
-fn run(
-    query: SearchQuery,
-    cancellable: &gio::Cancellable,
-    sender: &async_channel::Sender<SearchEvent>,
-) {
+fn run(query: SearchQuery, cancel: &Arc<AtomicBool>, sender: &async_channel::Sender<SearchEvent>) {
     let matcher = Matcher::new(&query.text);
-    let mut stack: Vec<gio::File> = vec![gio::File::for_uri(&query.root_uri)];
+    let mut stack: Vec<String> = vec![query.root_uri.clone()];
     let mut scanned: u64 = 0;
     let mut found: usize = 0;
     let mut batch: Vec<SearchHit> = Vec::new();
     let mut truncated = false;
 
-    while let Some(dir) = stack.pop() {
-        if cancellable.is_cancelled() {
+    let fs = match fs::shared() {
+        Ok(fs) => fs,
+        Err(error) => {
+            let _ = sender.send_blocking(SearchEvent::Failed(error));
             return;
         }
-        let enumerator = match dir.enumerate_children(
-            ATTRIBUTES,
-            gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
-            Some(cancellable),
-        ) {
-            Ok(enumerator) => enumerator,
+    };
+
+    while let Some(dir_uri) = stack.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        let (mounted, path) = match fs.mounted(&dir_uri) {
+            Ok(value) => value,
             // 单个目录打不开（权限/被删）就跳过，不中断整次搜索。
             Err(_) if scanned > 0 => continue,
             Err(error) => {
-                let _ = sender.send_blocking(SearchEvent::Failed(EntryError {
-                    kind: crate::entry::EntryErrorKind::Other,
-                    message: error.to_string(),
-                }));
+                let _ = sender.send_blocking(SearchEvent::Failed(error));
                 return;
             }
         };
+        let spec = mounted.spec().clone();
+        let mut listing = match mounted.listing(&path, AttrSet::BASIC) {
+            Ok(listing) => listing,
+            Err(_) if scanned > 0 => continue,
+            Err(error) => {
+                let _ = sender.send_blocking(SearchEvent::Failed(fs::map_error(error)));
+                return;
+            }
+        };
+
         loop {
-            if cancellable.is_cancelled() {
+            if cancel.load(Ordering::Relaxed) {
                 return;
             }
-            let info = match enumerator.next_file(Some(cancellable)) {
-                Ok(Some(info)) => info,
-                Ok(None) => break,
-                Err(_) => break,
-            };
-            scanned += 1;
-            let child = enumerator.child(&info);
-            let entry = entry_from_info(&child, &info);
-            let is_dir = entry.is_dir();
-            let hidden = entry.is_hidden;
-            if matcher.matches(&entry.name) {
-                let parent_uri = dir.uri().to_string();
-                batch.push(SearchHit { entry, parent_uri });
-                found += 1;
-                if found >= query.limit {
-                    truncated = true;
-                    break;
+            match listing.recv_timeout(Duration::from_millis(250)) {
+                Ok(ListingEvent::Rows(rows)) => {
+                    for info in rows {
+                        scanned += 1;
+                        let Ok(child) = path.join(&info.name) else {
+                            continue;
+                        };
+                        let child_uri = fs::uri_of(&spec, &child);
+                        let entry = entry_from_info(child_uri.clone(), &info);
+                        let is_dir = entry.is_dir();
+                        let hidden = entry.is_hidden;
+                        if matcher.matches(&entry.name) {
+                            batch.push(SearchHit {
+                                entry,
+                                parent_uri: dir_uri.clone(),
+                            });
+                            found += 1;
+                            if found >= query.limit {
+                                truncated = true;
+                                break;
+                            }
+                        }
+                        if is_dir && (query.include_hidden || !hidden) {
+                            stack.push(child_uri);
+                        }
+                        if batch.len() >= 64
+                            && sender
+                                .send_blocking(SearchEvent::Rows(std::mem::take(&mut batch)))
+                                .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    if truncated {
+                        break;
+                    }
                 }
-            }
-            if is_dir && (query.include_hidden || !hidden) {
-                stack.push(child);
-            }
-            if batch.len() >= 64
-                && sender
-                    .send_blocking(SearchEvent::Rows(std::mem::take(&mut batch)))
-                    .is_err()
-            {
-                return;
+                Ok(ListingEvent::Progress(_)) => {}
+                Ok(ListingEvent::End(_)) => break,
+                Ok(ListingEvent::Failed(error)) => {
+                    let _ = sender.send_blocking(SearchEvent::Failed(fs::map_error(error)));
+                    return;
+                }
+                Err(WaitError::Timeout) => continue,
+                Err(WaitError::Closed) => break,
             }
         }
-        let _ = enumerator.close(Some(cancellable));
         if truncated {
             break;
         }
@@ -377,13 +403,15 @@ pub fn search_all(query: SearchQuery) -> (Vec<SearchHit>, u64, bool) {
     (hits, scanned, truncated)
 }
 
-/// 把一个本地路径列表变成 URI（测试脚手架用）。
+/// 把一个本地路径变成 URI（测试脚手架用）。
 pub fn uri_of(path: &std::path::Path) -> String {
-    gio::File::for_path(path).uri().to_string()
+    glib::filename_to_uri(path, None::<&str>)
+        .map(|uri| uri.to_string())
+        .unwrap_or_else(|_| path.display().to_string())
 }
 
 /// 建临时目录（测试脚手架用）。
-pub fn temp_dir(tag: &str) -> PathBuf {
+pub fn temp_dir(tag: &str) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!(
         "mojia-search-{}-{}-{tag}",
         std::process::id(),
@@ -400,7 +428,7 @@ pub fn temp_dir(tag: &str) -> PathBuf {
 mod tests {
     use super::*;
 
-    struct TempDir(PathBuf);
+    struct TempDir(std::path::PathBuf);
 
     impl TempDir {
         fn new(tag: &str) -> Self {

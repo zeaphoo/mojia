@@ -5,8 +5,6 @@
 
 use std::path::{Path, PathBuf};
 
-use gio::prelude::*;
-
 /// 这个地址是哪一类位置。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocationKind {
@@ -63,26 +61,33 @@ impl Location {
         Self::for_path(&path)
     }
 
-    /// 从一个 `gio::File` 构造（枚举回调、拖放、D-Bus 请求都从这里进来）。
-    pub fn for_file(file: &gio::File) -> Self {
-        let uri = file.uri().to_string();
-        if let Some(kind_and_name) = virtual_location(&uri) {
+    /// 从 URI 构造（拖放、D-Bus 请求、历史记录都从这里进来）。
+    pub fn for_uri(uri: &str) -> Self {
+        if let Some((kind, name)) = virtual_location(uri) {
             return Self {
-                uri,
-                name: kind_and_name.1,
-                kind: kind_and_name.0,
+                uri: uri.to_string(),
+                name,
+                kind,
             };
         }
-        let path = file.path();
-        let name = match &path {
-            Some(path) => display_name_for_path(path),
-            None => file
-                .basename()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| uri.clone()),
-        };
+        if uri.starts_with("file://") {
+            if let Ok((path, _host)) = glib::filename_from_uri(uri) {
+                return Self {
+                    uri: uri.to_string(),
+                    name: display_name_for_path(&path),
+                    kind: LocationKind::Folder,
+                };
+            }
+        }
+        let name = uri
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .filter(|tail| !tail.is_empty() && !tail.contains("://"))
+            .map(str::to_string)
+            .unwrap_or_else(|| uri.to_string());
         Self {
-            uri,
+            uri: uri.to_string(),
             name,
             kind: LocationKind::Folder,
         }
@@ -90,7 +95,14 @@ impl Location {
 
     /// 从本地路径构造。
     pub fn for_path(path: &Path) -> Self {
-        Self::for_file(&gio::File::for_path(path))
+        let uri = glib::filename_to_uri(path, None::<&str>)
+            .map(|uri| uri.to_string())
+            .unwrap_or_else(|_| path.display().to_string());
+        Self {
+            uri,
+            name: display_name_for_path(path),
+            kind: LocationKind::Folder,
+        }
     }
 
     /// 解析用户给的地址：`~`、相对路径、`file://`、`trash://`。
@@ -133,7 +145,7 @@ impl Location {
             if !supported {
                 return Err(LocationError::UnsupportedScheme(scheme.to_string()));
             }
-            return Ok(Self::for_file(&gio::File::for_uri(input)));
+            return Ok(Self::for_uri(input));
         }
         let path = Path::new(input);
         let absolute: PathBuf = if path.is_absolute() {
@@ -161,14 +173,11 @@ impl Location {
         self.kind
     }
 
-    /// 对应的 `gio::File`（每次现造，**不缓存**）。
-    pub fn file(&self) -> gio::File {
-        gio::File::for_uri(&self.uri)
-    }
-
     /// 这个位置现在是否存在（远程 URI 会触发一次查询）。
     pub fn exists(&self) -> bool {
-        self.file().query_exists(gio::Cancellable::NONE)
+        crate::fs::shared()
+            .map(|fs| fs.exists(&self.uri))
+            .unwrap_or(false)
     }
 
     /// 是不是文件系统根。
@@ -176,12 +185,14 @@ impl Location {
         self.uri == "file:///"
     }
 
-    /// 上一级。
+    /// 上一级。纯地址运算，**不查文件系统**（面包屑要能离线算）。
     pub fn parent(&self) -> Option<Self> {
-        match self.kind {
-            LocationKind::Trash => Some(Self::for_path(Path::new("/"))),
-            _ => self.file().parent().map(|parent| Self::for_file(&parent)),
+        if self.kind == LocationKind::Trash {
+            return Some(Self::for_path(Path::new("/")));
         }
+        let address = crate::fs::address_of(&self.uri).ok()?;
+        let parent = address.path.parent()?;
+        Some(Self::for_uri(&crate::fs::uri_of(&address.spec, &parent)))
     }
 
     /// 面包屑：从根到当前，超过 `max` 节时中间折叠成 `…`。
@@ -237,10 +248,9 @@ impl Location {
 
 /// 这个位置是不是目录（查不到时按"不是"处理，让调用方去开上级目录）。
 pub fn is_directory(location: &Location) -> bool {
-    location
-        .file()
-        .query_file_type(gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE)
-        == gio::FileType::Directory
+    crate::fs::shared()
+        .map(|fs| fs.is_dir(location.uri()))
+        .unwrap_or(false)
 }
 
 /// 把绝对路径转成 `file://` URI（剪贴板里常常只有纯文本路径）。
@@ -355,10 +365,10 @@ pub fn resolve_argument(input: &str) -> Result<Location, LocationError> {
     if location.kind != LocationKind::Folder {
         return Ok(location);
     }
-    let file = location.file();
-    // `G_FILE_TYPE_UNKNOWN` 表示查不到（不存在/没权限）：按目录处理，让枚举去报错。
-    let file_type = file.query_file_type(gio::FileQueryInfoFlags::NONE, gio::Cancellable::NONE);
-    let is_directory = matches!(file_type, gio::FileType::Directory | gio::FileType::Unknown);
+    // 查不到（不存在/没权限）按目录处理，让枚举去报错。
+    let is_directory = crate::fs::shared()
+        .map(|fs| fs.is_dir(location.uri()))
+        .unwrap_or(true);
     if is_directory {
         return Ok(location);
     }
@@ -367,7 +377,9 @@ pub fn resolve_argument(input: &str) -> Result<Location, LocationError> {
 
 /// `chain` 里出现主目录、且它前面还有祖先时，返回从主目录开始的切片。
 fn trim_to_home(chain: &[Location]) -> Option<Vec<Location>> {
-    let home_uri = gio::File::for_path(glib::home_dir()).uri().to_string();
+    let home_uri = glib::filename_to_uri(glib::home_dir(), None::<&str>)
+        .map(|uri| uri.to_string())
+        .unwrap_or_default();
     let index = chain
         .iter()
         .position(|location| location.uri() == home_uri)?;

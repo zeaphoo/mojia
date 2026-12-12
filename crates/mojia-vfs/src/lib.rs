@@ -44,7 +44,8 @@ pub use listing::{collect, Listing, ListingEvent, Transfer, TransferEvent, WaitE
 
 /// 应用只依赖 `mojia-vfs`，不必直接依赖协议层。
 pub use mojia_vfs_proto::{
-    Address, AttrSet, AuthCaps, Caps, ConflictPolicy, EntryKind, Error, ErrorKind, Event, FileId,
+    Address, AttrSet, AuthCaps, BackendId, Caps, ConflictPolicy, EntryKind, Error, ErrorKind,
+    Event, FileId,
     FileInfo, Handle, Limits, LinkCaps, Location, MountEntry, MountId, MountSpec, MutateOp,
     OpenMode, Opened, Perms, Progress, Rights, SeekCaps, Summary, Timestamp, TransferCaps,
     TransferItem, TransferMode, TransferOutcome, TransferPlan, TransferReport, VfsPath, WatchCaps,

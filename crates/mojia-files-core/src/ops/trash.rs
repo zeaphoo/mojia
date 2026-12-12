@@ -185,7 +185,9 @@ pub struct TrashStats {
 
 /// 统计本机回收站。取不到目录就返回全零（= 空的，不报错）。
 pub fn trash_stats_now() -> TrashStats {
-    let Some(trash) = local_trash_dir() else { return TrashStats::default() };
+    let Some(trash) = local_trash_dir() else {
+        return TrashStats::default();
+    };
     let files = trash.join("files");
     let Ok(entries) = std::fs::read_dir(&files) else {
         return TrashStats::default();
@@ -200,14 +202,18 @@ pub fn trash_stats_now() -> TrashStats {
 
 /// 递归求大小（符号链接只算链接本身，不跟进去——否则可能绕到 `/`）。
 fn size_of_path(path: &Path) -> u64 {
-    let Ok(meta) = std::fs::symlink_metadata(path) else { return 0 };
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
     if meta.is_file() {
         return meta.len();
     }
     if !meta.is_dir() {
         return 0;
     }
-    let Ok(entries) = std::fs::read_dir(path) else { return 0 };
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
     let mut total = 0;
     for entry in entries.flatten() {
         total += size_of_path(&entry.path());

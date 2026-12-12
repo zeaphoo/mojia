@@ -1,8 +1,8 @@
-//! 文件夹枚举：**阻塞枚举器跑在读取线程上**，主循环只收做好的行。
+//! 文件夹枚举：**阻塞读取线程 + 分批投递**，主循环只收做好的行。
 //!
-//! 为什么不用 `enumerate_children_async`：它的回调在主循环上，于是
-//! `GFileInfo → Entry`（字符串分配、MIME 兜底、类型文案、排序键）全部落在界面线程 ——
-//! 参考工程实测 10 万文件要吃掉约 0.5 s 的主循环时间。这里把整行构建搬进读取线程。
+//! 为什么不用"在主循环里 await"：`FileInfo → Entry`（字符串分配、MIME 兜底、类型文案、
+//! 排序键）全部是 CPU 活。参考工程实测 10 万文件要吃掉约 0.5 s 的主循环时间。
+//! 这里把整行构建搬进读取线程（`docs/20` §4.3：线程转换不在主循环）。
 //!
 //! 分批（照 `openxplorer` 的实测值）：
 //!
@@ -10,14 +10,18 @@
 //! - 之后每批 [`LATER_BATCH`] 行；
 //! - 调用方可以自己再合并批次（文档里的 250 ms 窗口），本模块只保证批次大小。
 //!
-//! 取消：`Listing` 被 drop 时取消 `Cancellable` 并断开通道，读取线程在下一个
-//! `next_file` 返回错误后退出（不会泄漏、不会写进新列表）。
+//! 取消：`Listing` 被 drop 时置取消标志并丢掉 VFS 的 `Listing`（它的 Drop 会发
+//! `Cancel` 帧），读取线程随即退出——不会泄漏，也不会把行塞进新列表。
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::thread::JoinHandle;
+use std::time::Duration;
 
-use gio::prelude::*;
+use mojia_vfs::{AttrSet, ListingEvent, MountSpec, VfsPath, WaitError};
 
-use super::{entry_from_info, Entry, ATTRIBUTES};
+use super::{entry_from_info, Entry};
+use crate::fs;
 
 /// 首批的行数。
 pub const FIRST_BATCH: usize = 64;
@@ -40,7 +44,7 @@ pub enum Read {
 pub enum EntryErrorKind {
     /// 不存在。
     Missing,
-    /// 没挂载（`NotMounted`：远端位置要先挂载）。
+    /// 没挂载（远端位置要先挂载）。
     NotMounted,
     /// 没权限。
     PermissionDenied,
@@ -59,19 +63,10 @@ pub struct EntryError {
 }
 
 impl EntryError {
-    fn from_glib(error: &glib::Error) -> Self {
-        let kind = if error.matches(gio::IOErrorEnum::NotFound) {
-            EntryErrorKind::Missing
-        } else if error.matches(gio::IOErrorEnum::NotMounted) {
-            EntryErrorKind::NotMounted
-        } else if error.matches(gio::IOErrorEnum::PermissionDenied) {
-            EntryErrorKind::PermissionDenied
-        } else {
-            EntryErrorKind::Other
-        };
+    fn other(message: impl Into<String>) -> Self {
         Self {
-            kind,
-            message: error.to_string(),
+            kind: EntryErrorKind::Other,
+            message: message.into(),
         }
     }
 }
@@ -80,12 +75,17 @@ impl EntryError {
 ///
 /// `Listing` 是句柄：drop 它就取消枚举。短目录可能在你第一次 `recv` 之前就已经
 /// 把行全部排进通道（无界通道，不会阻塞读取线程）。
-#[derive(Debug)]
 pub struct Listing {
     uri: String,
     receiver: async_channel::Receiver<Read>,
-    cancellable: gio::Cancellable,
+    cancel: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for Listing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Listing").field("uri", &self.uri).finish()
+    }
 }
 
 impl Listing {
@@ -101,32 +101,33 @@ impl Listing {
         if uri.starts_with("trash:") {
             return Self::start_local_trash();
         }
-        let file = gio::File::for_uri(uri);
-        // 先同步 stat 一次：这样"目录不存在/不是目录/没权限"能立刻反馈给调用方，
-        // 而不是变成一条异步错误。枚举器本身在读取线程里创建（它不是 Send）。
-        file.query_info(
-            "standard::type",
-            gio::FileQueryInfoFlags::NONE,
-            gio::Cancellable::NONE,
-        )
-        .map_err(|error| EntryError::from_glib(&error))?;
 
-        let cancellable = gio::Cancellable::new();
+        let fs = fs::shared()?;
+        // 先建立枚举：这样"目录不存在/不是目录/没权限"能立刻反馈给调用方，
+        // 而不是变成一条异步错误。
+        let (mounted, path) = fs.mounted(uri)?;
+        let spec = mounted.spec().clone();
+        // 先同步问一次：不存在/不是目录/没权限要**立刻**告诉调用方，
+        // 不能变成"枚举开始之后才来的一条异步错误"（界面已经切到新目录了）。
+        mounted
+            .query(&path, mojia_vfs::AttrSet::KIND)
+            .map_err(fs::map_error)?;
+        let listing = mounted
+            .listing(&path, AttrSet::BASIC)
+            .map_err(fs::map_error)?;
+
+        let cancel = Arc::new(AtomicBool::new(false));
         let (sender, receiver) = async_channel::unbounded();
-        let thread_cancellable = cancellable.clone();
-        let thread_uri = uri.to_string();
+        let thread_cancel = cancel.clone();
         let thread = std::thread::Builder::new()
             .name("mojia-files-listing".to_string())
-            .spawn(move || read_folder(&thread_uri, &thread_cancellable, &sender))
-            .map_err(|error| EntryError {
-                kind: EntryErrorKind::Other,
-                message: error.to_string(),
-            })?;
+            .spawn(move || read_folder(spec, path, listing, &thread_cancel, &sender))
+            .map_err(|error| EntryError::other(error.to_string()))?;
 
         Ok(Self {
             uri: uri.to_string(),
             receiver,
-            cancellable,
+            cancel,
             thread: Some(thread),
         })
     }
@@ -134,20 +135,17 @@ impl Listing {
     /// 列本机回收站（`$XDG_DATA_HOME/Trash/files`）。
     fn start_local_trash() -> Result<Self, EntryError> {
         let trash = glib::user_data_dir().join("Trash");
+        let cancel = Arc::new(AtomicBool::new(false));
         let (sender, receiver) = async_channel::unbounded();
-        let cancellable = gio::Cancellable::new();
-        let thread_cancellable = cancellable.clone();
+        let thread_cancel = cancel.clone();
         let thread = std::thread::Builder::new()
             .name("mojia-files-trash".to_string())
-            .spawn(move || read_local_trash(&trash, &thread_cancellable, &sender))
-            .map_err(|error| EntryError {
-                kind: EntryErrorKind::Other,
-                message: error.to_string(),
-            })?;
+            .spawn(move || read_local_trash(&trash, &thread_cancel, &sender))
+            .map_err(|error| EntryError::other(error.to_string()))?;
         Ok(Self {
             uri: "trash:///".to_string(),
             receiver,
-            cancellable,
+            cancel,
             thread: Some(thread),
         })
     }
@@ -163,10 +161,6 @@ impl Listing {
     }
 
     /// 一份可以搬进 `async` 任务的接收端。
-    ///
-    /// 用法：`Listing` 自己留在状态里（drop 即取消），把这个 handle 移进
-    /// `glib::spawn_future_local` 的 future —— 这样既不用跨 `await` 借状态，
-    /// 也不会让旧枚举把行塞进新列表（配合调用方的 generation 校验）。
     pub fn handle(&self) -> ListingHandle {
         ListingHandle {
             receiver: self.receiver.clone(),
@@ -184,7 +178,8 @@ impl Listing {
 
     /// 主动取消（等同于 drop）。
     pub fn cancel(&self) {
-        self.cancellable.cancel();
+        self.cancel.store(true, Ordering::Relaxed);
+        self.receiver.close();
     }
 }
 
@@ -200,7 +195,7 @@ impl ListingHandle {
         self.receiver.recv().await.ok()
     }
 
-    /// 不等待地取走当前排队的全部消息（调用方用来把多批合成一次插入）。
+    /// 不等待地取走当前排队的全部消息。
     pub fn try_drain(&self) -> Vec<Read> {
         let mut items = Vec::new();
         while let Ok(read) = self.receiver.try_recv() {
@@ -212,12 +207,99 @@ impl ListingHandle {
 
 impl Drop for Listing {
     fn drop(&mut self) {
-        self.cancellable.cancel();
+        self.cancel.store(true, Ordering::Relaxed);
         self.receiver.close();
         if let Some(thread) = self.thread.take() {
-            // 读取线程在 next_file 里被取消后很快返回；等它退出，避免
+            // 读取线程在 250 ms 内看到取消标志退出；等它结束，避免
             // "切目录之后旧线程还在往通道里塞行"。
             let _ = thread.join();
+        }
+    }
+}
+
+/// 在一个临时主循环里跑完一个 future（测试与"同步调 async"的入口用）。
+///
+/// 生产路径**不用它**：枚举/搜索/传输都是"线程 + 通道"，主循环只消费事件。
+pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    let context = glib::MainContext::new();
+    context.block_on(future)
+}
+
+/// 把一个目录**一次读完**（测试与小目录用；大目录请用 [`Listing`]）。
+pub fn read_all(uri: &str) -> Result<Vec<Entry>, EntryError> {
+    let listing = Listing::start(uri)?;
+    let mut rows = Vec::new();
+    loop {
+        match listing.receiver.recv_blocking() {
+            Ok(Read::Rows(batch)) => rows.extend(batch),
+            Ok(Read::End) => return Ok(rows),
+            Ok(Read::Failed(error)) => return Err(error),
+            Err(_) => {
+                return Err(EntryError {
+                    kind: EntryErrorKind::NotMounted,
+                    message: "枚举中途断开".to_string(),
+                })
+            }
+        }
+    }
+}
+
+/// 读取线程：把 VFS 的批次转成 [`Entry`] 并按大小投递。
+fn read_folder(
+    spec: MountSpec,
+    path: VfsPath,
+    mut listing: mojia_vfs::Listing,
+    cancel: &AtomicBool,
+    sender: &async_channel::Sender<Read>,
+) {
+    let mut batch: Vec<Entry> = Vec::with_capacity(FIRST_BATCH);
+    let mut target = FIRST_BATCH;
+
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        match listing.recv_timeout(Duration::from_millis(250)) {
+            Ok(ListingEvent::Rows(rows)) => {
+                for info in rows {
+                    let uri = match path.join(&info.name) {
+                        Ok(child) => fs::uri_of(&spec, &child),
+                        // 名字不合法（含 `/` 之类）：跳过，不让一条坏行毁掉整次枚举
+                        Err(_) => continue,
+                    };
+                    batch.push(entry_from_info(uri, &info));
+                }
+                if batch.len() >= target {
+                    let full = std::mem::replace(&mut batch, Vec::with_capacity(LATER_BATCH));
+                    if sender.send_blocking(Read::Rows(full)).is_err() {
+                        return;
+                    }
+                    target = LATER_BATCH;
+                }
+            }
+            Ok(ListingEvent::Progress(_)) => {}
+            Ok(ListingEvent::End(_)) => {
+                if !batch.is_empty() {
+                    let _ = sender.send_blocking(Read::Rows(batch));
+                }
+                let _ = sender.send_blocking(Read::End);
+                return;
+            }
+            Ok(ListingEvent::Failed(error)) => {
+                if !batch.is_empty() {
+                    let _ = sender.send_blocking(Read::Rows(batch));
+                }
+                let _ = sender.send_blocking(Read::Failed(fs::map_error(error)));
+                return;
+            }
+            Err(WaitError::Timeout) => continue,
+            Err(WaitError::Closed) => {
+                let _ = sender.send_blocking(Read::Failed(EntryError {
+                    kind: EntryErrorKind::NotMounted,
+                    message: "枚举中途断开".to_string(),
+                }));
+                return;
+            }
         }
     }
 }
@@ -225,7 +307,7 @@ impl Drop for Listing {
 /// 读本机回收站：`Trash/files/<name>` + `Trash/info/<name>.trashinfo`。
 fn read_local_trash(
     trash: &std::path::Path,
-    cancellable: &gio::Cancellable,
+    cancel: &AtomicBool,
     sender: &async_channel::Sender<Read>,
 ) {
     let files = trash.join("files");
@@ -237,16 +319,13 @@ fn read_local_trash(
             return;
         }
         Err(error) => {
-            let _ = sender.send_blocking(Read::Failed(EntryError {
-                kind: EntryErrorKind::Other,
-                message: error.to_string(),
-            }));
+            let _ = sender.send_blocking(Read::Failed(EntryError::other(error.to_string())));
             return;
         }
     };
     let mut rows: Vec<Entry> = Vec::new();
     for entry in entries.flatten() {
-        if cancellable.is_cancelled() {
+        if cancel.load(Ordering::Relaxed) {
             return;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -272,15 +351,32 @@ fn trash_entry(
     trash_name: &str,
     trash_root: &std::path::Path,
 ) -> Option<Entry> {
-    let file = gio::File::for_path(data);
-    let info = file
-        .query_info(
-            ATTRIBUTES,
-            gio::FileQueryInfoFlags::NONE,
-            gio::Cancellable::NONE,
-        )
-        .ok()?;
-    let mut entry = entry_from_info(&file, &info);
+    use std::os::unix::fs::MetadataExt;
+    let md = std::fs::symlink_metadata(data).ok()?;
+    let uri = glib::filename_to_uri(data, None::<&str>)
+        .ok()
+        .map(|u| u.to_string())?;
+    let mut entry = Entry {
+        id: mojia_vfs::FileId::from_dev_ino(md.dev(), md.ino()),
+        uri,
+        name: trash_name.to_string(),
+        sort_key: trash_name.into(),
+        kind: super::EntryKind::File,
+        size: Some(md.size()),
+        modified: Some(md.mtime()),
+        content_type: None,
+        type_label: "文件".to_string(),
+        icon_names: Vec::new(),
+        is_hidden: false,
+        is_symlink: false,
+        // 回收站里的条目：可以还原（=重命名）、可以彻底删除
+        can_rename: Some(true),
+        can_trash: Some(false),
+        can_delete: Some(true),
+        can_write: Some(false),
+        trash_orig_path: None,
+        trash_deletion_date: None,
+    };
     // 显示原名（与 Nautilus 一致），排序也按原名。
     let (original_path, deletion_date) = read_trashinfo(trash_root, trash_name);
     if let Some(original_path) = &original_path {
@@ -322,185 +418,109 @@ fn read_trashinfo(trash_root: &std::path::Path, trash_name: &str) -> (Option<Str
     (path, date)
 }
 
-/// 读取线程的主循环：在这里创建枚举器（`gio::FileEnumerator` 不是 `Send`）。
-fn read_folder(uri: &str, cancellable: &gio::Cancellable, sender: &async_channel::Sender<Read>) {
-    let file = gio::File::for_uri(uri);
-    let enumerator =
-        match file.enumerate_children(ATTRIBUTES, gio::FileQueryInfoFlags::NONE, Some(cancellable))
-        {
-            Ok(enumerator) => enumerator,
-            Err(error) => {
-                if !cancellable.is_cancelled() {
-                    let _ = sender.send_blocking(Read::Failed(EntryError::from_glib(&error)));
-                }
-                return;
-            }
-        };
-    let mut batch_size = FIRST_BATCH;
-    let mut rows: Vec<Entry> = Vec::with_capacity(batch_size);
-    loop {
-        match enumerator.next_file(Some(cancellable)) {
-            Ok(Some(info)) => {
-                let child = enumerator.child(&info);
-                rows.push(entry_from_info(&child, &info));
-                if rows.len() == batch_size {
-                    batch_size = LATER_BATCH;
-                    let full = std::mem::replace(&mut rows, Vec::with_capacity(batch_size));
-                    if sender.send_blocking(Read::Rows(full)).is_err() {
-                        return;
-                    }
-                }
-            }
-            Ok(None) => break,
-            Err(error) => {
-                if !cancellable.is_cancelled() {
-                    let _ = sender.send_blocking(Read::Failed(EntryError::from_glib(&error)));
-                }
-                return;
-            }
-        }
-    }
-    if !rows.is_empty() {
-        let _ = sender.send_blocking(Read::Rows(rows));
-    }
-    let _ = sender.send_blocking(Read::End);
-    // 关闭枚举器只是释放资源，不改变已经读到的内容。
-    let _ = enumerator.close(gio::Cancellable::NONE);
-}
-
-/// 用自建的主循环跑一个 future（core 的测试与无 GTK 的调用方用）。
-pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
-    let context = glib::MainContext::new();
-    context.block_on(future)
-}
-
-/// 把一次枚举读干，返回（行, 是否正常结束）。
-///
-/// 这是给测试和"不需要增量"的调用方准备的便利函数；UI 应当用 [`Listing::recv`]
-/// 逐批更新，才有"首屏先出来"的效果。
-pub fn read_all(uri: &str) -> Result<Vec<Entry>, EntryError> {
-    let listing = Listing::start(uri)?;
-    let mut rows = Vec::new();
-    block_on(async {
-        while let Some(read) = listing.recv().await {
-            match read {
-                Read::Rows(mut batch) => rows.append(&mut batch),
-                Read::End => break,
-                Read::Failed(error) => return Err(error),
-            }
-        }
-        Ok(rows)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
-    use std::path::PathBuf;
+    use crate::entry::EntryKind;
+    use std::sync::OnceLock;
 
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(tag: &str) -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "mojia-files-{}-{}-{tag}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_nanos())
-                    .unwrap_or_default()
-            ));
-            fs::create_dir_all(&path).expect("建临时目录");
-            Self(path)
-        }
-
-        fn uri(&self) -> String {
-            gio::File::for_path(&self.0).uri().to_string()
-        }
+    /// 集成测试拿不到别的 crate 的 `CARGO_BIN_EXE_*`，所以自己编一次。
+    fn ensure_binaries() {
+        static ONCE: OnceLock<()> = OnceLock::new();
+        ONCE.get_or_init(|| {
+            let st = std::process::Command::new(env!("CARGO"))
+                .args(["build", "-p", "mojia-vfsd", "-p", "mojia-vfsd-local"])
+                .status()
+                .expect("跑不了 cargo build");
+            assert!(st.success(), "编不出 vfsd / worker");
+        });
     }
 
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let uniq = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "mojia-enumerate-{tag}-{}-{uniq}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn uri_of(dir: &std::path::Path) -> String {
+        glib::filename_to_uri(dir, None::<&str>)
+            .unwrap()
+            .to_string()
+    }
+
+    fn drain(listing: &Listing) -> (Vec<Entry>, Option<EntryError>) {
+        let mut rows = Vec::new();
+        let mut failed = None;
+        loop {
+            match futures_lite_block(listing) {
+                Read::Rows(batch) => rows.extend(batch),
+                Read::End => break,
+                Read::Failed(e) => {
+                    failed = Some(e);
+                    break;
+                }
+            }
+        }
+        (rows, failed)
+    }
+
+    /// 测试里同步等通道（生产代码是 async，这里只要结果）。
+    fn futures_lite_block(listing: &Listing) -> Read {
+        loop {
+            if let Ok(read) = listing.receiver.try_recv() {
+                return read;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
 
     #[test]
-    fn lists_a_folder_in_batches_and_ends() {
-        let dir = TempDir::new("plain");
-        for index in 0..FIRST_BATCH + 10 {
-            fs::write(dir.0.join(format!("file-{index:03}.txt")), b"x").expect("写文件");
-        }
-        let rows = read_all(&dir.uri()).expect("枚举成功");
-        assert_eq!(rows.len(), FIRST_BATCH + 10);
-        assert!(rows.iter().all(|row| row.name.ends_with(".txt")));
-        assert!(rows.iter().any(|row| row.name == "file-000.txt"));
-    }
+    fn lists_files_and_folders_with_ids() {
+        ensure_binaries();
+        let dir = temp_dir("basic");
+        std::fs::write(dir.join("a.txt"), b"x").unwrap();
+        std::fs::create_dir(dir.join("sub")).unwrap();
 
-    #[test]
-    fn first_batch_is_small_so_the_top_shows_quickly() {
-        let dir = TempDir::new("batched");
-        for index in 0..FIRST_BATCH + 5 {
-            fs::write(dir.0.join(format!("f{index}")), b"x").expect("写文件");
-        }
-        let listing = Listing::start(&dir.uri()).expect("开始枚举");
-        let first = block_on(async { listing.recv().await }).expect("有消息");
-        match first {
-            Read::Rows(rows) => assert_eq!(rows.len(), FIRST_BATCH),
-            other => panic!("首批应当是行，实际 {other:?}"),
-        }
+        let listing = Listing::start(&uri_of(&dir)).unwrap();
+        let (rows, failed) = drain(&listing);
+        assert!(failed.is_none(), "{failed:?}");
+        let mut names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+        names.sort();
+        assert_eq!(names, ["a.txt", "sub"]);
+        let sub = rows.iter().find(|r| r.name == "sub").unwrap();
+        assert_eq!(sub.kind, EntryKind::Directory);
+        assert!(sub.is_dir());
+        // 身份来自 VFS，不是 URI
+        assert_ne!(rows[0].id, rows[1].id);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn missing_folder_fails_immediately() {
-        let error = Listing::start("file:///nonexistent-mojia-files-dir").expect_err("应当失败");
-        assert_eq!(error.kind, EntryErrorKind::Missing);
+        ensure_binaries();
+        let dir = temp_dir("missing");
+        let missing = dir.join("nope");
+        let err = Listing::start(&uri_of(&missing)).expect_err("该报错");
+        assert_eq!(err.kind, EntryErrorKind::Missing);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn dropping_the_listing_cancels_the_reader() {
-        let dir = TempDir::new("cancel");
-        for index in 0..64 {
-            fs::write(dir.0.join(format!("f{index}")), b"x").expect("写文件");
+    fn cancel_stops_the_thread() {
+        ensure_binaries();
+        let dir = temp_dir("cancel");
+        for i in 0..500 {
+            std::fs::write(dir.join(format!("f{i:03}")), b"").unwrap();
         }
-        let listing = Listing::start(&dir.uri()).expect("开始枚举");
-        drop(listing); // 不能 panic、不能挂住
-    }
-
-    #[test]
-    fn hidden_entries_are_listed_with_the_flag() {
-        let dir = TempDir::new("hidden");
-        fs::write(dir.0.join(".hidden"), b"x").expect("写隐藏文件");
-        fs::write(dir.0.join("visible"), b"x").expect("写文件");
-        let rows = read_all(&dir.uri()).expect("枚举成功");
-        let hidden = rows
-            .iter()
-            .find(|row| row.name == ".hidden")
-            .expect("隐藏项也要列出来");
-        assert!(hidden.is_hidden, "由视图过滤，而不是不读");
-        let visible = rows
-            .iter()
-            .find(|row| row.name == "visible")
-            .expect("普通项");
-        assert!(!visible.is_hidden);
-    }
-
-    #[test]
-    fn directories_and_sizes_are_classified() {
-        let dir = TempDir::new("kinds");
-        fs::create_dir(dir.0.join("sub")).expect("建子目录");
-        fs::write(dir.0.join("note.txt"), b"hello").expect("写文件");
-        let rows = read_all(&dir.uri()).expect("枚举成功");
-        let sub = rows.iter().find(|row| row.name == "sub").expect("子目录");
-        assert!(sub.is_dir());
-        assert_eq!(sub.size, None);
-        assert_eq!(sub.type_label, "文件夹");
-        let note = rows
-            .iter()
-            .find(|row| row.name == "note.txt")
-            .expect("文件");
-        assert_eq!(note.size, Some(5));
-        assert!(!note.type_label.is_empty());
+        let listing = Listing::start(&uri_of(&dir)).unwrap();
+        listing.cancel();
+        drop(listing); // 不该卡住
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

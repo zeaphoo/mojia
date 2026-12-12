@@ -14,6 +14,7 @@
 
 pub mod entry;
 pub mod format;
+pub mod fs;
 pub mod history;
 pub mod integration;
 pub mod location;
