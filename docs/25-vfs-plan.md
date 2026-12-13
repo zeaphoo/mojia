@@ -490,16 +490,27 @@ ConflictAnswer / Watch / Unwatch / Event / Cancel / Ping / Pong`。
 | `local` | 1294 | `std::fs` + `statx` + `notify` + `trash` | **V1** | 全能力；`watch=Ids` |
 | `sftp` | 6961 | `russh` + `russh-sftp`（备选 `ssh2`） | **V2** | 无 server-side copy；`watch=Poll`；`seek=Random` |
 | `smb` | 2334 | **`smb2` 0.44**（pipelined、CHANGE_NOTIFY、加密/签名） | V3 | `watch=Ids`（CHANGE_NOTIFY）；server-side copy/move |
-| `dav` | 4276 | `reqwest` + `quick-xml`（锁/etag 自理） | V3 | `watch=Poll`；`atomic_rename` 视服务器 |
-| `ftp`/`ftpis`/`http` | 1982+794 | `suppaftp` / `reqwest` | V3 | 只读或半只读；`seek` 受限 |
-| `mtp` | 3427 | `mtp-rs` | V4 | `seek=None`（整文件传输）；`watch=None` |
-| `gphoto2` | 3536 | `gphoto2` crate（C 库，放 worker） | V4 | 只读为主 |
-| `archive` | 937 | `compress-tools` | V4 | 全只读 |
-| `google-drive`/`onedrive` | 4271+2069 | `opendal` | V4 | `FileId` 用服务端 id；`watch=Poll` |
-| `trash`/`recent` | 1067+818 | `trash` crate / 解析 `.xbel` | **V1** | 虚拟地址空间，`write` 受限 |
-| `computer`/`network`/`dnssd`/`wsdd` | 1470+1265+866 | 网络发现（`mdns-sd`、WSD）+ 卷信息消费 | V4 | 只有枚举 |
-| `nfs` / `admin` | 2720+1154 | `libnfs` / polkit | V5 | 延后 |
-| `afp`/`afc`/`cdda`/`burn` | 5780 | — | **砍** | 协议已死/无 Rust 实现/光驱 |
+| `dav` | 4276 | `reqwest` + `quick-xml` | **不做**（2026-12 决定） | — |
+| `ftp`/`ftpis`/`http` | 1982+794 | `suppaftp` / `reqwest` | **不做** | — |
+| `mtp` / `gphoto2` / `afc` | 3427+3536+2741 | `mtp-rs` / `gphoto2` / libimobiledevice | **不做** | 设备接入将来走 `mojia-udisks`，不进 VFS |
+| `archive` | 937 | `compress-tools` | 待定 | 全只读；更像"打开一个归档"而不是"挂载一个位置" |
+| `google-drive`/`onedrive` | 4271+2069 | `opendal` | **不做** | — |
+| `trash`/`recent` | 1067+818 | 现在由 `mojia-files-core` 直接列本机 Trash | **V1（已有）** | 将来可提升成虚拟挂载 |
+| `computer`/`network`/`dnssd`/`wsdd` | 1470+1265+866 | 网络发现 + 卷信息消费（`mojia-udisks`） | **不做**（VFS 只认地址） | — |
+| `nfs` / `admin` | 2720+1154 | — | **不做** | — |
+| `afp`/`afc`/`cdda`/`burn` | 5780 | — | **砍** | 见下 |
+
+### 砍掉的那三个是什么
+
+- **`afp`** = **Apple Filing Protocol**：macOS 在 SMB 之前用的文件共享协议（Netatalk，端口 548）。
+  Apple 自己已经弃用它（10.9 起默认 SMB），只在老 NAS/老 Mac 上还见得到。
+- **`cdda`** = **CD Digital Audio**：把一张**音乐 CD** 的曲目当成 `.wav` 文件列出来
+  （gvfs 用 libcdio 读盘）。它不是网络协议，是"设备里的只读内容"。
+- **`burn`** = gvfs 的 `burn:///` **暂存区**：你把文件拖进去，再让 gvfs 调用光盘刻录
+  工具烧成 CD/DVD。它也不是协议，而是一个"刻录队列"的虚拟目录。
+
+前两个是"没人用了"和"没光驱了"，第三个是"这件事该由专门的刻录应用做，不该塞进文件系统的
+命名空间"。三者都不提供任何本仓库需要的能力，所以不进 VFS。
 
 ---
 
@@ -587,9 +598,12 @@ grep -rn "gio::" crates/mojia-files-core/src | grep -v "docs/25 §8.4" && exit 1
 |---|---|---|
 | **V1**<br>形态定稿 + 本地 | **唯一形态**：`proto` + `vfsd` + `local` worker + 薄客户端；能力 `C1`–`C6` 全量；`mojia-files-core` 整体切换 | ① `docs/20` F0–F6 零回退；② 无 `gio`（白名单除外）；③ 7.7 万项不卡、首批 < 200 ms；④ 重命名后选中不丢（`FileId` 生效）；⑤ 8 条安全规则测试全绿；⑥ **形态即终态**：库内零后端代码，后续加后端不改协议/API |
 | **V2**<br>远端闭环 | worker 进程 + 跨进程句柄 + 取消/超时/凭据 + `sftp` | ① `sftp://user@host/tmp` 能浏览/读写；② kill -9 worker → 句柄报 `NotMounted`、可重连；③ 吞吐 ≥ gvfs 的 80%；④ `Caps` 在枚举前就正确（只读挂载不能重命名） |
-| **V3**<br>传输与事件 | 能力 `C4` 的 `transfer` 一等公民（同 mount 服务端拷贝 + 跨 mount 中转）+ `C5` 的 `Ids`（`smb`/`dav`） | ① 远程内部复制不走客户端；② 1000 文件复制有逐条报告与取消；③ SMB 的 CHANGE_NOTIFY 能驱动行级更新；④ 跨挂载移动 = 复制+删除且逐条报告 |
-| **V4**<br>设备与云 | `mtp`/`gphoto2`/`opendal`/`archive` + 网络发现（卷由 `mojia-udisks` 负责） | ① 手机/相机进侧栏；② 网盘 OAuth 后读写；③ 只读后端的 UI 正确灰掉 |
-| **V5**<br>外部可达 | `materialize` 回写语义（`Caps.writeback` 三档 + 冲突策略）+ FUSE 只读视图（命名空间投影）+ `Caps`→errno 映射 | ① 终端 `cd` 进 `view/<spec>` 能 `ls`/`cat`；② GIMP 能直接打开并保存回远程文件；③ 只读后端在外部程序里如实报 `EROFS`/`ENOSYS`；④ 视图内容与 `vfsd` 挂载表一致（同一 worker，不是第二次连接）；⑤ 编辑期间远端被改时，**不丢数据**（保留副本） |
+| **V3**<br>传输与事件 | 能力 `C4` 的 `transfer` 一等公民（同 mount 服务端拷贝 + 跨 mount 中转）+ `C5` 的 `Ids`（`smb`） | ① 远程内部复制不走客户端；② 1000 文件复制有逐条报告与取消；③ SMB 的 CHANGE_NOTIFY 能驱动行级更新；④ 跨挂载移动 = 复制+删除且逐条报告 |
+| **V4**<br>外部可达 | `materialize` 回写语义（`Caps.writeback` 三档 + 冲突策略）+ FUSE 只读视图（命名空间投影）+ `Caps`→errno 映射 | ① 终端 `cd` 进 `view/<spec>` 能 `ls`/`cat`；② GIMP 能直接打开并保存回远程文件；③ 只读后端在外部程序里如实报 `EROFS`/`ENOSYS`；④ 视图内容与 `vfsd` 挂载表一致（同一 worker，不是第二次连接）；⑤ 编辑期间远端被改时，**不丢数据**（保留副本） |
+
+> **后端范围只有 `local` / `sftp` / `smb` 三个**（2026-12 决定）。dav/ftp/http/mtp/gphoto2/afc/nfs
+> 明确不做；设备类需求将来由 `mojia-udisks` 提供，VFS 只认"已经能寻址的东西"。
+> FUSE 视图是独立 crate，不影响这三个后端。
 
 **V1 就是"能替代 GIO 的最小闭环"**；V2 之后才叫"VFS"；V3 之后才"好用"。
 
