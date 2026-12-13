@@ -25,10 +25,14 @@ use async_trait::async_trait;
 use mojia_vfs_backend::{Backend, Ctx, Opening};
 use mojia_vfs_proto::{
     AttrSet, AuthCaps, Caps, EntryKind, Error, ErrorKind, Event, FileId, FileInfo, Handle, Limits,
-    LinkCaps, MountSpec, MutateOp, OpenMode, Perms, Rights, SeekCaps, Sink, Summary, Timestamp,
-    VfsPath, WatchCaps, WriteCaps, WritebackCaps,
+    LinkCaps, Location, MountSpec, MutateOp, OpenMode, Perms, Progress, Rights, SeekCaps, Sink,
+    Summary, Timestamp, TransferOutcome, TransferPlan, TransferReport, VfsPath, WatchCaps,
+    WriteCaps, WritebackCaps,
 };
 use russh_sftp::client::SftpSession;
+
+/// 临时文件名的序号（`.part` 不能撞）。
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// 轮询间隔：SFTP 没有变更通知，只能靠客户端按这个节奏重读。
 const POLL: std::time::Duration = std::time::Duration::from_secs(2);
@@ -129,7 +133,11 @@ impl SftpBackend {
                 truncate: true,
                 // 没有事件，只能轮询；`Poll` 的间隔是**契约**（§3 C5）
                 watch: WatchCaps::Poll(POLL),
-                transfer: Default::default(),
+                // 移动 = 服务器侧 `rename`（不搬字节）；复制只能读+写
+                transfer: mojia_vfs_proto::TransferCaps {
+                    server_side_copy: false,
+                    server_side_move: true,
+                },
                 // size + mtime 能判断"远端变过没有"
                 writeback: WritebackCaps::DetectVersion,
                 links: LinkCaps::SYMLINK,
@@ -161,6 +169,121 @@ impl SftpBackend {
         let id = FileId::from_u64(hash);
         ids.insert(path.as_str().to_string(), id.clone());
         id
+    }
+
+    /// 目标存在与否 → 这次到底写哪个名字（`None` = 跳过）。
+    async fn resolve_target(
+        &self,
+        to: &str,
+        policy: mojia_vfs_proto::ConflictPolicy,
+    ) -> Result<Option<String>, Error> {
+        use mojia_vfs_proto::ConflictPolicy;
+        if !self.remote_exists(to).await? {
+            return Ok(Some(to.to_string()));
+        }
+        match policy {
+            ConflictPolicy::Skip => Ok(None),
+            ConflictPolicy::Overwrite => Ok(Some(to.to_string())),
+            // `Ask` 在入口就拒了，这里不可能走到
+            ConflictPolicy::Ask => Ok(None),
+            ConflictPolicy::Rename => {
+                let (stem, extension) = split_extension(to);
+                for n in 1..10_000 {
+                    let candidate = format!("{stem} ({n}){extension}");
+                    if !self.remote_exists(&candidate).await? {
+                        return Ok(Some(candidate));
+                    }
+                }
+                Err(Error::new(
+                    ErrorKind::AlreadyExists,
+                    "同名文件太多，起不出新名字",
+                ))
+            }
+        }
+    }
+
+    async fn remote_exists(&self, path: &str) -> Result<bool, Error> {
+        match self.sftp.metadata(path.to_string()).await {
+            Ok(_) => Ok(true),
+            Err(e) => match map_error(e) {
+                // 只有"确实不在"才是否；别的错要如实抛
+                e if e.kind == ErrorKind::NotFound => Ok(false),
+                e => Err(e),
+            },
+        }
+    }
+
+    /// 移动：`rename`（服务器侧，不搬字节）。要覆盖时先删目标——
+    /// SFTP v3 的 `rename` 撞名会失败，只有 OpenSSH 扩展才原子覆盖。
+    async fn move_remote(&self, from: &str, to: &str) -> Result<u64, Error> {
+        if self.remote_exists(to).await? {
+            self.sftp.remove_file(to).await.map_err(map_error)?;
+        }
+        self.sftp
+            .rename(from.to_string(), to.to_string())
+            .await
+            .map_err(map_error)?;
+        Ok(0)
+    }
+
+    /// 复制：读 + 写。先写临时名再改名，和 local 同一套语义：
+    /// 中途取消/断了，目标位置上不会出现半个文件。
+    async fn copy_remote(
+        &self,
+        from: &str,
+        to: &str,
+        cx: &Ctx,
+        tick: &mut (dyn FnMut(u64) + Send),
+    ) -> Result<u64, Error> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let temp = format!(
+            "{to}.mojia-{}.part",
+            TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        let mut source = self.sftp.open(from.to_string()).await.map_err(map_error)?;
+        let mut target = self.sftp.create(&temp).await.map_err(map_error)?;
+
+        let mut buffer = vec![0u8; 64 * 1024];
+        let mut written: u64 = 0;
+        let result = loop {
+            if let Err(e) = cx.check() {
+                break Err(e);
+            }
+            let n = match source.read(&mut buffer).await {
+                Ok(0) => break Ok(written),
+                Ok(n) => n,
+                Err(e) => break Err(Error::new(ErrorKind::Io, e.to_string())),
+            };
+            if let Err(e) = target.write_all(&buffer[..n]).await {
+                break Err(Error::new(ErrorKind::Io, e.to_string()));
+            }
+            written += n as u64;
+            tick(n as u64);
+        };
+
+        match result {
+            Ok(_) => {
+                if let Err(e) = target.flush().await {
+                    return Err(Error::new(ErrorKind::Io, e.to_string()));
+                }
+                drop(target);
+                if self.remote_exists(to).await? {
+                    self.sftp.remove_file(to).await.map_err(map_error)?;
+                }
+                self.sftp
+                    .rename(temp.clone(), to.to_string())
+                    .await
+                    .map_err(map_error)?;
+                Ok(written)
+            }
+            Err(e) => {
+                // 取消/失败：把自己造出来的半成品清掉，别留给用户
+                drop(target);
+                let _ = self.sftp.remove_file(temp).await;
+                Err(e)
+            }
+        }
     }
 
     fn os(path: &VfsPath) -> String {
@@ -396,6 +519,82 @@ impl Backend for SftpBackend {
         }
     }
 
+    async fn transfer(
+        &self,
+        plan: &TransferPlan,
+        sink: &mut dyn Sink,
+        cx: &Ctx,
+    ) -> Result<TransferReport, Error> {
+        // 后端没法"问用户"：Ask 必须由客户端先展开
+        if plan.on_conflict == mojia_vfs_proto::ConflictPolicy::Ask {
+            return Err(Error::new(
+                ErrorKind::NotSupported,
+                "ConflictPolicy::Ask 要客户端先展开成具体策略",
+            ));
+        }
+
+        let total = plan.items.len() as u64;
+        let mut bytes_done: u64 = 0;
+        let mut report = TransferReport::default();
+        for (i, item) in plan.items.iter().enumerate() {
+            if let Err(e) = cx.check() {
+                report.items.push(TransferOutcome::Failed(e));
+                continue;
+            }
+            let from = Self::os(&item.from.path);
+            let to = Self::os(&item.to.path);
+            sink.progress(Progress {
+                done: i as u64,
+                total: Some(total),
+                current: Some(item.from.path.clone()),
+            });
+
+            let outcome = match self.resolve_target(&to, plan.on_conflict).await {
+                Ok(None) => TransferOutcome::Skipped,
+                Ok(Some(target)) => {
+                    let mut tick = |n: u64| {
+                        bytes_done += n;
+                        sink.progress(Progress {
+                            done: bytes_done,
+                            total: None,
+                            current: Some(item.from.path.clone()),
+                        });
+                    };
+                    let r = match plan.mode {
+                        mojia_vfs_proto::TransferMode::Move => {
+                            self.move_remote(&from, &target).await
+                        }
+                        mojia_vfs_proto::TransferMode::Copy => {
+                            self.copy_remote(&from, &target, cx, &mut tick).await
+                        }
+                    };
+                    match r {
+                        Ok(bytes) => {
+                            let path =
+                                VfsPath::parse(&target).unwrap_or_else(|_| item.to.path.clone());
+                            // 新名字的 id 先在映射里落一笔（别处查它时保持一致）
+                            self.id_for(&path);
+                            TransferOutcome::Done {
+                                to: Location::new(item.to.mount, path),
+                                bytes,
+                            }
+                        }
+                        Err(e) => TransferOutcome::Failed(e),
+                    }
+                }
+                Err(e) => TransferOutcome::Failed(e),
+            };
+            report.items.push(outcome);
+        }
+
+        sink.progress(Progress {
+            done: bytes_done,
+            total: Some(bytes_done.max(1)),
+            current: None,
+        });
+        Ok(report)
+    }
+
     async fn mutate(&self, op: MutateOp, cx: &Ctx) -> Result<(), Error> {
         cx.check()?;
         match op {
@@ -438,6 +637,16 @@ impl Backend for SftpBackend {
                 .await
                 .map_err(map_error),
         }
+    }
+}
+
+/// `name.ext` 拆成 (`name`, `.ext`)，隐藏文件（`.bashrc`）不拆。
+fn split_extension(path: &str) -> (String, String) {
+    match path.rfind('.') {
+        Some(i) if i > path.rfind('/').map_or(0, |s| s + 1) => {
+            (path[..i].to_string(), path[i..].to_string())
+        }
+        _ => (path.to_string(), String::new()),
     }
 }
 
@@ -520,7 +729,10 @@ mod tests {
             append: true,
             truncate: true,
             watch: WatchCaps::Poll(POLL),
-            transfer: Default::default(),
+            transfer: mojia_vfs_proto::TransferCaps {
+                server_side_copy: false,
+                server_side_move: true,
+            },
             writeback: WritebackCaps::DetectVersion,
             links: LinkCaps::SYMLINK,
             limits: Limits::UNKNOWN,
@@ -530,6 +742,8 @@ mod tests {
         assert!(!caps.write.contains(WriteCaps::TRASH));
         assert!(!caps.write.contains(WriteCaps::SYMLINK) || caps.links.contains(LinkCaps::SYMLINK));
         assert!(caps.watch.is_supported());
+        // 移动是服务器侧 rename，复制只能读+写
+        assert!(caps.transfer.server_side_move);
         assert!(!caps.transfer.server_side_copy);
     }
 

@@ -129,6 +129,7 @@ async fn sftp_backend_against_a_real_sshd() {
     std::fs::create_dir_all(&work).unwrap();
     std::fs::write(work.join("hello.txt"), b"hi from sshd").unwrap();
     std::fs::create_dir(work.join("sub")).unwrap();
+    std::fs::write(work.join("sub/inner.txt"), b"inner").unwrap();
 
     let spec = MountSpec::new(BackendId::Sftp)
         .with("host", "127.0.0.1")
@@ -218,6 +219,77 @@ async fn sftp_backend_against_a_real_sshd() {
         .await
         .unwrap();
     assert!(!work.join("renamed.txt").exists());
+
+    // 4b) 复制/移动：复制 = 读+写（临时名后改名），移动 = 服务器侧 rename
+    let mount = mojia_vfs_proto::MountId::from_raw(1);
+    let source = work_vp.join("sub").unwrap().join("inner.txt").unwrap();
+    let copied = work_vp.join("copied.txt").unwrap();
+    let mut sink = Collect::default();
+    let report = backend
+        .transfer(
+            &mojia_vfs_proto::TransferPlan {
+                items: vec![mojia_vfs_proto::TransferItem {
+                    from: mojia_vfs_proto::Location::new(mount, source.clone()),
+                    to: mojia_vfs_proto::Location::new(mount, copied.clone()),
+                }],
+                mode: mojia_vfs_proto::TransferMode::Copy,
+                on_conflict: mojia_vfs_proto::ConflictPolicy::Skip,
+            },
+            &mut sink,
+            &cx,
+        )
+        .await
+        .unwrap();
+    assert!(report.is_all_ok(), "{report:?}");
+    assert_eq!(
+        std::fs::read_to_string(work.join("copied.txt")).unwrap(),
+        "inner"
+    );
+
+    // 撞名 + Rename → `copied (1).txt`
+    let report = backend
+        .transfer(
+            &mojia_vfs_proto::TransferPlan {
+                items: vec![mojia_vfs_proto::TransferItem {
+                    from: mojia_vfs_proto::Location::new(mount, source.clone()),
+                    to: mojia_vfs_proto::Location::new(mount, copied.clone()),
+                }],
+                mode: mojia_vfs_proto::TransferMode::Copy,
+                on_conflict: mojia_vfs_proto::ConflictPolicy::Rename,
+            },
+            &mut sink,
+            &cx,
+        )
+        .await
+        .unwrap();
+    match &report.items[0] {
+        mojia_vfs_proto::TransferOutcome::Done { to, .. } => {
+            assert_eq!(to.path.name(), Some("copied (1).txt"))
+        }
+        other => panic!("期望 Done，得到 {other:?}"),
+    }
+    assert!(work.join("copied (1).txt").exists());
+
+    // 移动：源消失、目标在，且不搬字节
+    let moved = work_vp.join("moved.txt").unwrap();
+    let report = backend
+        .transfer(
+            &mojia_vfs_proto::TransferPlan {
+                items: vec![mojia_vfs_proto::TransferItem {
+                    from: mojia_vfs_proto::Location::new(mount, copied.clone()),
+                    to: mojia_vfs_proto::Location::new(mount, moved.clone()),
+                }],
+                mode: mojia_vfs_proto::TransferMode::Move,
+                on_conflict: mojia_vfs_proto::ConflictPolicy::Skip,
+            },
+            &mut sink,
+            &cx,
+        )
+        .await
+        .unwrap();
+    assert!(report.is_all_ok(), "{report:?}");
+    assert!(!work.join("copied.txt").exists());
+    assert!(work.join("moved.txt").exists());
 
     // 5) 回收站：明确不支持，而不是静默降级成永久删除
     assert_eq!(
