@@ -488,7 +488,7 @@ ConflictAnswer / Watch / Unwatch / Event / Cancel / Ping / Pong`。
 | 后端 | gvfs 行数 | Rust 方案 | 阶段 | 关键 `Caps` 差异 |
 |---|---|---|---|---|
 | `local` | 1294 | `std::fs` + `statx` + `notify` + `trash` | **V1** | 全能力；`watch=Ids` |
-| `sftp` | 6961 | `russh` + `russh-sftp`（备选 `ssh2`） | **V2** | 无 server-side copy；`watch=Poll`；`seek=Random` |
+| `sftp` | 6961 | `russh` + `russh-sftp`（备选 `ssh2`） | **V2** | 无 server-side copy；`watch=Poll`；`seek=Random`；**`host_key` 默认 `strict`**（见下） |
 | `smb` | 2334 | **`smb2` 0.44**（pipelined、CHANGE_NOTIFY、加密/签名） | V3 | `watch=Ids`（CHANGE_NOTIFY）；server-side copy/move |
 | `dav` | 4276 | `reqwest` + `quick-xml` | **不做**（2026-12 决定） | — |
 | `ftp`/`ftpis`/`http` | 1982+794 | `suppaftp` / `reqwest` | **不做** | — |
@@ -498,6 +498,21 @@ ConflictAnswer / Watch / Unwatch / Event / Cancel / Ping / Pong`。
 | `computer`/`network`/`dnssd`/`wsdd` | 1470+1265+866 | 网络发现 + 卷信息消费（`mojia-udisks`） | **不做**（VFS 只认地址） | — |
 | `nfs` / `admin` | 2720+1154 | — | **不做** | — |
 | `afp`/`afc`/`cdda`/`burn` | 5780 | — | **砍** | 见下 |
+
+### `sftp` 的服务端公钥校验（默认就开）
+
+`host_key` 是 spec 字段，**默认 `strict`**——不认识的服务器**不连**：
+
+| `host_key` | 行为 |
+|---|---|
+| `strict`（默认） | 必须已在 `known_hosts` 里且完全一致；不认识/变了都拒 |
+| `accept-new` | 不认识的就记下来（像 OpenSSH 的 `StrictHostKeyChecking=accept-new`），**变了的仍拒** |
+| `insecure` | 谁都不校验，每次连接都往 stderr 喊一声（这是唯一会告警的档） |
+
+`known_hosts` 字段可以换路径（默认 `~/.ssh/known_hosts`）；测试与多用户环境必须换，
+**跑测试永远不许碰用户真的那一份**。拒绝时的错误是 `AuthFailed` + 一句人话
+（含主机、端口、文件路径、`SHA256:` 指纹，以及"确认过就加进去"），
+因为这是用户唯一能自己修的一类错误。
 
 ### 砍掉的那三个是什么
 

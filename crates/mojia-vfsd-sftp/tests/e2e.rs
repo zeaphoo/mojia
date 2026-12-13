@@ -13,7 +13,9 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use mojia_vfs_backend::{Backend, Ctx};
-use mojia_vfs_proto::{AttrSet, BackendId, EntryKind, MountSpec, MutateOp, OpenMode, VfsPath};
+use mojia_vfs_proto::{
+    AttrSet, BackendId, EntryKind, ErrorKind, MountSpec, MutateOp, OpenMode, VfsPath,
+};
 
 use mojia_vfsd_sftp::SftpBackend;
 
@@ -42,7 +44,7 @@ impl Sshd {
         std::fs::create_dir_all(&dir).ok()?;
 
         // 两把密钥：一把给服务器，一把给客户端（私钥认证，不动用户口令）
-        for name in ["host_key", "client_key"] {
+        for name in ["host_key", "client_key", "other_key"] {
             let ok = Command::new("ssh-keygen")
                 .args(["-t", "ed25519", "-N", "", "-q", "-f"])
                 .arg(dir.join(name))
@@ -131,19 +133,77 @@ async fn sftp_backend_against_a_real_sshd() {
     std::fs::create_dir(work.join("sub")).unwrap();
     std::fs::write(work.join("sub/inner.txt"), b"inner").unwrap();
 
+    let known_hosts = server.dir.join("known_hosts");
     let spec = MountSpec::new(BackendId::Sftp)
         .with("host", "127.0.0.1")
         .with("port", server.port.to_string())
-        .with("user", user());
+        .with("user", user())
+        // 每次测试一个独立的 known_hosts：绝不碰用户真的那份
+        .with("known_hosts", known_hosts.to_string_lossy());
     let mut credentials = HashMap::new();
     credentials.insert(
         "key".to_string(),
         server.dir.join("client_key").to_string_lossy().into_owned(),
     );
 
+    // 0) 默认 `host_key=strict`：不认识的主机**不连**（这是默认值，不是可选项）
+    let error = match SftpBackend::connect(spec.clone(), &credentials).await {
+        Ok(_) => panic!("不认识的服务器公钥必须拒绝"),
+        Err(error) => error,
+    };
+    assert_eq!(error.kind, ErrorKind::AuthFailed, "{error:?}");
+    assert!(
+        error.message.contains("known_hosts"),
+        "拒绝理由要能指导用户：{}",
+        error.message
+    );
+
+    // 0b) `accept-new`：不认识就记下来，然后连上
+    let accept_new = spec.clone().with("host_key", "accept-new");
+    // 连上就够：这个 backend 只为让 accept-new 真的去写 known_hosts
+    SftpBackend::connect(accept_new, &credentials)
+        .await
+        .expect("accept-new 应该连得上");
+    let recorded = std::fs::read_to_string(&known_hosts).unwrap();
+    assert!(
+        recorded.contains("127.0.0.1"),
+        "accept-new 必须真的写进 known_hosts：{recorded}"
+    );
+
+    // 0c) 记下来的 key 变了 → 拒绝（中间人的信号），而不是"再记一次"
+    // 换一把**真的**别的 ed25519 key（同算法不同 key 才是"变了"）
+    let other = std::fs::read_to_string(server.dir.join("other_key.pub")).unwrap();
+    std::fs::write(
+        &known_hosts,
+        format!("[127.0.0.1]:{} {}\n", server.port, other.trim()),
+    )
+    .unwrap();
+    let error =
+        match SftpBackend::connect(spec.clone().with("host_key", "accept-new"), &credentials).await
+        {
+            Ok(_) => panic!("公钥变了必须拒绝"),
+            Err(error) => error,
+        };
+    assert_eq!(error.kind, ErrorKind::AuthFailed, "{error:?}");
+    assert!(
+        error.message.contains("不一致"),
+        "要说清楚是 key 变了：{}",
+        error.message
+    );
+
+    // 0d) 换成服务器真的那把公钥 → 严格模式连上
+    let host_pub = std::fs::read_to_string(server.dir.join("host_key.pub")).unwrap();
+    let (kind, key) = host_pub.trim().split_once(' ').unwrap();
+    let key = key.split_whitespace().next().unwrap();
+    std::fs::write(
+        &known_hosts,
+        format!("[127.0.0.1]:{} {kind} {key}\n", server.port),
+    )
+    .unwrap();
+
     let backend = SftpBackend::connect(spec, &credentials)
         .await
-        .expect("连不上临时 sshd");
+        .expect("known_hosts 对得上就该连上");
     let cx = Ctx::new();
 
     // 能力：SFTP 没有回收站、没有事件，只有轮询

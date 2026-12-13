@@ -78,9 +78,16 @@ impl SftpBackend {
         }
 
         let config = Arc::new(russh::client::Config::default());
-        let mut session = russh::client::connect(config, (host.as_str(), port), Client)
+        // 服务端公钥校验：`known_hosts` 的路径与策略都从 spec 来（`docs/25` §6）
+        let host_keys = HostKeys::from_spec(&spec, &host, port)?;
+        let refused = host_keys.refused.clone();
+        let mut session = russh::client::connect(config, (host.as_str(), port), host_keys)
             .await
             .map_err(|error| {
+                // 密钥校验失败时说人话：这是用户唯一能自己修的一类错误
+                if let Some(reason) = refused.lock().unwrap().take() {
+                    return Error::new(ErrorKind::AuthFailed, reason);
+                }
                 Error::new(
                     ErrorKind::HostUnreachable,
                     format!("连不上 {host}:{port}：{error}"),
@@ -668,17 +675,132 @@ fn map_error(error: russh_sftp::client::error::Error) -> Error {
     Error::new(kind, error.to_string())
 }
 
-/// 只接受任何服务器公钥（`vfsd` 还没接 known_hosts；V3 补）。
-struct Client;
+/// 服务端公钥的策略。**默认是 `Strict`**：不认识的主机不连。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum HostKeyPolicy {
+    /// 必须已经在 `known_hosts` 里，且完全一致。不认识/变了都拒。
+    Strict,
+    /// 不认识的自动记下来（像 OpenSSH 的 `StrictHostKeyChecking=accept-new`）；
+    /// **变了的仍然拒**——那才是中间人的信号。
+    AcceptNew,
+    /// 谁都不校验。只能由用户显式给出（`host_key=insecure`），并且每次都告警。
+    Insecure,
+}
 
-impl russh::client::Handler for Client {
+struct HostKeys {
+    host: String,
+    port: u16,
+    /// `known_hosts` 的路径（spec 的 `known_hosts` 字段，或 `~/.ssh/known_hosts`）。
+    path: std::path::PathBuf,
+    policy: HostKeyPolicy,
+    /// 拒绝的原因：`russh` 只会给出笼统的连接错误，具体原因在这里带出去。
+    refused: Arc<Mutex<Option<String>>>,
+}
+
+impl HostKeys {
+    fn from_spec(spec: &MountSpec, host: &str, port: u16) -> Result<Self, Error> {
+        let policy = match spec.field("host_key") {
+            None | Some("strict") => HostKeyPolicy::Strict,
+            Some("accept-new") | Some("accept_new") => HostKeyPolicy::AcceptNew,
+            Some("insecure") | Some("no") => HostKeyPolicy::Insecure,
+            Some(other) => {
+                return Err(Error::new(
+                    ErrorKind::Other,
+                    format!("host_key={other} 不认识（strict / accept-new / insecure）"),
+                ))
+            }
+        };
+        let path = match spec.field("known_hosts") {
+            Some(path) if !path.is_empty() => std::path::PathBuf::from(path),
+            _ => match std::env::var_os("HOME") {
+                Some(home) => std::path::PathBuf::from(home).join(".ssh/known_hosts"),
+                None => {
+                    return Err(Error::new(
+                        ErrorKind::Other,
+                        "没有 HOME，找不到 known_hosts；用 known_hosts=… 指定一个",
+                    ))
+                }
+            },
+        };
+        Ok(Self {
+            host: host.to_string(),
+            port,
+            path,
+            policy,
+            refused: Arc::new(Mutex::new(None)),
+        })
+    }
+
+    fn refuse(&self, reason: String) {
+        *self.refused.lock().unwrap() = Some(reason);
+    }
+}
+
+impl russh::client::Handler for HostKeys {
     type Error = russh::Error;
 
     async fn check_server_key(
         &mut self,
-        _server_public_key: &russh::keys::PublicKeyOrCertificate,
+        server_public_key: &russh::keys::PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        Ok(true)
+        use russh::keys::PublicKeyOrCertificate;
+        let key = match server_public_key {
+            PublicKeyOrCertificate::PublicKey { key, .. } => key.clone(),
+            // 证书模式：拿证书里的那把公钥去比（host 证书不是我们的用法，但别假装没问题）
+            PublicKeyOrCertificate::Certificate(certificate) => {
+                russh::keys::PublicKey::new(certificate.public_key().clone(), "")
+            }
+        };
+        let fingerprint = key.fingerprint(russh::keys::HashAlg::Sha256);
+
+        if self.policy == HostKeyPolicy::Insecure {
+            // 显式选择了不安全：每次都喊一声，别让它悄悄变成默认
+            eprintln!(
+                "警告：host_key=insecure，未校验 {}:{} 的服务端公钥（SHA256:{fingerprint}）",
+                self.host, self.port
+            );
+            return Ok(true);
+        }
+
+        match russh::keys::known_hosts::check_known_hosts_path(
+            &self.host, self.port, &key, &self.path,
+        ) {
+            Ok(true) => Ok(true),
+            Ok(false) => {
+                if self.policy == HostKeyPolicy::AcceptNew {
+                    let _ = russh::keys::known_hosts::learn_known_hosts_path(
+                        &self.host, self.port, &key, &self.path,
+                    );
+                    return Ok(true);
+                }
+                self.refuse(format!(
+                    "{}:{} 的公钥不在 {}，拒绝连接（SHA256:{}）。                     确认过就把它加进去，或用 host_key=accept-new 只信任这一次。",
+                    self.host,
+                    self.port,
+                    self.path.display(),
+                    fingerprint
+                ));
+                Ok(false)
+            }
+            // 同一个 host 记着另一种算法的 key：`Ok(false)` 也算"不认识"
+            Err(russh::keys::Error::KeyChanged { line }) => {
+                self.refuse(format!(
+                    "{}:{} 的公钥和 {} 第 {line} 行不一致（现在是 SHA256:{}）。                     可能是中间人；确认服务器换过 key 之后再手动删掉那一行。",
+                    self.host,
+                    self.port,
+                    self.path.display(),
+                    fingerprint
+                ));
+                Ok(false)
+            }
+            Err(error) => {
+                self.refuse(format!(
+                    "读不了 {}：{error}。用 known_hosts=… 指定正确路径，或 host_key=insecure（不安全）。",
+                    self.path.display()
+                ));
+                Ok(false)
+            }
+        }
     }
 }
 
@@ -696,6 +818,35 @@ mod tests {
         MountSpec::new(mojia_vfs_proto::BackendId::Sftp)
             .with("host", "nas")
             .with("user", "alice")
+    }
+
+    /// `host_key` 的默认值是 `strict`——安全的那一档必须是默认。
+    #[test]
+    fn host_key_policy_defaults_to_strict() {
+        let keys = HostKeys::from_spec(&spec(), "nas", 22).unwrap();
+        assert_eq!(keys.policy, HostKeyPolicy::Strict);
+        assert!(keys.path.ends_with(".ssh/known_hosts"));
+        assert_eq!(
+            HostKeys::from_spec(&spec().with("host_key", "accept-new"), "nas", 22)
+                .unwrap()
+                .policy,
+            HostKeyPolicy::AcceptNew
+        );
+        assert_eq!(
+            HostKeys::from_spec(&spec().with("host_key", "insecure"), "nas", 22)
+                .unwrap()
+                .policy,
+            HostKeyPolicy::Insecure
+        );
+        // 写错的值不许静默认成"不安全"或"严格"，要如实报错
+        let error = match HostKeys::from_spec(&spec().with("host_key", "whatever"), "nas", 22) {
+            Ok(_) => panic!("不认识的值必须报错"),
+            Err(error) => error,
+        };
+        assert!(error.message.contains("host_key"), "{}", error.message);
+        // 路径可以被 spec 指定（测试/多用户环境不能写死 ~/.ssh）
+        let keys = HostKeys::from_spec(&spec().with("known_hosts", "/tmp/kh"), "nas", 22).unwrap();
+        assert_eq!(keys.path, std::path::PathBuf::from("/tmp/kh"));
     }
 
     /// 合成的 id 必须"同路径同 id"，否则每次枚举都会换一批身份。
