@@ -536,7 +536,7 @@ worker 不依赖客户端，传输层不挂在 backend 上）：
 | `mojia-vfs` | `proto` + `io` + 内部 runtime（**不暴露**） | Apache-2.0 | 薄客户端：`resolve`/`mount`、`Listing`/`Watch`（drop 即取消）、`File`（drop 即 `Close`）、控制面。**零后端** |
 | `mojia-vfs-backend` | `proto` + `async-trait` | Apache-2.0 | `Backend` trait + `Ctx`/取消 + worker 骨架（`serve(backend)`）；**不依赖客户端** |
 | `mojia-vfsd` | `proto` + `backend` | Apache-2.0 | 权威：挂载表、worker 生命周期（`mojia-vfsd-<backend>` 约定）、凭据经匿名管道转交 |
-| `mojia-vfsd-local` / `-sftp` / `-smb` … | `backend` + 各自协议库 | Apache-2.0 | 纯后端（`local` 用 `std::fs`/`notify`/`trash`；`sftp` 用 `russh`+`russh-sftp`） |
+| `mojia-vfsd-local` / `-sftp` / `-smb` … | `backend` + 各自协议库 | Apache-2.0 | 纯后端（`local`：`std::fs`/`notify`/`trash`；`sftp`：`russh`+`russh-sftp`；`smb`：`smb2`） |
 | `mojia-files-core` | `mojia-vfs` + `mojia-udisks` + `glib`（**零 gio**） | MIT OR Apache-2.0 | 排序/过滤/历史/面包屑/格式化/配置 + **ops 编排**（逻辑不动） |
 | `mojia-files` | `gtk4` | GPL-3.0-or-later | 不变（本来就没 gio） |
 

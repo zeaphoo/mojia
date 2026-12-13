@@ -123,12 +123,22 @@ impl MountSpec {
             s.push(':');
             s.push_str(port);
         }
+        if self.backend == BackendId::Smb {
+            if let Some(share) = self.field("share") {
+                s.push('/');
+                s.push_str(&percent_encode(share));
+            }
+        }
         s.push_str(&percent_encode(path.as_str()));
 
         let extras: Vec<_> = self
             .fields
             .iter()
-            .filter(|(k, _)| !matches!(k.as_str(), FIELD_HOST | FIELD_USER | FIELD_PORT))
+            .filter(|(k, _)| {
+                !matches!(k.as_str(), FIELD_HOST | FIELD_USER | FIELD_PORT)
+                    // `share` 已经渲染在路径最前面了，不要再当查询参数打一遍
+                    && !(self.backend == BackendId::Smb && k.as_str() == "share")
+            })
             .collect();
         if !extras.is_empty() {
             s.push('?');
@@ -245,6 +255,14 @@ impl Address {
                 spec.fields.insert(k, percent_decode(v));
             }
         }
+        // SMB 的"共享名"是地址的第一段（`smb://nas/share/x`），不是 mount 内的路径：
+        // 一个 SMB 会话挂在**一个共享**上，所以把它提进字段，mount 的根 = 共享根。
+        // 这条规则只影响地址语法，后端仍然只认 `spec.fields`（docs/25 D1）。
+        let path = if spec.backend == BackendId::Smb {
+            first_component_to_field(&mut spec, "share", path)
+        } else {
+            path
+        };
         Ok(Self { spec, path })
     }
 
@@ -257,6 +275,24 @@ impl fmt::Display for Address {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.to_uri())
     }
+}
+
+/// 把路径的第一段搬进 `spec.fields[key]`（SMB 的共享名）。
+fn first_component_to_field(spec: &mut MountSpec, key: &str, path: VfsPath) -> VfsPath {
+    let Some(first) = path.as_str().trim_start_matches('/').split('/').next() else {
+        return path;
+    };
+    if first.is_empty() {
+        return path;
+    }
+    spec.fields.insert(key.to_string(), first.to_string());
+    let rest = path.as_str()[first.len() + 1..].to_string();
+    let rest = if rest.is_empty() || rest == "/" {
+        "/".to_string()
+    } else {
+        format!("/{rest}")
+    };
+    VfsPath::parse(&rest).unwrap_or_else(|_| VfsPath::root())
 }
 
 /// `host` / `host:port` / `[v6]` / `[v6]:port`。
@@ -341,8 +377,10 @@ mod tests {
     fn extra_fields_go_through_query() {
         let a = addr("smb://nas/share?domain=WORKGROUP");
         assert_eq!(a.spec.field(FIELD_DOMAIN), Some("WORKGROUP"));
-        assert_eq!(a.path.as_str(), "/share");
-        assert_eq!(a.to_uri(), "smb://nas/share?domain=WORKGROUP");
+        // SMB 的共享名进字段、不进路径：mount 的根就是共享的根
+        assert_eq!(a.spec.field("share"), Some("share"));
+        assert_eq!(a.path.as_str(), "/");
+        assert_eq!(a.to_uri(), "smb://nas/share/?domain=WORKGROUP");
     }
 
     #[test]

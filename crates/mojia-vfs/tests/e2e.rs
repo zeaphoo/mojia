@@ -264,11 +264,11 @@ fn dropping_a_listing_mid_stream_does_not_hang_the_client() {
 #[test]
 fn unknown_backend_reports_the_backend_name() {
     let f = Fixture::new();
-    // `smb` 还没有 worker 可执行文件：报"起不了 worker mojia-vfsd-smb"，
+    // `dav` 还没有 worker 可执行文件：报"起不了 worker mojia-vfsd-dav"，
     // 而不是"不认识这个后端"——`vfsd` 不认识任何后端细节（docs/25 §8.1）。
-    let err = f.client.resolve("smb://nas/share").unwrap_err();
+    let err = f.client.resolve("dav://nas/share").unwrap_err();
     assert!(
-        err.message.contains("mojia-vfsd-smb") || err.message.contains("后端"),
+        err.message.contains("mojia-vfsd-dav") || err.message.contains("后端"),
         "{err:?}"
     );
 }

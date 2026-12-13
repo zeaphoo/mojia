@@ -1,0 +1,22 @@
+[package]
+name = "mojia-vfsd-smb"
+version.workspace = true
+edition.workspace = true
+license = "Apache-2.0"
+description = "mojia-vfs 的 SMB worker：smb2（纯 Rust SMB2/3），和 local/sftp 走同一套协议"
+
+[lib]
+name = "mojia_vfsd_smb"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mojia-vfsd-smb"
+path = "src/main.rs"
+
+[dependencies]
+mojia-vfs-proto = { path = "../mojia-vfs-proto" }
+mojia-vfs-backend = { path = "../mojia-vfs-backend" }
+async-trait = "0.1"
+serde_json = { workspace = true }
+tokio = { workspace = true }
+smb2 = "0.44"
