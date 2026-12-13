@@ -10,6 +10,8 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mojia_vfs_backend::{Backend, Ctx};
@@ -321,14 +323,33 @@ async fn smb_backend_against_a_real_samba() {
     assert!(!server.work.join("copied.txt").exists());
     assert!(server.work.join("moved.txt").exists());
 
-    // 7) CHANGE_NOTIFY：**还没通**。
-    //
-    // 我们的 `watch` 曾经按 `Caps.watch = Ids` 实现过（`client.watch` →
-    // `next_events` → 回查 `index_number`），但对着这个临时 Samba 等 5 秒收不到
-    // 任何事件。可能的原因：Samba 需要 `change notify = yes`（默认应是开的）、
-    // 或者 `smb2` 的 Watcher 要在客户端持有连接时才有数据。
-    // 在查清之前，能力表报 `Poll(2s)`，不宣称 `Ids` —— 没验证过的事件源不能写进契约。
-    assert!(backend.caps().watch.is_supported());
+    // 7) CHANGE_NOTIFY：服务器侧新建文件 → watch 里出现带身份的 Created
+    let (tx, rx) = mpsc::channel();
+    backend
+        .watch(&root, false, Arc::new(ChannelEvents(tx)), &cx)
+        .await
+        .unwrap();
+    // 第一次 CHANGE_NOTIFY 到了 smbd，它才开始看 inotify：写之前等一下
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    std::fs::write(server.work.join("watched.txt"), b"x").unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let (id, path) = loop {
+        assert!(Instant::now() < deadline, "10 秒内该收到 CHANGE_NOTIFY");
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(mojia_vfs_proto::Event::Created { id, path })
+            | Ok(mojia_vfs_proto::Event::Changed { id, path }) => break (id, path),
+            Ok(mojia_vfs_proto::Event::Invalid) => panic!("watch 断了，不该是 Invalid"),
+            _ => continue,
+        }
+    };
+    assert_eq!(path.name(), Some("watched.txt"));
+    // 事件里的 id 与 query 同源（有 index_number 时就是服务器给的）
+    let info = backend
+        .query(&root.join("watched.txt").unwrap(), AttrSet::BASIC, &cx)
+        .await
+        .unwrap();
+    assert_eq!(id, info.id, "CHANGE_NOTIFY 的 id 必须与 query 一致");
 
     // 8) 回收站：明确不支持
     assert_eq!(
@@ -344,6 +365,15 @@ async fn smb_backend_against_a_real_samba() {
             .kind,
         ErrorKind::NotSupported
     );
+}
+
+struct ChannelEvents(mpsc::Sender<mojia_vfs_proto::Event>);
+
+impl mojia_vfs_backend::EventSink for ChannelEvents {
+    fn send(&self, event: mojia_vfs_proto::Event) {
+        // 接收端只在测试里，挂了就挂了
+        let _ = self.0.send(event);
+    }
 }
 
 #[derive(Default)]

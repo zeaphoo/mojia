@@ -74,7 +74,7 @@ impl SmbBackend {
             return Err(Error::new(ErrorKind::Other, "smb 地址缺少主机名"));
         }
 
-        let mut client = SmbClient::connect(smb2::ClientConfig {
+        let config = smb2::ClientConfig {
             addr: format!("{host}:{port}"),
             timeout: std::time::Duration::from_secs(20),
             username: user.clone(),
@@ -83,9 +83,8 @@ impl SmbBackend {
             // 断了自动重连：NAS 重启、Wi-Fi 漫游都不该让挂载变成僵尸
             auto_reconnect: true,
             ..Default::default()
-        })
-        .await
-        .map_err(|error| {
+        };
+        let mut client = SmbClient::connect(config).await.map_err(|error| {
             let kind = match error.kind() {
                 smb2::ErrorKind::AuthRequired => ErrorKind::AuthRequired,
                 smb2::ErrorKind::AccessDenied => ErrorKind::AuthFailed,
@@ -109,10 +108,9 @@ impl SmbBackend {
                 seek: SeekCaps::Random,
                 append: true,
                 truncate: true,
-                // SMB2 有 CHANGE_NOTIFY，但**在测试里的 Samba 上没等到事件**
-                // （见 tests/e2e.rs 的注释）。能力表如实报 `Poll`：宁可让客户端
-                // 每 2 秒重读，也不要宣称一个没验证过的事件源。
-                watch: WatchCaps::Poll(std::time::Duration::from_secs(2)),
+                // CHANGE_NOTIFY：事件只带名字，回来后再 stat 一次拿
+                // `index_number`，所以能给带身份的增量（`Ids`）。
+                watch: WatchCaps::Ids,
                 // 移动 = rename（服务端，O(1)）；复制目前是 worker 读+写
                 // （服务端 COPY 要 `Tree::server_side_copy_file` + 一个 `Connection`，
                 //  等 `smb2` 给 `SmbClient` 级的包装再接）
@@ -568,6 +566,72 @@ impl Backend for SmbBackend {
             current: None,
         });
         Ok(report)
+    }
+
+    async fn watch(
+        &self,
+        path: &VfsPath,
+        recursive: bool,
+        events: Arc<dyn mojia_vfs_backend::EventSink>,
+        cx: &Ctx,
+    ) -> Result<(), Error> {
+        cx.check()?;
+        let mut watcher = {
+            let mut guard = self.session.lock().await;
+            let (client, tree) = &mut *guard;
+            client
+                .watch(tree, &Self::os(path), recursive)
+                .await
+                .map_err(map_error)?
+        };
+
+        let base = path.clone();
+        // 会话要活到任务结束：watcher 只持连接/树的 clone，`SmbClient` 一 drop
+        // 底下的传输就关了（第一版就是这么拿到 `Disconnected` 的）。
+        let session = self.session.clone();
+        tokio::spawn(async move {
+            loop {
+                let batch = match watcher.next_events().await {
+                    Ok(batch) => batch,
+                    // 服务器断了/worker 要走了：让上层重读，别假装还在看
+                    Err(_) => {
+                        events.send(mojia_vfs_proto::Event::Invalid);
+                        return;
+                    }
+                };
+                for event in batch {
+                    use smb2::client::watcher::FileNotifyAction as Action;
+                    let Ok(child) = base.join(&event.filename) else {
+                        events.send(mojia_vfs_proto::Event::Invalid);
+                        continue;
+                    };
+                    // 事件只给名字，身份得回查一次（CHANGE_NOTIFY 不带 index）
+                    let stat = {
+                        let mut guard = session.lock().await;
+                        let (client, tree) = &mut *guard;
+                        client
+                            .stat_with_identity(tree, &SmbBackend::os(&child))
+                            .await
+                    };
+                    let id = match &stat {
+                        // 服务器不肯给 index 时退回路径哈希，和 `query` 同一套
+                        Ok((_, Some(identity))) => FileId::from_u64(identity.index_number),
+                        _ => path_hash(child.as_str()),
+                    };
+                    match (event.action, stat.is_ok()) {
+                        (Action::Added | Action::RenamedNewName, true) => {
+                            events.send(mojia_vfs_proto::Event::Created { id, path: child });
+                        }
+                        (Action::Modified, true) => {
+                            events.send(mojia_vfs_proto::Event::Changed { id, path: child });
+                        }
+                        // 删除/改名旧名：条目已经不在了，给不出 id 就让上层重读
+                        _ => events.send(mojia_vfs_proto::Event::Invalid),
+                    }
+                }
+            }
+        });
+        Ok(())
     }
 
     async fn mutate(&self, op: MutateOp, cx: &Ctx) -> Result<(), Error> {
