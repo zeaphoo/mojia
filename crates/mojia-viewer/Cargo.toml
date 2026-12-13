@@ -14,7 +14,8 @@ mojia-image-core = { path = "../mojia-image-core" }
 
 # 与仓库其它应用同版本；`gtk::cairo` / `gtk::gdk_pixbuf` 已由 gtk4 re-export，
 # 不需要单独声明（见 docs/24 §4）。
-gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+# GTK 4.12 = 代码真正用到的最高 API（docs/02 §12.1）。别写本机版本。
+gtk = { package = "gtk4", version = "0.11", features = ["v4_12"] }
 glib = "0.22"
 async-channel = "2"
 tracing = { workspace = true }

@@ -15,5 +15,4 @@ Keywords=web;browser;internet;browse;网页;浏览器;
 MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;x-scheme-handler/about;
 StartupNotify=true
 StartupWMClass=mojia-web
-DBusActivatable=true
 X-GNOME-UsesNotifications=true

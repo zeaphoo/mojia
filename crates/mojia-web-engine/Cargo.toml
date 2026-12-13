@@ -9,7 +9,8 @@ description = "mojia-web 的引擎层：唯一允许 use webkit6 的地方；另
 [dependencies]
 mojia-web-core = { path = "../mojia-web-core" }
 
-gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+# GTK 4.12 = 代码真正用到的最高 API（docs/02 §12.1）。别写本机版本。
+gtk = { package = "gtk4", version = "0.11", features = ["v4_12"] }
 gdk = { package = "gdk4", version = "0.11" }
 glib = "0.22"
 async-channel = "2"

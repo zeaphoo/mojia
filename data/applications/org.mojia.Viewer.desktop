@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Viewer
+Name[zh_CN]=图片查看器
+GenericName=Image Viewer
+GenericName[zh_CN]=图片查看
+Comment=View, crop, rotate and annotate images
+Comment[zh_CN]=查看、裁剪、旋转与标注图片
+Exec=mojia-viewer %F
+TryExec=mojia-viewer
+Icon=image-viewer
+Terminal=false
+Categories=Graphics;2DGraphics;RasterGraphics;Viewer;
+Keywords=image;photo;picture;viewer;zoom;crop;annotate;图片;照片;看图;缩放;裁剪;标注;
+MimeType=image/png;image/jpeg;image/jpg;image/pjpeg;image/x-png;image/gif;image/webp;image/tiff;image/bmp;image/x-bmp;image/x-icon;image/vnd.microsoft.icon;image/x-tga;image/x-portable-anymap;image/x-portable-bitmap;image/x-portable-graymap;image/x-portable-pixmap;image/qoi;image/vnd.radiance;image/x-exr;image/vnd-ms.dds;image/x-farbfeld;
+StartupNotify=true
+StartupWMClass=org.mojia.Viewer

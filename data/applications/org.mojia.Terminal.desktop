@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Terminal
+Name[zh_CN]=终端
+GenericName=Terminal Emulator
+GenericName[zh_CN]=终端模拟器
+Comment=Run commands and programs
+Comment[zh_CN]=运行命令与程序
+Exec=mojia-terminal
+TryExec=mojia-terminal
+Icon=utilities-terminal
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=terminal;shell;command;console;prompt;tab;终端;命令行;控制台;标签;
+StartupNotify=true
+StartupWMClass=org.mojia.Terminal
