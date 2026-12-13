@@ -323,6 +323,10 @@ async fn smb_backend_against_a_real_samba() {
     assert!(!server.work.join("copied.txt").exists());
     assert!(server.work.join("moved.txt").exists());
 
+    // 6b) 复制/移动都是服务端语义：字节不经过我们（三个后端里只有 SMB 两条都成立）
+    assert!(backend.caps().transfer.server_side_copy);
+    assert!(backend.caps().transfer.server_side_move);
+
     // 7) CHANGE_NOTIFY：服务器侧新建文件 → watch 里出现带身份的 Created
     let (tx, rx) = mpsc::channel();
     backend

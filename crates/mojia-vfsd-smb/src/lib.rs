@@ -111,11 +111,10 @@ impl SmbBackend {
                 // CHANGE_NOTIFY：事件只带名字，回来后再 stat 一次拿
                 // `index_number`，所以能给带身份的增量（`Ids`）。
                 watch: WatchCaps::Ids,
-                // 移动 = rename（服务端，O(1)）；复制目前是 worker 读+写
-                // （服务端 COPY 要 `Tree::server_side_copy_file` + 一个 `Connection`，
-                //  等 `smb2` 给 `SmbClient` 级的包装再接）
+                // 移动 = rename、复制 = 服务端 COPY：两者字节都不经过我们。
+                // 三个后端里只有 SMB 两条都成立。
                 transfer: mojia_vfs_proto::TransferCaps {
-                    server_side_copy: false,
+                    server_side_copy: true,
                     server_side_move: true,
                 },
                 writeback: WritebackCaps::DetectVersion,
@@ -517,30 +516,23 @@ impl Backend for SmbBackend {
                     }
                 }
                 mojia_vfs_proto::TransferMode::Copy => {
-                    match client.read_file(tree, &from).await {
-                        Ok(data) => {
-                            let len = data.len() as u64;
-                            // 大文件不让进度停住：按块报
-                            for chunk in data.chunks(256 * 1024) {
-                                if let Err(error) = cx.check() {
-                                    report
-                                        .items
-                                        .push(mojia_vfs_proto::TransferOutcome::Failed(error));
-                                    break;
-                                }
-                                bytes_done += chunk.len() as u64;
+                    // 服务端复制（server-side COPY）：**字节不经过我们**。
+                    // 这是三个后端里唯一能做到的后端，`Caps.transfer.server_side_copy` 就是它。
+                    if let Err(error) = cx.check() {
+                        Err(error)
+                    } else {
+                        match client.server_side_copy_file(tree, &from, &target).await {
+                            Ok(bytes) => {
+                                bytes_done += bytes;
                                 sink.progress(mojia_vfs_proto::Progress {
                                     done: bytes_done,
                                     total: None,
                                     current: Some(item.from.path.clone()),
                                 });
+                                Ok(bytes)
                             }
-                            match client.write_file(tree, &target, &data).await {
-                                Ok(_) => Ok(len),
-                                Err(error) => Err(map_error(error)),
-                            }
+                            Err(error) => Err(map_error(error)),
                         }
-                        Err(error) => Err(map_error(error)),
                     }
                 }
             };
