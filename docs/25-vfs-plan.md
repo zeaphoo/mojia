@@ -493,7 +493,6 @@ ConflictAnswer / Watch / Unwatch / Event / Cancel / Ping / Pong`。
 | `dav` | 4276 | `reqwest` + `quick-xml` | **不做**（2026-12 决定） | — |
 | `ftp`/`ftpis`/`http` | 1982+794 | `suppaftp` / `reqwest` | **不做** | — |
 | `mtp` / `gphoto2` / `afc` | 3427+3536+2741 | `mtp-rs` / `gphoto2` / libimobiledevice | **不做** | 设备接入将来走 `mojia-udisks`，不进 VFS |
-| `archive` | 937 | `compress-tools` | 待定 | 全只读；更像"打开一个归档"而不是"挂载一个位置" |
 | `google-drive`/`onedrive` | 4271+2069 | `opendal` | **不做** | — |
 | `trash`/`recent` | 1067+818 | 现在由 `mojia-files-core` 直接列本机 Trash | **V1（已有）** | 将来可提升成虚拟挂载 |
 | `computer`/`network`/`dnssd`/`wsdd` | 1470+1265+866 | 网络发现 + 卷信息消费（`mojia-udisks`） | **不做**（VFS 只认地址） | — |
@@ -602,7 +601,9 @@ grep -rn "gio::" crates/mojia-files-core/src | grep -v "docs/25 §8.4" && exit 1
 | **V4**<br>外部可达 | `materialize` 回写语义（`Caps.writeback` 三档 + 冲突策略）+ FUSE 只读视图（命名空间投影）+ `Caps`→errno 映射 | ① 终端 `cd` 进 `view/<spec>` 能 `ls`/`cat`；② GIMP 能直接打开并保存回远程文件；③ 只读后端在外部程序里如实报 `EROFS`/`ENOSYS`；④ 视图内容与 `vfsd` 挂载表一致（同一 worker，不是第二次连接）；⑤ 编辑期间远端被改时，**不丢数据**（保留副本） |
 
 > **后端范围只有 `local` / `sftp` / `smb` 三个**（2026-12 决定）。dav/ftp/http/mtp/gphoto2/afc/nfs
-> 明确不做；设备类需求将来由 `mojia-udisks` 提供，VFS 只认"已经能寻址的东西"。
+> 明确不做；`archive` 也不做——"打开一个压缩包"是归档查看器的事（像查看图片、查看 PDF），
+> 不是在文件系统里凭空长出一个只读目录树。设备类需求将来由 `mojia-udisks` 提供，
+> VFS 只认"已经能寻址的东西"。
 > FUSE 视图是独立 crate，不影响这三个后端。
 
 **V1 就是"能替代 GIO 的最小闭环"**；V2 之后才叫"VFS"；V3 之后才"好用"。
