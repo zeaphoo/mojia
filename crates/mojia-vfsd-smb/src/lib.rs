@@ -296,7 +296,29 @@ impl Backend for SmbBackend {
     async fn open(&self, path: &VfsPath, mode: OpenMode, cx: &Ctx) -> Result<Opening, Error> {
         cx.check()?;
         let os = Self::os(path);
-        let info = self.query(path, AttrSet::BASIC, cx).await?;
+        // **不要**无条件 `query`：带 `CREATE` 打开一个新文件时它还不存在，
+        // `stat` 会回 `OBJECT_NAME_NOT_FOUND`，于是"新建"永远失败。
+        // 新建时给一份最小描述，真正的属性由 `stat_handle` 补。
+        let info = match self.query(path, AttrSet::BASIC, cx).await {
+            Ok(info) => info,
+            Err(error) if mode.contains(OpenMode::CREATE) && error.kind == ErrorKind::NotFound => {
+                FileInfo {
+                    id: self.file_id(None, path),
+                    name: path.name().unwrap_or("/").to_string(),
+                    kind: EntryKind::File,
+                    size: Some(0),
+                    mtime: None,
+                    content_type: None,
+                    icon: None,
+                    perms: Perms::READ | Perms::WRITE,
+                    target: None,
+                    mode: None,
+                    owner: None,
+                    group: None,
+                }
+            }
+            Err(error) => return Err(error),
+        };
         let (local, worker_end) = std::os::unix::net::UnixStream::pair()
             .map_err(|error| Error::new(ErrorKind::Io, error.to_string()))?;
         worker_end

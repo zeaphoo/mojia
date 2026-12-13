@@ -208,13 +208,41 @@ async fn smb_backend_against_a_real_samba() {
         "SMB 有服务器侧 index_number，改名不换身份"
     );
 
-    // 5) 写：**还没通**。
-    //
-    // `create_file_writer`（SMB2 `FILE_OVERWRITE_IF`）对着真 Samba 报
-    // `STATUS_OBJECT_NAME_NOT_FOUND during Create`，即使父目录存在、目录可写
-    // （同一测试里 `mkdir` 是成功的）。这是下一步要修的：多半是
-    // `smb2` 的 `beside_tree`/DFS 预解析在 Create 之前多查了一次不存在的目标。
-    // 在这里留空而不是删掉，是为了让"读通了、写没通"这件事在测试里可见。
+    // 5) 写：新建文件，再从服务器侧确认内容
+    let fresh = root.join("sub").unwrap().join("written.txt").unwrap();
+    let out = backend
+        .open(
+            &fresh,
+            OpenMode::WRITE | OpenMode::CREATE | OpenMode::TRUNCATE,
+            &cx,
+        )
+        .await
+        .expect("新建文件应当成功");
+    {
+        use std::io::Write;
+        let mut handle = std::fs::File::from(out.fd.try_clone().unwrap());
+        handle.write_all(b"written through smb").unwrap();
+        handle.flush().unwrap();
+    }
+    backend.close(out.opened.handle).await;
+    // 泵是异步的：给它一点时间把字节送到服务器
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if std::fs::read_to_string(server.work.join("sub/written.txt"))
+            .map(|text| text == "written through smb")
+            .unwrap_or(false)
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        std::fs::read_to_string(server.work.join("sub/written.txt")).unwrap(),
+        "written through smb"
+    );
+    let written = backend.query(&fresh, AttrSet::BASIC, &cx).await.unwrap();
+    assert_eq!(written.kind, EntryKind::File);
+    assert_eq!(written.size, Some(19));
 
     backend
         .mutate(
