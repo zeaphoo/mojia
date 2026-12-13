@@ -507,3 +507,78 @@ fn materialize_hands_over_a_local_path_and_refuses_to_overwrite_silently() {
     ));
     assert_eq!(std::fs::read(f.data().join("a.txt")).unwrap(), b"forced");
 }
+
+/// `docs/25` V3 ②：1000 个条目的复制要**逐条**报告，且取消是"停了就是停了"——
+/// 不谎报、不把已经做完的抹掉。
+#[test]
+fn thousand_item_transfer_reports_every_item_and_cancels_honestly() {
+    let f = Fixture::new();
+    let src = f.data().join("src");
+    let dst = f.data().join("dst");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::create_dir_all(&dst).unwrap();
+    for i in 0..1000 {
+        std::fs::write(src.join(format!("f{i:04}.txt")), format!("body {i}")).unwrap();
+    }
+
+    let (mounted, _) = f.client.resolve(f.data().to_str().unwrap()).unwrap();
+    let src_vp = f.vp("src");
+    let dst_vp = f.vp("dst");
+
+    let plan = |names: &[String]| TransferPlan {
+        items: names
+            .iter()
+            .map(|name| TransferItem {
+                from: Location::new(mounted.id(), src_vp.join(name).unwrap()),
+                to: Location::new(mounted.id(), dst_vp.join(name).unwrap()),
+            })
+            .collect(),
+        mode: TransferMode::Copy,
+        on_conflict: ConflictPolicy::Skip,
+    };
+    let names: Vec<String> = (0..1000).map(|i| format!("f{i:04}.txt")).collect();
+
+    // ① 全量：每一条都有结果，没有折叠、没有遗漏
+    let report = mounted.transfer(plan(&names)).unwrap().finish().unwrap();
+    assert_eq!(report.items.len(), 1000, "逐条报告不能漏");
+    assert!(report.is_all_ok(), "{:?}", report.items.iter().find(|i| !matches!(i, TransferOutcome::Done { .. })));
+    assert_eq!(std::fs::read_dir(&dst).unwrap().count(), 1000);
+
+    // ② 取消：停在哪算哪，**做完的那部分如实算 Done**，没做的算失败/取消
+    let dst2 = f.data().join("dst2");
+    std::fs::create_dir_all(&dst2).unwrap();
+    let dst2_vp = f.vp("dst2");
+    let names2: Vec<String> = (0..1000).map(|i| format!("c{i:04}.txt")).collect();
+    for name in &names2 {
+        std::fs::write(src.join(name), b"x").unwrap();
+    }
+    let mut transfer = mounted
+        .transfer(TransferPlan {
+            items: names2
+                .iter()
+                .map(|name| TransferItem {
+                    from: Location::new(mounted.id(), src_vp.join(name).unwrap()),
+                    to: Location::new(mounted.id(), dst2_vp.join(name).unwrap()),
+                })
+                .collect(),
+            mode: TransferMode::Copy,
+            on_conflict: ConflictPolicy::Skip,
+        })
+        .unwrap();
+    // 取消是**尽力而为**：本地 1000 个小文件可能在取消帧被处理之前就做完了
+    // （后端级的取消语义由 `mojia-vfsd-local` 的单测钉住）。这里验的是更重要的
+    // 那条：不管拦下来多少，**报告必须与磁盘一致**——"说做了"就得真做了。
+    transfer.request_cancel();
+    let report = transfer.finish().unwrap();
+    assert_eq!(report.items.len(), 1000, "取消之后也要逐条如实");
+    let done = report
+        .items
+        .iter()
+        .filter(|item| matches!(item, TransferOutcome::Done { .. }))
+        .count();
+    assert_eq!(
+        std::fs::read_dir(&dst2).unwrap().count(),
+        done,
+        "报告的 Done 数量必须与目标目录里的文件数一致"
+    );
+}
