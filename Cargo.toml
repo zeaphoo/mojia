@@ -23,6 +23,9 @@ members = [
     # 图片查看/标注（见 docs/24-image-viewer-plan.md）
     "crates/mojia-image-core",
     "crates/mojia-viewer",
+    # 文本编辑器（见 docs/26-text-editor-plan.md）
+    "crates/mojia-text-core",
+    "crates/mojia-text",
     # UDisks2 的共享封装（Shell 磁盘菜单 + 设置中心「存储」）
     "crates/mojia-udisks",
     # 声音（pactl JSON）：设置中心「声音」面板

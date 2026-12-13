@@ -171,7 +171,7 @@ C 正好是 GTK 里**为这件事准备好的抽象**：`GtkListView` 持有一�
 ### 6.2 模型与字节
 
 - 行数：`total_rows = ceil(len / 16)`（一次除法，`hex.rs` 里可单测）。
-- 行文本：`00000000  48 65 6c 6c 6f 20 57 6f  72 6c 64 0a 00 00 00  |Hello Wo........|`
+- 行文本：`00000120  48 65 6c 6c 6f 20 57 6f  72 6c 64 0a 7e e4 bd a0  |Hello World.~...|`
   —— 8 位十六进制偏移（现在可以显示**绝对**偏移，因为行号本身就是全局的）、两个 8 字节组、
   ASCII 列（非可打印显示 `.`）。
 - 字节：`hex.rs` 的 `Chunks` 按 1 MiB 块读取，LRU 保留最近 4 块（≈4 MiB 常驻）。
@@ -198,12 +198,18 @@ C 正好是 GTK 里**为这件事准备好的抽象**：`GtkListView` 持有一�
 | 空文件 | Text |
 | `UTF-16/32` BOM | **Hex**（v1 不转码，见风险 R2） |
 | 前 8 KiB 含 `\0` | Hex |
-| 前 8 KiB 非法 UTF-8 序列占比 > 30% | Hex |
+| 前 8 KiB 非法 UTF-8 序列占比 > 30% | **Text（非 UTF-8）**：按候选编码解码，横幅提示，可「用编码重新打开」 |
 | 其余 | Text |
 | 文本但 > 32 MiB | Text，只读 + 横幅「大文件，以只读方式打开」 |
 
-> 判定只在打不开的时候才被用户看见，所以规则要**保守**：宁可把一个古怪的文本当 hex 显示
-> （用户点一下「用文本方式重试」就回去了），也不要把二进制塞进 GtkSourceView 里演乱码。
+> **第四行是 T2 改的**（原文写的是"进 Hex"）。理由：中文桌面上 GB18030 / Big5 / Shift_JIS
+> 的老文件第一行就会踩到，把它们的"字"塞进偏移表是错的——用户要看的是内容。
+> 实测：GB18030 的「中文测试」在两种规则下的差别就是"打不开一坨十六进制" vs
+> "中文正常显示 + 状态栏写着 GB18030"（见 `images/t2-encoding.png`）。
+
+> 判定只在打不开、或要决定「进文本还是进 hex」的时候被用户看见，所以规则要**保守**：
+> **只有 NUL 字节和 UTF-16/32 BOM 才判二进制**；其余一律按文本打开——编码猜错了还能
+> 一键「用编码重新打开」，而把文本丢进偏移表就没有回头路了。
 
 ## 7. 白拿的东西（写清楚，免得有人重复实现）
 
@@ -271,11 +277,11 @@ C 正好是 GTK 里**为这件事准备好的抽象**：`GtkListView` 持有一�
 
 | 里程碑 | 内容 | 验收 |
 |---|---|---|
-| **T0 · 依赖打通** | `setup-deps.sh` 加 `install_sourceview5`；`mojia-text-core` 骨架 + `sourceview5` 空窗口 | `cargo build` 绿；`mojia-text /etc/hostname` 能显示 |
-| **T1 · 能编辑** | 标签页、打开/保存、高亮、行号、未保存标记、`Ctrl+S` | 验收 1、2、7 |
-| **T2 · 能查能换** | 搜索/替换、编码与换行菜单、外部修改检测、保存副本 | 验收 6、8 |
-| **T3 · hex 模式** | `sniff` + `hex` core（行格式化/块缓存）、`ListModel` + `GtkListView`、跳偏移、Files 右键 | 验收 3、4 |
-| **T4 · 收尾** | `install-text.sh`、`.desktop`、终端/viewer 的 `.desktop`、深色样式方案跟随 | 应用网格里 6 个自带应用都能点出来 |
+| **T0 · 依赖打通** ✅ | `setup-deps.sh` 加 `install_sourceview5`；`mojia-text-core`（31 单测）+ 能开文件、能看 hex 预览的窗口 → 记录见 §17 | `cargo build` 绿；`mojia-text /etc/hostname` 能显示 |
+| **T1 · 能编辑** ✅ | 标签页、打开/保存/另存为、高亮、行号、未保存标记、`Ctrl+S`、外部修改检测、`--self-check` → 记录见 §18 | 验收 1（不含 `Ctrl+F`）、7 已过；验收 2 待 T4 的 `.desktop` |
+| **T2 · 能查能换** ✅ | 搜索/替换（正则、大小写、计数）、编码与换行菜单、重新载入、外部修改检测 → 记录见 §19 | 验收 6、8 已过 |
+| **T3 · hex 模式** ✅ | `sniff` + `hex` core（行格式化/块缓存/字节查找）、`HexModel` + `GtkListView`、跳偏移、hex 页查找 → 记录见 §20 | 验收 3、4 已过 |
+| **T4 · 收尾** ✅ | `install-text.sh`、`org.mojia.Text.desktop`、Files 右键「以十六进制查看」、深色样式方案跟随 → 记录见 §20 | 验收 2 已过（`gio open` 真的起了 mojia-text） |
 
 ## 13. 风险
 
@@ -310,3 +316,260 @@ markdown 预览、minimap。
 
 **用工具包换掉一整个工程**：GtkSourceView 替我们买了 shaping、换行、IME、无障碍和撤销栈，
 我们只写一个 `sniff` + 一个只读 `ListModel`；hex 是编辑器的一个只读模式，不是第二个应用。
+
+## 17. T0 落地记录（已跑通）
+
+### 17.1 加了什么
+
+| 位置 | 内容 |
+|---|---|
+| `crates/mojia-text-core/` | `sniff`（文本/二进制 + 原因）、`hex`（行格式化、行↔偏移、分块读取）、`open`（打开决策）、`encoding`（候选编码）。零 GTK，**31 个单测** |
+| `crates/mojia-text/` | `main.rs`（自己解析 argv：`--hex` / `--help` / `--version` / `--`）、`window.rs`（HeaderBar + `GtkSourceView` + 横幅 + 状态栏）、`style.css` |
+| `scripts/setup-deps.sh` | 第 3 步 `install_sourceview5`（见 §4.2） |
+
+依赖按 `docs/02` §12.1 写地板：`gtk4` `v4_12`、`sourceview5` `v5_2 + gtk_v4_12`。
+
+### 17.2 实测（Xvfb + `import`，1024×768）
+
+| 场景 | 结果 |
+|---|---|
+| `mojia-text crates/mojia-text-core/src/sniff.rs` | 文本，Rust 语法高亮 + 行号 + 当前行高亮，状态栏 `文本 · 7.8 KB · …` |
+
+![文本](images/t0-text.png)
+
+| 场景 | 结果 |
+|---|---|
+| `mojia-text /bin/ls` | 自动判成二进制（`含 NUL 字节`），横幅说明原因，状态栏 `十六进制（只读，含 NUL 字节）· 142.3 KB · /bin/ls` |
+
+![hex](images/t0-hex.png)
+
+| 场景 | 结果 |
+|---|---|
+| UTF-16LE + BOM 的文本 | 判成 `UTF-16 文本，v1 不做转码，先按十六进制看`（`docs/26` R2） |
+
+![utf16](images/t0-utf16.png)
+
+### 17.3 落地时踩到的四个坑（都写进代码注释了）
+
+1. **`FileLoader::load_async` 的回调要求 `Send`**，而 GTK 对象不是 `Send`——所以不能把窗口/控件
+   捕进回调。做法：回调里只 `send_blocking` 一个 `Result`，UI 在 `glib::MainContext::spawn_local`
+   里处理。T1 的"保存"会再遇到一次同样的形状。
+2. **必须先 `present()` 再 `load()`**。否则 `AlertDialog` 挂在未映射的窗口上，`show()` 静默无效
+   （Xvfb 下截图证实：错开文件时什么都没有）。现在错误同时写进状态栏，窗口关掉后还能在日志里找到。
+3. **显式加 `GtkHeaderBar`**。GTK4 自己有 CSD，但没有窗口管理器时（Xvfb / 裸 DRM 会话）默认标题栏
+   不出现，标题就"消失"了——第一次截图就是没有标题的光板窗口。
+4. **hex 行格式与 `hexdump -C` 对齐**：十六进制区固定宽度、最后一个字节后仍多留一格，
+   这样 `|` 的竖线位置不随行长变化（短行补齐后与满行等长，有单测钉住）。
+
+### 17.4 与计划的偏差（明说）
+
+- **hex 视图是临时的文本预览**（只铺前 256 KiB，`HEX_PREVIEW_BYTES`），横幅里写明
+  `完整视图在 T3`。`docs/26` §6 要的 `GtkListView` + 虚拟化 `ListModel` 在 T3 做。
+  这样做是为了"点开二进制不是一片空白"，同时不假装能滚到文件末尾。
+- `.desktop` / `install-text.sh` 仍在 T4；现在只能命令行启动。
+
+### 17.5 没有做（T1–T3）
+
+多标签、保存与未保存标记、外部修改检测、查找替换、编码/换行菜单、`Ctrl+G` 跳偏移、
+虚拟化 hex 列表、`.desktop` 与安装脚本。
+
+## 18. T1 落地记录（能编辑了）
+
+### 18.1 加了什么
+
+| 位置 | 内容 |
+|---|---|
+| `crates/mojia-text/src/page.rs` | 一个标签页 = `GtkSourceView` + 横幅 + 状态栏 + 文件身份（`stamp`）+ 加载状态 |
+| `crates/mojia-text/src/window.rs` | `GtkNotebook` 多标签、headerbar（＋ / 汉堡菜单）、GAction 与快捷键、保存流程、冲突对话框、关闭确认 |
+| `crates/mojia-text/src/selfcheck.rs` | `--self-check`：在真实窗口里跑数据安全自检（`mojia-viewer` 的 `--experiment` 同款做法），**退出码表态** |
+| `crates/mojia-text-core/src/stamp.rs` | 文件身份戳（`size`/`mtime`/`inode`/`dev`）+ 5 个单测 |
+
+快捷键：`Ctrl+T` 新建、`Ctrl+O` 打开、`Ctrl+S` 保存、`Ctrl+Shift+S` 另存为、`Ctrl+W` 关标签、`Ctrl+Q` 退出。
+
+### 18.2 自检（`xvfb-run -a ./target/debug/mojia-text --self-check`）
+
+```
+mojia-text self-check
+  PASS  CRLF 文件按文本打开（不是 hex）
+  PASS  编辑后标签出现未保存标记 •
+  PASS  编辑后 is_modified 为真
+  PASS  保存后 CRLF 仍然是 CRLF
+  PASS  保存后没有残留裸 LF
+  PASS  保存后未保存标记消失
+  PASS  外部修改被识别
+  PASS  第二个文件开成新标签、同一文件不重复开
+
+self-check: 8 passed, 0 failed
+```
+
+连跑 3 次都稳定；失败会以退出码 1 结束，可以进 CI。
+
+### 18.3 截图
+
+多标签 + 未保存标记（`•` 同时出现在标签和标题上）：
+
+![多标签](images/t1-tabs.png)
+
+保存时发现文件被外部换掉（`inode` 变了）——**说清楚是谁干的**，而不是只说"文件被修改"：
+
+![冲突](images/t1-conflict.png)
+
+关掉有未保存改动的标签：三个选择（取消 / 不保存 / 保存）：
+
+![关闭确认](images/t1-close.png)
+
+### 18.4 落地时抓到的三个真 bug
+
+这三个都是自检和截图抓出来的，不是"看代码觉得对"：
+
+1. **`•` 永远不出现**。`GtkTextBuffer` 先发 `changed`、**之后**才更新 `modified` 属性，
+   所以在 `changed` 里读到的还是旧值。改成 `glib::idle_add_local_once` 挪到本轮信号分发之后再读。
+2. **新建标签后打字没反应**。`GtkNotebook` 加页 / 切页不会把焦点给编辑区——焦点还停在
+   `+` 按钮上。`add_page` 与新页切换时显式 `grab_focus()`（截图里立刻应验）。
+3. **双击标签会莫名多出一个标签**。原来的「双击标签栏空白处新建」手势挂在 `GtkNotebook` 上，
+   它会连标签本身的点击一起收。这个手势本来也不在计划里，直接删掉，只留 `Ctrl+T` 和 `+` 按钮。
+
+另外自检本身也被修了两次：一开始 `wait_for_page` 只看"文本非空"，**加载到一半**就返回，
+插入的内容被 loader 的后续写入冲掉（`page.text()` 里能看见只灌了半行）。现在 `Page` 有
+`loading` 状态，等到真正加载完再动手。
+
+### 18.5 明说的简化（T2 再补）
+
+- **大文件 / 只读页保存**：直接转「另存为」，不提供"另存为到原路径"的确认。
+- **外部修改检测**：缓冲是干净的时候也会问「覆盖 / 另存为」，
+  还没有「重新载入」这个选项（T2：`重新载入` 才是干净缓冲的正解）。
+- **关窗口**只给一次汇总提示（「有 N 个文件没保存」），不是逐个询问。
+- **hex 页仍不可保存**（只读视图，T3 之后也保持只读）。
+- **没有查找替换**（T2）、**没有编码/换行菜单**（T2）、**没有 `.desktop`**（T4）。
+
+## 19. T2 落地记录（能查能换、编码对了）
+
+### 19.1 加了什么
+
+| 位置 | 内容 |
+|---|---|
+| 查找/替换栏 | `GtkSearchBar` + `GtkSourceSearchContext`：边打边高亮、`3 处` 计数、上一个/下一个、替换、全部替换、正则 `.*`、大小写 `Aa`、Esc 关闭 |
+| 编码 | 菜单「用编码重新打开」（8 个候选取自 `mojia-text-core::encoding`）；状态栏显示当前编码 |
+| 换行 | 菜单「换行风格」LF / CRLF / CR，**保存时生效**；状态栏显示当前风格 |
+| 重新载入 | `F5` / 菜单；脏缓冲先问「丢弃并重新载入」 |
+| 冲突对话框 | 干净缓冲 → 「取消 / 重新载入」；脏缓冲 → 「取消 / 重新载入 / 另存为… / 覆盖」 |
+| `encoding_ffi.rs` | `gtk_source_file_loader_set_candidate_encodings` 的安全包装（safe 绑定没导出，C 头和 sys 里有），**「用 GB18030 重新打开」靠它** |
+
+`Ctrl+F` 查找、`Ctrl+H` 查找并替换、`Ctrl+G` / `Shift+Ctrl+G` 下一个 / 上一个、`F5` 重新载入。
+
+### 19.2 自检（14 项，连跑 3 次稳定）
+
+```
+PASS  CRLF 文件按文本打开（不是 hex）        PASS  GB18030 文件按文本打开（不是 hex）
+PASS  编辑后标签出现未保存标记 •             PASS  GB18030 文件能解出中文
+PASS  编辑后 is_modified 为真                PASS  改成 CRLF 后落盘是 CRLF
+PASS  保存后 CRLF 仍然是 CRLF                PASS  重新载入拿到磁盘上的新内容
+PASS  保存后没有残留裸 LF                    PASS  同一文件不重复开标签
+PASS  保存后未保存标记消失                    PASS  查找计数正确（3）
+PASS  外部修改被识别                          PASS  全部替换生效且没有漏网
+```
+
+（`--self-check` 现在覆盖 T1 + T2 全部数据安全行为，失败退出码 1。）
+
+### 19.3 截图
+
+查找/替换：全部命中高亮、计数 `3 处`、正则与大小写开关：
+
+![查找](images/t2-search.png)
+
+GB18030 老文件：**按文本打开**，中文正常，横幅说明编码是猜的，状态栏写着 `GB18030 · LF`：
+
+![GB18030](images/t2-encoding.png)
+
+### 19.4 T2 抓到的两个真问题
+
+1. **GB18030 文件会被判成二进制**（§6.4 已改）。原来的规则「非法 UTF-8 占比 > 30% → hex」
+   对英文世界成立，对中文桌面是灾难：GBK/GB18030 的老文件全都会被塞进偏移表。
+   现在这一档叫 `Sniff::TextNonUtf8` → 交给 `GtkSourceFileLoader` 用候选编码解，
+   解不出来才需要用户手动「用编码重新打开」。
+2. **`GtkSourceFile` 的 `encoding` 在 loader 灌完之前是 `NULL`**，而 gtk-rs 的 getter 是
+   `from_glib_none` —— 在状态栏里直接读它会让进程 `assertion failed: !ptr.is_null()` 崩掉。
+   现在 `encoding_label()` 在「还没加载 / 还没有文件」两个状态下用 `…` 占位，不碰那个指针。
+   （这个是 `--self-check` 跑挂才暴露的，正常手点很难碰到这个时序。）
+
+另外计数 `occurrences_count()` 的时序是 `-1（扫描中）→ 0 → 命中数`，
+自检在 `0` 上停下来就会假失败——现在等到「大于 0」，并在代码里注明了这个三态。
+
+### 19.5 还没做（T3 / T4）
+
+- **hex 仍是临时文本预览**（前 256 KiB）：`GtkListView` + 虚拟化 `ListModel` 在 T3。
+- hex 页没有查找（要扫块，属于 core 的纯函数，T3 一起做）。
+- 保存时**不校验**编码能不能表示当前内容（GB18030 存不下的字符会被 GLib 替换掉，值得在 T3 之前补一次探测）。
+- 新建标签时语言高亮按文件名猜；手动选语言、`.desktop`、安装脚本仍在 T4。
+
+## 20. T3 + T4 落地记录（真正的 hex 视图、能装进桌面）
+
+### 20.1 T3：`GtkListView` + 虚拟化 `ListModel`
+
+`crates/mojia-text/src/hex_model.rs`：`gio::ListModel` 子类，`n_items = ceil(len/16)`，
+`item(position)` 现场读 16 字节并格式化。**只对可见行调用**，字节由
+`mojia_text_core::hex::Chunks` 按 1 MiB 块缓存（最近 4 块）。T0/T1/T2 那个
+「只铺前 256 KiB」的临时文本预览**整块删掉**。
+
+| 能力 | 实现 |
+|---|---|
+| 滚动条覆盖全文件 | 模型行数就是全文件行数（截图里 50 MiB 文件显示 `行 1/3276800`） |
+| 跳偏移 | `Ctrl+L` → 小对话框 → `list.scroll_to(row)`（GTK 4.12，地板内） |
+| hex 页查找 | `hex::find_all`：分块扫字节、携带跨块尾巴，命中**起始偏移**；跳到第一个命中行 |
+| 状态栏 | 随滚动更新「行 / 偏移」；跳偏移后显示精确行号（吞掉紧随的估算回调） |
+
+50 MiB 随机文件（`docs/images/t3-big.png`）与跳到 `0x03000000`（`docs/images/t3-jump.png`）。
+
+### 20.2 T4：装进桌面
+
+| 文件 | 内容 |
+|---|---|
+| `data/applications/org.mojia.Text.desktop` | `text/plain` 等 18 个 MIME、`Exec=mojia-text %F`、`StartupWMClass=org.mojia.Text`；`desktop-file-validate` 通过 |
+| `scripts/install-text.sh` | 装二进制 + `.desktop`，`--uninstall`；`xdg-mime default` 只打印不执行 |
+| `mojia-files` 右键 | 新增「以十六进制查看」→ `integration::launch_hex_viewer`（PATH → 兄弟二进制），**不在 Files 里造第二个查看器** |
+| 深色模式 | 样式方案跟随 `gtk-application-prefer-dark-theme`：`Adwaita` / `Adwaita-dark` |
+
+验收 2 实测（`gio open` 就是双击走的那条路）：
+
+```
+$ xdg-mime default org.mojia.Text.desktop text/plain
+$ gio open /tmp/dblclick.txt &
+PASS gio open 起了 mojia-text:
+782178 /home/ubuntu/.local/bin/mojia-text /tmp/dblclick.txt
+```
+
+![双击打开](images/t4-doubleclick.png)
+
+深色模式（`GTK_THEME=Adwaita:dark`）：
+
+![深色](images/t4-dark.png)
+
+### 20.3 T3/T4 抓到的两个问题
+
+1. **hex 页的查找计数被"文本搜索上下文"覆盖成「没找到」**。`GtkSourceSearchContext` 绑的是
+   文本 buffer，在 hex 页里那个 buffer 是旧的/空的，它的 `occurrences-count` 通知会在
+   我们写好正确计数之后把标签改回 0。现在 `refresh_match_label()` 在 hex 页直接返回
+   （自检里的 `hex 页能按字节查找并跳行` 就是抓这个的）。
+2. **跳偏移后状态栏显示的行号差几十行**。滚动条只能估算行号（`upper / 行数` 不是精确行高），
+   而跳偏移有精确行号；现在跳完吞掉紧随的一次滚动回调，显示「跳到 0x… （第 N 行）」。
+
+### 20.4 整个计划的完成度
+
+| 里程碑 | 状态 |
+|---|---|
+| T0 依赖 + 骨架 | ✅ |
+| T1 能编辑（标签/保存/未保存标记/外部修改） | ✅ |
+| T2 查找替换 / 编码 / 换行 / 重新载入 | ✅ |
+| T3 虚拟化 hex（+ 跳偏移 + 按字节查找） | ✅ |
+| T4 `.desktop` / 安装 / Files 右键 / 深色 | ✅ |
+
+自检从 8 项长到 **19 项**，覆盖三个阶段的全部数据安全行为：
+
+```
+$ xvfb-run -a ./target/debug/mojia-text --self-check
+self-check: 19 passed, 0 failed
+```
+
+仍然没做的（`docs/26` §14 的清单没变）：可写 hex、hex 内查找高亮全部命中（现在只跳第一个）、
+UTF-16 转码保存、LSP/补全、分屏、列选择、打印、会话恢复、markdown 预览、minimap；
+以及 §19.5 记的「保存前校验目标编码能否表示当前内容」。

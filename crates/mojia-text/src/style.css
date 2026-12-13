@@ -1,0 +1,29 @@
+/* mojia-text 的最小样式（其余交给 GtkSourceView 的 style scheme） */
+
+/* 顶部横幅：只读提示、hex 模式、hex 判定原因 */
+.banner {
+    background-color: alpha(#e8b93a, 0.22);
+    padding: 8px 12px;
+}
+
+/* 状态栏 */
+.status {
+    padding: 4px 12px;
+    opacity: 0.75;
+    font-size: 0.9em;
+}
+
+/* hex 预览：等宽。不用 GtkSourceView 的 monospace 属性（5.x 没有） */
+.hexview {
+    font-family: monospace;
+}
+
+/* hex 行：等宽字体（GtkSourceView 5 没有 monospace 属性，列表里用 CSS） */
+.hexrow {
+    font-family: monospace;
+    font-size: 0.9em;
+}
+
+.hexlist {
+    padding: 4px 0;
+}

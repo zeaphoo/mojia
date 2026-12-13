@@ -1,0 +1,22 @@
+[package]
+name = "mojia-text"
+version.workspace = true
+edition.workspace = true
+description = "Mojia 的文本编辑器：GTK4 + GtkSourceView 5（嗅探/算术在 mojia-text-core，hex 只读视图）"
+
+[[bin]]
+name = "mojia-text"
+path = "src/main.rs"
+
+[dependencies]
+mojia-text-core = { path = "../mojia-text-core" }
+
+# 与仓库其它应用同代。**feature 级别 = 代码真正用到的最高 API**，不是本机版本
+# （策略见 docs/02 §12.1）：gtk 4.12、GtkSourceView 5.2 是地板。
+gtk = { package = "gtk4", version = "0.11", features = ["v4_12"] }
+sourceview5 = { version = "0.11", features = ["v5_2", "gtk_v4_12"] }
+glib = "0.22"
+gio = "0.22"
+async-channel = "2"
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

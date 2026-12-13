@@ -1,0 +1,10 @@
+[package]
+name = "mojia-text-core"
+version.workspace = true
+edition.workspace = true
+# 公共逻辑层：双许可（与 mojia-files-core / mojia-terminal-core / mojia-image-core 一致）
+license = "MIT OR Apache-2.0"
+description = "mojia-text 的纯逻辑层：二进制嗅探、hex 行格式化与分块读取、打开决策、候选编码（零 GTK，可单测）"
+
+[dependencies]
+thiserror = { workspace = true }
