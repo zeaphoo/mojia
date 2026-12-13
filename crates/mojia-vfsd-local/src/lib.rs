@@ -95,7 +95,8 @@ impl LocalBackend {
                     server_side_copy: false,
                     server_side_move: true,
                 },
-                writeback: mojia_vfs_proto::WritebackCaps::None,
+                // `materialize` 回写要判"远端变没变"：本地拿 size+mtime 就够
+                writeback: mojia_vfs_proto::WritebackCaps::DetectVersion,
                 links: LinkCaps::SYMLINK | LinkCaps::HARDLINK,
                 limits: Limits {
                     max_name_len: 255,

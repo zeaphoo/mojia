@@ -29,6 +29,7 @@
 mod conn;
 mod file;
 mod listing;
+mod materialize;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -41,6 +42,7 @@ use tokio::runtime::Runtime;
 
 pub use file::File;
 pub use listing::{collect, Listing, ListingEvent, Transfer, TransferEvent, WaitError, Watch};
+pub use materialize::{Baseline, Materialized, Writeback, WritebackPolicy};
 
 /// 应用只依赖 `mojia-vfs`，不必直接依赖协议层。
 pub use mojia_vfs_proto::{

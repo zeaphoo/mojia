@@ -424,3 +424,86 @@ fn location_types_are_public() {
     fn takes(_: Location, _: MountId) {}
     let _ = takes;
 }
+
+#[test]
+fn materialize_hands_over_a_local_path_and_refuses_to_overwrite_silently() {
+    let f = Fixture::new();
+    std::fs::create_dir_all(f.data()).unwrap();
+    std::fs::write(f.data().join("a.txt"), b"v1").unwrap();
+    let staging = f.dir.join("staging");
+
+    let (mounted, path) = f.client.resolve(f.data().to_str().unwrap()).unwrap();
+    let item = mounted
+        .materialize(&path.join("a.txt").unwrap(), &staging)
+        .expect("materialize 失败");
+
+    // ① 交付的是本地路径，内容是远端那份
+    assert!(item.local_path().starts_with(&staging));
+    assert_eq!(std::fs::read(item.local_path()).unwrap(), b"v1");
+    assert!(!item.is_pending(), "刚落下来不该算待上传");
+
+    // ② 本地没改 → 上传是空操作（不制造无意义的写入）
+    assert!(matches!(
+        mounted
+            .writeback(&item, mojia_vfs::WritebackPolicy::KeepCopy)
+            .unwrap(),
+        mojia_vfs::Writeback::Unchanged
+    ));
+
+    // ③ 本地改了 + 远端没动 → 传上去
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(item.local_path(), b"v2").unwrap();
+    assert!(item.is_pending());
+    match mounted
+        .writeback(&item, mojia_vfs::WritebackPolicy::KeepCopy)
+        .unwrap()
+    {
+        mojia_vfs::Writeback::Uploaded { bytes } => assert_eq!(bytes, 2),
+        other => panic!("期望 Uploaded，得到 {other:?}"),
+    }
+    assert_eq!(std::fs::read(f.data().join("a.txt")).unwrap(), b"v2");
+    // 上传走"临时名 → 改名"，临时文件不能留在远端目录里
+    let leftovers: Vec<_> = std::fs::read_dir(f.data())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains("mojia-part"))
+        .collect();
+    assert!(leftovers.is_empty(), "临时文件没清干净");
+
+    // ④ 两边都改了 → **绝不默默覆盖**，落成冲突副本
+    let item = mounted
+        .materialize(&path.join("a.txt").unwrap(), &staging)
+        .expect("再落一次");
+    std::fs::write(f.data().join("a.txt"), b"colleague").unwrap(); // 远端变了
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(item.local_path(), b"mine").unwrap(); // 我也改了
+    match mounted
+        .writeback(&item, mojia_vfs::WritebackPolicy::KeepCopy)
+        .unwrap()
+    {
+        mojia_vfs::Writeback::KeptCopy { copy, .. } => {
+            assert_eq!(copy.name(), Some("a (冲突副本).txt"))
+        }
+        other => panic!("期望 KeptCopy，得到 {other:?}"),
+    }
+    assert_eq!(std::fs::read(f.data().join("a.txt")).unwrap(), b"colleague");
+    assert_eq!(
+        std::fs::read(f.data().join("a (冲突副本).txt")).unwrap(),
+        b"mine"
+    );
+
+    // ⑤ 明确说了覆盖就覆盖
+    let item = mounted
+        .materialize(&path.join("a.txt").unwrap(), &staging)
+        .expect("第三次落下来");
+    std::fs::write(f.data().join("a.txt"), b"someone else").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(item.local_path(), b"forced").unwrap();
+    assert!(matches!(
+        mounted
+            .writeback(&item, mojia_vfs::WritebackPolicy::Overwrite)
+            .unwrap(),
+        mojia_vfs::Writeback::Uploaded { .. }
+    ));
+    assert_eq!(std::fs::read(f.data().join("a.txt")).unwrap(), b"forced");
+}
