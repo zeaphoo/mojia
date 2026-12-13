@@ -28,6 +28,16 @@ check_absent 'glib::'     crates/mojia-vfs/src       '客户端不碰 GLib'
 check_absent 'std::fs'    crates/mojia-vfs-proto/src 'proto 零 I/O'
 check_absent 'tokio'      crates/mojia-vfs-proto/src 'proto 不依赖 runtime'
 check_absent 'gtk::'      crates/mojia-vfsd/src      '权威不碰 GTK'
+# FUSE 视图是"同一命名空间的下游投影"（docs/25 §4.5）：只许用客户端，
+# 不许自己连后端/自己开 socket，否则就会出现"ls 里是另一份连接"。
+check_absent 'mojia_vfs_backend' crates/mojia-vfs-fuse/src 'FUSE 视图不碰后端'
+check_absent 'gtk::'       crates/mojia-vfs-fuse/src  'FUSE 视图不碰 GTK'
+if grep -q 'mojia-vfs-backend = \|mojia-vfsd = ' crates/mojia-vfs-fuse/Cargo.toml 2>/dev/null; then
+    echo "✗ FUSE 视图依赖了后端/权威"
+    fail=1
+else
+    echo "✓ FUSE 视图只依赖客户端"
+fi
 
 # 后端不许依赖客户端（会诱使后端写重试/缓存/事件对账）
 if grep -q 'mojia-vfs = ' crates/mojia-vfs-backend/Cargo.toml 2>/dev/null; then

@@ -327,7 +327,7 @@ mojia-vfsd-local | -sftp | -smb | -dav | -mtp …
 
 | 角色 | 数量 | 做什么 | 不做什么 |
 |---|---|---|---|
-| `mojia-vfs`（库） | 每个应用一个 | 协议、地址、事件对账、批量投递 | 不碰用户文件、不实现后端、不碰 GLib |
+| `mojia-vfs`（库） | 每个应用一个 | 协议、地址、事件对账、批量投递、（`materialize`/`writeback` 这类**原语组合**） | 不碰用户文件、不实现后端、不碰 GLib |
 | `mojia-vfsd`（权威） | 会话内 1 个 | 挂载表、凭据、worker 生命周期、跨 mount 的 `transfer`/`materialize` | 不做 I/O、不缓存文件内容 |
 | `mojia-vfsd-<backend>`（worker） | 每后端一个（`local` 全局一个） | 全部真实 I/O | 不知道别的 mount、不共享状态 |
 
@@ -599,6 +599,17 @@ grep -rn "gio::" crates/mojia-files-core/src | grep -v "docs/25 §8.4" && exit 1
 | **V2**<br>远端闭环 | worker 进程 + 跨进程句柄 + 取消/超时/凭据 + `sftp` | ① `sftp://user@host/tmp` 能浏览/读写；② kill -9 worker → 句柄报 `NotMounted`、可重连；③ 吞吐 ≥ gvfs 的 80%；④ `Caps` 在枚举前就正确（只读挂载不能重命名） |
 | **V3**<br>传输与事件 | 能力 `C4` 的 `transfer` 一等公民（同 mount 服务端拷贝 + 跨 mount 中转）+ `C5` 的 `Ids`（`smb`） | ① 远程内部复制不走客户端；② 1000 文件复制有逐条报告与取消；③ SMB 的 CHANGE_NOTIFY 能驱动行级更新；④ 跨挂载移动 = 复制+删除且逐条报告 |
 | **V4**<br>外部可达 | `materialize` 回写语义（`Caps.writeback` 三档 + 冲突策略）+ FUSE 只读视图（命名空间投影）+ `Caps`→errno 映射 | ① 终端 `cd` 进 `view/<spec>` 能 `ls`/`cat`；② GIMP 能直接打开并保存回远程文件；③ 只读后端在外部程序里如实报 `EROFS`/`ENOSYS`；④ 视图内容与 `vfsd` 挂载表一致（同一 worker，不是第二次连接）；⑤ 编辑期间远端被改时，**不丢数据**（保留副本） |
+
+> **V4 的落地情况（2026-12）**
+>
+> - `materialize`/`writeback`：已在客户端库（`mojia-vfs::materialize`）落地——它就是 C4
+>   原语（`query` + `open` + 写临时名再改名）的组合，不需要新协议帧；`Caps.writeback` 三档
+>   按"能检测到什么"如实拒/放，冲突默认落 `a (冲突副本).ext`。
+> - FUSE 只读视图：`crates/mojia-vfs-fuse`，布局 `<mountpoint>/<spec-uri>/…`，只依赖客户端
+>   （`scripts/vfs-check.sh` 守着：不许自己连后端）。`open` 带写标志报 `EROFS`，
+>   后端不支持的动作报 `ENOSYS`。
+> - **没做**：FUSE 可写视图（要逐后端定"写穿还是写回"），以及 `materialize` 的
+>   "监视 staging + 稳定窗口"自动回写（那属于应用层编排，不是 VFS 契约）。
 
 > **后端范围只有 `local` / `sftp` / `smb` 三个**（2026-12 决定）。dav/ftp/http/mtp/gphoto2/afc/nfs
 > 明确不做；`archive` 也不做——"打开一个压缩包"是归档查看器的事（像查看图片、查看 PDF），

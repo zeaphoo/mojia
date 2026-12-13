@@ -1,0 +1,18 @@
+[package]
+name = "mojia-vfs-fuse"
+version.workspace = true
+edition.workspace = true
+license = "Apache-2.0"
+description = "mojia-vfs 的 FUSE 只读视图：同一命名空间投影给外部程序（终端/cp/GIMP）"
+
+[[bin]]
+name = "mojia-vfs-view"
+path = "src/main.rs"
+
+[dependencies]
+mojia-vfs-proto = { path = "../mojia-vfs-proto" }
+mojia-vfs = { path = "../mojia-vfs" }
+fuser = "0.15"
+libc = { workspace = true }
+
+[dev-dependencies]
