@@ -4,6 +4,11 @@
 #
 #   1) gtk4-layer-shell —— 面板 / Dock 需要（从源码编译）
 #   2) VTE 4（libvte-2.91-gtk4）—— mojia-terminal 需要（从发行版 .deb 取）
+#   3) GtkSourceView 5 —— mojia-text 需要（从发行版 .deb 取，仅 dev 包）
+#
+# 注意：这里装的是**本机开发用的最新版本**，不代表仓库要求的版本。
+# Cargo.toml 里的 feature 级别是「代码用到的最高 API」（见 docs/02 §12.1），
+# 比本机库旧；本机版本≥地板就行。
 #
 # 需要：meson / ninja / wayland-scanner / gtk4 开发包；
 #       第 2 步额外需要 dpkg + apt（Debian/Ubuntu 系），否则请手动装
@@ -17,15 +22,22 @@ mkdir -p "$WORK"
 cd "$WORK"
 
 # --- 1) gtk4-layer-shell ---------------------------------------------------
+# 幂等：已经装过就跳过（clone + meson 一轮很慢，而且新版加了对
+# gobject-introspection 的硬依赖，本机没有就会卡在这里）。
+if [ -f "$MOJIA_DEPS/lib/pkgconfig/gtk4-layer-shell-0.pc" ]; then
+    echo "gtk4-layer-shell: $MOJIA_DEPS 里已有，跳过"
+else
 if [ ! -d gtk4-layer-shell ]; then
     git clone --depth 1 https://github.com/wmww/gtk4-layer-shell
 fi
 
 cd gtk4-layer-shell
 rm -rf build
-meson setup build --prefix="$MOJIA_DEPS" --libdir=lib --buildtype=release -Dvapi=false
+meson setup build --prefix="$MOJIA_DEPS" --libdir=lib --buildtype=release \
+    -Dvapi=false -Dintrospection=false
 ninja -C build
 ninja -C build install
+fi
 
 # --- 2) VTE 4（GTK4 分支）--------------------------------------------------
 # 坑 1：包名只差 -gtk4。Ubuntu 默认装的 libvte-2.91-0 是 GTK3 版，不能给 GTK4 用，
@@ -129,6 +141,75 @@ EOF
 }
 
 install_vte4
+
+# --- 3) GtkSourceView 5 ---------------------------------------------------
+# 与 VTE 不同，这个简单很多：运行时库（libgtksourceview-5-0）在主流发行版里是
+# 其它应用的基础依赖，基本都已装；缺的只是头文件 + `.pc`。所以：
+#   - 只解一个 `-dev` 包（不碰 -0）；
+#   - 不需要临时索引那套版本对齐（_fetch_tmp），因为不存在“运行时与 dev 同版本死磕”。
+install_sourceview5() {
+    # 注意：`.pc` 能找见 ≠ 能链接。`-dev` 包里只有一个 `libgtksourceview-5.so`
+    # **符号链接**，它指向的 `libgtksourceview-5.so.0` 在运行时包（-0）里。
+    # 所以我们除了看 pkg-config，还要看那个链接能落到实体上。
+    _gsv_linkable() {
+        ls /usr/lib/*/libgtksourceview-5.so.0 "$MOJIA_DEPS"/usr/lib/*/libgtksourceview-5.so.0 \
+            >/dev/null 2>&1
+    }
+
+    if pkg-config --exists gtksourceview-5 && _gsv_linkable; then
+        echo "GtkSourceView 5: 已可用（$(pkg-config --modversion gtksourceview-5)），跳过"
+        return 0
+    fi
+
+    if ! command -v apt-get >/dev/null || ! command -v dpkg >/dev/null; then
+        echo "GtkSourceView 5: 非 Debian 系或缺少 apt/dpkg，请自行安装 GtkSourceView 5 的开发包" >&2
+        return 1
+    fi
+
+    SV_DIR="$WORK/gsv5-deb"
+    rm -rf "$SV_DIR"
+    mkdir -p "$SV_DIR"
+    cd "$SV_DIR"
+
+    if ! apt-get download libgtksourceview-5-dev 2>/dev/null; then
+        echo "GtkSourceView 5: 下载 libgtksourceview-5-dev 失败（没有 apt 源 / 无网络？）" >&2
+        echo "     请手动安装 GtkSourceView 5 开发包" >&2
+        return 1
+    fi
+    for f in libgtksourceview-5-dev_*.deb; do
+        [ -f "$f" ] || continue
+        dpkg -x "$f" "$MOJIA_DEPS"
+    done
+
+    PC="$(find "$MOJIA_DEPS/usr" -name 'gtksourceview-5.pc' 2>/dev/null | head -1)"
+    if [ -z "$PC" ]; then
+        echo "GtkSourceView 5: 解包后没找到 gtksourceview-5.pc" >&2
+        return 1
+    fi
+    # 与 VTE 同一个坑：.deb 里的 .pc 写死 prefix=/usr
+    sed -i "s|^prefix=.*|prefix=$MOJIA_DEPS/usr|" "$PC"
+
+    # 把 .so 符号链接接到**系统已有的运行时库**上：
+    #   - 不往 $MOJIA_DEPS 里再塞一份 .so（系统里已经有了，重复只会造成版本混乱）；
+    #   - 系统没有运行时库时，才去解 -0 包。
+    LINK="$(dirname "$PC")/../../lib/*/libgtksourceview-5.so"
+    SYS_SO="$(ls /usr/lib/*/libgtksourceview-5.so.0 2>/dev/null | head -1)"
+    if [ -n "$SYS_SO" ]; then
+        for l in "$MOJIA_DEPS"/usr/lib/*/libgtksourceview-5.so; do
+            # 注意用 -L：[ -e ] 对**悬空**的符号链接是 false，而这个链接正好悬空
+            { [ -L "$l" ] || [ -e "$l" ]; } && [ ! -e "$l.0" ] && ln -sf "$SYS_SO" "$l"
+        done
+        echo "GtkSourceView 5: 已解包到 $MOJIA_DEPS/usr（.so 指向系统的 $SYS_SO）"
+    else
+        apt-get download libgtksourceview-5-0 2>/dev/null || true
+        for f in libgtksourceview-5-0_*.deb; do
+            [ -f "$f" ] && dpkg -x "$f" "$MOJIA_DEPS"
+        done
+        echo "GtkSourceView 5: 已解包到 $MOJIA_DEPS/usr（系统无运行时库，连 -0 一起解）"
+    fi
+}
+
+install_sourceview5
 
 echo
 echo "已安装到 $MOJIA_DEPS"
