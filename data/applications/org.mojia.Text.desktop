@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Text Editor
+Name[zh_CN]=文本编辑器
+GenericName=Text Editor
+GenericName[zh_CN]=文本编辑器
+Comment=Edit text files, with a read-only hex view for binaries
+Comment[zh_CN]=编辑文本文件；二进制文件以只读十六进制视图打开
+Exec=mojia-text %F
+TryExec=mojia-text
+Icon=accessories-text-editor
+Terminal=false
+Categories=Utility;TextEditor;
+Keywords=text;editor;write;notebook;hex;编辑;文本;记事本;十六进制;
+MimeType=text/plain;text/x-csrc;text/x-chdr;text/x-c++src;text/x-java;text/x-python;text/x-rust;text/markdown;text/x-markdown;text/html;text/css;text/xml;application/json;application/xml;application/javascript;application/x-shellscript;application/x-desktop;application/toml;application/x-yaml;inode/x-empty;
+StartupNotify=true
+StartupWMClass=org.mojia.Text

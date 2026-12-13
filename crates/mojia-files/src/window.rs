@@ -377,6 +377,10 @@ impl Window {
                 Rc::new(|this: &Rc<Window>| this.open_selected()) as Rc<dyn Fn(&Rc<Window>)>,
             ),
             (
+                ContextAction::ViewHex,
+                Rc::new(|this: &Rc<Window>| this.view_hex_selected()),
+            ),
+            (
                 ContextAction::Rename,
                 Rc::new(|this: &Rc<Window>| this.rename_selected()),
             ),
@@ -1013,6 +1017,36 @@ impl Window {
             }
         } else if let Err(error) = integration::launch_default(&first.uri) {
             self.status.set_text(&format!("无法打开：{error}"));
+        }
+    }
+
+    /// 「以十六进制查看」：把第一个选中的文件交给 `mojia-text --hex`。
+    ///
+    /// hex 视图住在文本编辑器里（`docs/26` D3），这里**不**自己做查看器：
+    /// 否则就是第二套窗口、第二份 .desktop、第二套最近文件。
+    fn view_hex_selected(self: &Rc<Self>) {
+        let Some(tab) = self.active_tab() else { return };
+        let Some(first) = tab.selected().into_iter().next() else {
+            return;
+        };
+        if first.is_dir {
+            self.status.set_text("以十六进制查看只能用于文件");
+            return;
+        }
+        let address = match mojia_files_core::fs::address_of(&first.uri) {
+            Ok(address) => address,
+            Err(error) => {
+                self.status
+                    .set_text(&format!("看不懂这个地址：{}", error.message));
+                return;
+            }
+        };
+        let path = std::path::PathBuf::from(address.path.as_str());
+        match mojia_files_core::integration::launch_hex_viewer(&path) {
+            Ok(()) => self
+                .status
+                .set_text("已在 mojia-text 的十六进制视图里打开（只读）"),
+            Err(error) => self.status.set_text(&format!("打不开：{error}")),
         }
     }
 

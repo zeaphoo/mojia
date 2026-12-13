@@ -215,6 +215,8 @@ fn switch_row(body: &gtk::Box, label: &str, active: bool) -> gtk::Switch {
 pub enum ContextAction {
     /// 打开。
     Open,
+    /// 以十六进制查看（交给 mojia-text）。
+    ViewHex,
     /// 重命名。
     Rename,
     /// 移到回收站。
@@ -258,6 +260,7 @@ impl ContextMenu {
         let mut buttons = Vec::new();
         for (action, label) in [
             (ContextAction::Open, "打开"),
+            (ContextAction::ViewHex, "以十六进制查看"),
             (ContextAction::Rename, "重命名…"),
             (ContextAction::Trash, "移到回收站"),
             (ContextAction::Restore, "还原"),
@@ -312,6 +315,7 @@ impl ContextMenu {
                 ContextAction::Restore => in_trash && has_selection,
                 ContextAction::Delete => has_selection,
                 ContextAction::Open
+                | ContextAction::ViewHex
                 | ContextAction::Rename
                 | ContextAction::Trash
                 | ContextAction::Copy
@@ -325,6 +329,7 @@ impl ContextMenu {
                 ContextAction::Restore | ContextAction::EmptyTrash => in_trash,
                 ContextAction::Trash | ContextAction::NewFolder | ContextAction::Paste => !in_trash,
                 ContextAction::Open
+                | ContextAction::ViewHex
                 | ContextAction::Rename
                 | ContextAction::Delete
                 | ContextAction::Copy
