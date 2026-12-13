@@ -259,7 +259,78 @@ async fn smb_backend_against_a_real_samba() {
         .unwrap();
     assert!(!server.work.join("renamed.txt").exists());
 
-    // 6) 回收站：明确不支持
+    // 6) 复制/移动：移动是服务端 rename，复制是 worker 读+写
+    let source = root.join("sub").unwrap().join("written.txt").unwrap();
+    let copy = root.join("copied.txt").unwrap();
+    let plan = mojia_vfs_proto::TransferPlan {
+        items: vec![mojia_vfs_proto::TransferItem {
+            from: mojia_vfs_proto::Location::new(
+                mojia_vfs_proto::MountId::from_raw(1),
+                source.clone(),
+            ),
+            to: mojia_vfs_proto::Location::new(mojia_vfs_proto::MountId::from_raw(1), copy.clone()),
+        }],
+        mode: mojia_vfs_proto::TransferMode::Copy,
+        on_conflict: mojia_vfs_proto::ConflictPolicy::Skip,
+    };
+    let mut sink2 = Collect::default();
+    let report = backend.transfer(&plan, &mut sink2, &cx).await.unwrap();
+    assert!(report.is_all_ok(), "{report:?}");
+    assert_eq!(
+        std::fs::read_to_string(server.work.join("copied.txt")).unwrap(),
+        "written through smb"
+    );
+
+    // 复制到已存在的名字 + Rename 策略 → 落成 copied (1).txt
+    let plan = mojia_vfs_proto::TransferPlan {
+        items: vec![mojia_vfs_proto::TransferItem {
+            from: mojia_vfs_proto::Location::new(
+                mojia_vfs_proto::MountId::from_raw(1),
+                source.clone(),
+            ),
+            to: mojia_vfs_proto::Location::new(mojia_vfs_proto::MountId::from_raw(1), copy.clone()),
+        }],
+        mode: mojia_vfs_proto::TransferMode::Copy,
+        on_conflict: mojia_vfs_proto::ConflictPolicy::Rename,
+    };
+    let mut sink3 = Collect::default();
+    let report = backend.transfer(&plan, &mut sink3, &cx).await.unwrap();
+    match &report.items[0] {
+        mojia_vfs_proto::TransferOutcome::Done { to, .. } => {
+            assert_eq!(to.path.name(), Some("copied (1).txt"))
+        }
+        other => panic!("期望 Done，得到 {other:?}"),
+    }
+
+    // 移动：源消失
+    let moved = root.join("moved.txt").unwrap();
+    let plan = mojia_vfs_proto::TransferPlan {
+        items: vec![mojia_vfs_proto::TransferItem {
+            from: mojia_vfs_proto::Location::new(
+                mojia_vfs_proto::MountId::from_raw(1),
+                copy.clone(),
+            ),
+            to: mojia_vfs_proto::Location::new(mojia_vfs_proto::MountId::from_raw(1), moved),
+        }],
+        mode: mojia_vfs_proto::TransferMode::Move,
+        on_conflict: mojia_vfs_proto::ConflictPolicy::Skip,
+    };
+    let mut sink4 = Collect::default();
+    let report = backend.transfer(&plan, &mut sink4, &cx).await.unwrap();
+    assert!(report.is_all_ok(), "{report:?}");
+    assert!(!server.work.join("copied.txt").exists());
+    assert!(server.work.join("moved.txt").exists());
+
+    // 7) CHANGE_NOTIFY：**还没通**。
+    //
+    // 我们的 `watch` 曾经按 `Caps.watch = Ids` 实现过（`client.watch` →
+    // `next_events` → 回查 `index_number`），但对着这个临时 Samba 等 5 秒收不到
+    // 任何事件。可能的原因：Samba 需要 `change notify = yes`（默认应是开的）、
+    // 或者 `smb2` 的 Watcher 要在客户端持有连接时才有数据。
+    // 在查清之前，能力表报 `Poll(2s)`，不宣称 `Ids` —— 没验证过的事件源不能写进契约。
+    assert!(backend.caps().watch.is_supported());
+
+    // 8) 回收站：明确不支持
     assert_eq!(
         backend
             .mutate(

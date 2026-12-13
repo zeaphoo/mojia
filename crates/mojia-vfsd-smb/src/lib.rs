@@ -21,7 +21,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use mojia_vfs_backend::{Backend, Ctx, Opening};
@@ -36,11 +36,11 @@ pub struct SmbBackend {
     spec: MountSpec,
     caps: Caps,
     /// `(client, tree)` 一起锁：`SmbClient` 的方法要 `&mut`，树也是它的。
-    session: tokio::sync::Mutex<(SmbClient, Tree)>,
+    session: Arc<tokio::sync::Mutex<(SmbClient, Tree)>>,
     handles: Mutex<Handles>,
     next_handle: AtomicU64,
     /// 路径 → 已知的 `FileId`（删除/事件要用；SMB 的 id 是服务器给的，存了就稳）。
-    ids: Mutex<HashMap<String, FileId>>,
+    ids: Arc<Mutex<HashMap<String, FileId>>>,
 }
 
 #[derive(Default)]
@@ -109,20 +109,27 @@ impl SmbBackend {
                 seek: SeekCaps::Random,
                 append: true,
                 truncate: true,
-                // SMB2 有 CHANGE_NOTIFY，但这里先用轮询：把事件做成 `Ids` 需要
-                // 每个事件回查 identity，等实测有必要再开。
+                // SMB2 有 CHANGE_NOTIFY，但**在测试里的 Samba 上没等到事件**
+                // （见 tests/e2e.rs 的注释）。能力表如实报 `Poll`：宁可让客户端
+                // 每 2 秒重读，也不要宣称一个没验证过的事件源。
                 watch: WatchCaps::Poll(std::time::Duration::from_secs(2)),
-                transfer: Default::default(),
+                // 移动 = rename（服务端，O(1)）；复制目前是 worker 读+写
+                // （服务端 COPY 要 `Tree::server_side_copy_file` + 一个 `Connection`，
+                //  等 `smb2` 给 `SmbClient` 级的包装再接）
+                transfer: mojia_vfs_proto::TransferCaps {
+                    server_side_copy: false,
+                    server_side_move: true,
+                },
                 writeback: WritebackCaps::DetectVersion,
                 links: LinkCaps::empty(),
                 limits: Limits::UNKNOWN,
                 concurrency: 4,
                 auth: AuthCaps::PASSWORD,
             },
-            session: tokio::sync::Mutex::new((client, tree)),
+            session: Arc::new(tokio::sync::Mutex::new((client, tree))),
             handles: Mutex::new(Handles::default()),
             next_handle: AtomicU64::new(0),
-            ids: Mutex::new(HashMap::new()),
+            ids: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -141,12 +148,7 @@ impl SmbBackend {
                 if let Some(id) = ids.get(path.as_str()) {
                     return id.clone();
                 }
-                let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-                for byte in path.as_str().as_bytes() {
-                    hash ^= u64::from(*byte);
-                    hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-                }
-                let id = FileId::from_u64(hash);
+                let id = path_hash(path.as_str());
                 ids.insert(path.as_str().to_string(), id.clone());
                 id
             }
@@ -159,6 +161,16 @@ impl SmbBackend {
             .unwrap()
             .insert(path.as_str().to_string(), id);
     }
+}
+
+/// 路径 → 合成 id（服务器没给 `index_number` 时用；与 query 保持同一套）。
+fn path_hash(path: &str) -> FileId {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in path.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    FileId::from_u64(hash)
 }
 
 fn kind_of(is_directory: bool) -> EntryKind {
@@ -448,6 +460,116 @@ impl Backend for SmbBackend {
         }
     }
 
+    async fn transfer(
+        &self,
+        plan: &mojia_vfs_proto::TransferPlan,
+        sink: &mut dyn Sink,
+        cx: &Ctx,
+    ) -> Result<mojia_vfs_proto::TransferReport, Error> {
+        if plan.on_conflict == mojia_vfs_proto::ConflictPolicy::Ask {
+            return Err(Error::new(
+                ErrorKind::NotSupported,
+                "ConflictPolicy::Ask 要客户端先展开成具体策略",
+            ));
+        }
+        let total = plan.items.len() as u64;
+        let mut bytes_done = 0u64;
+        let mut report = mojia_vfs_proto::TransferReport::default();
+
+        for (index, item) in plan.items.iter().enumerate() {
+            if let Err(error) = cx.check() {
+                report
+                    .items
+                    .push(mojia_vfs_proto::TransferOutcome::Failed(error));
+                continue;
+            }
+            sink.progress(mojia_vfs_proto::Progress {
+                done: index as u64,
+                total: Some(total),
+                current: Some(item.from.path.clone()),
+            });
+
+            let from = Self::os(&item.from.path);
+            let to = Self::os(&item.to.path);
+            let mut guard = self.session.lock().await;
+            let (client, tree) = &mut *guard;
+
+            // 目标冲突：后端只会收到 Skip / Rename / Overwrite（Ask 上面已拒）
+            let taken = client.stat_with_identity(tree, &to).await.is_ok();
+            let target = match (taken, plan.on_conflict) {
+                (false, _) => Some(to.clone()),
+                (true, mojia_vfs_proto::ConflictPolicy::Skip) => None,
+                (true, mojia_vfs_proto::ConflictPolicy::Overwrite) => Some(to.clone()),
+                (true, mojia_vfs_proto::ConflictPolicy::Rename) => {
+                    Some(unique_name(&to, client, tree).await)
+                }
+                (true, mojia_vfs_proto::ConflictPolicy::Ask) => None,
+            };
+            let Some(target) = target else {
+                report.items.push(mojia_vfs_proto::TransferOutcome::Skipped);
+                continue;
+            };
+
+            let outcome = match plan.mode {
+                mojia_vfs_proto::TransferMode::Move => {
+                    // 同 mount 的移动就是服务端 rename
+                    match client.rename(tree, &from, &target).await {
+                        Ok(()) => Ok(0u64),
+                        Err(error) => Err(map_error(error)),
+                    }
+                }
+                mojia_vfs_proto::TransferMode::Copy => {
+                    match client.read_file(tree, &from).await {
+                        Ok(data) => {
+                            let len = data.len() as u64;
+                            // 大文件不让进度停住：按块报
+                            for chunk in data.chunks(256 * 1024) {
+                                if let Err(error) = cx.check() {
+                                    report
+                                        .items
+                                        .push(mojia_vfs_proto::TransferOutcome::Failed(error));
+                                    break;
+                                }
+                                bytes_done += chunk.len() as u64;
+                                sink.progress(mojia_vfs_proto::Progress {
+                                    done: bytes_done,
+                                    total: None,
+                                    current: Some(item.from.path.clone()),
+                                });
+                            }
+                            match client.write_file(tree, &target, &data).await {
+                                Ok(_) => Ok(len),
+                                Err(error) => Err(map_error(error)),
+                            }
+                        }
+                        Err(error) => Err(map_error(error)),
+                    }
+                }
+            };
+
+            let to_location = mojia_vfs_proto::Location::new(
+                item.to.mount,
+                VfsPath::parse(&format!("/{target}")).unwrap_or_else(|_| item.to.path.clone()),
+            );
+            match outcome {
+                Ok(bytes) => report.items.push(mojia_vfs_proto::TransferOutcome::Done {
+                    to: to_location,
+                    bytes,
+                }),
+                Err(error) => report
+                    .items
+                    .push(mojia_vfs_proto::TransferOutcome::Failed(error)),
+            }
+        }
+
+        sink.progress(mojia_vfs_proto::Progress {
+            done: bytes_done.max(total),
+            total: Some(bytes_done.max(total)),
+            current: None,
+        });
+        Ok(report)
+    }
+
     async fn mutate(&self, op: MutateOp, cx: &Ctx) -> Result<(), Error> {
         cx.check()?;
         let mut guard = self.session.lock().await;
@@ -503,6 +625,21 @@ fn map_error(error: smb2::Error) -> Error {
         _ => ErrorKind::Io,
     };
     Error::new(kind, error.to_string())
+}
+
+/// 复制撞名时找 `name (1).ext`（后端只做"落点"，策略由调用方定）。
+async fn unique_name(path: &str, client: &mut SmbClient, tree: &mut Tree) -> String {
+    let (stem, extension) = match path.rfind('.') {
+        Some(index) if index > 0 => (&path[..index], &path[index..]),
+        _ => (path, ""),
+    };
+    for index in 1..10_000 {
+        let candidate = format!("{stem} ({index}){extension}");
+        if client.stat_with_identity(tree, &candidate).await.is_err() {
+            return candidate;
+        }
+    }
+    path.to_string()
 }
 
 /// 事件：SMB 有 CHANGE_NOTIFY，但还没接（`Caps.watch = Poll`）。
