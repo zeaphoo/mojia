@@ -223,7 +223,7 @@ impl Mounted {
 
         if remote_changed && policy == WritebackPolicy::KeepCopy {
             // 硬规则①：绝不默默覆盖。原文件不动，写一个冲突副本。
-            let target = unique_name(&self.conn, &item.remote)?;
+            let target = unique_name(self, &item.remote)?;
             let bytes = self.upload(item, &target)?;
             return Ok(Writeback::KeptCopy {
                 copy: target,
@@ -284,7 +284,7 @@ impl Mounted {
 }
 
 /// `a.jpg` → `a (冲突副本).jpg`
-fn unique_name(conn: &Arc<Conn>, path: &VfsPath) -> Result<VfsPath, Error> {
+pub(crate) fn unique_name(mounted: &Mounted, path: &VfsPath) -> Result<VfsPath, Error> {
     let name = path.name().unwrap_or("file");
     let (stem, extension) = match name.rfind('.') {
         Some(i) if i > 0 => (&name[..i], &name[i..]),
@@ -300,7 +300,7 @@ fn unique_name(conn: &Arc<Conn>, path: &VfsPath) -> Result<VfsPath, Error> {
         let candidate = parent
             .join(&candidate)
             .map_err(|error| Error::new(ErrorKind::Io, error.to_string()))?;
-        if conn.query(&candidate, AttrSet::BASIC).is_err() {
+        if mounted.query(&candidate, AttrSet::BASIC).is_err() {
             return Ok(candidate);
         }
     }

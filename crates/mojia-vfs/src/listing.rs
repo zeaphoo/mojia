@@ -108,18 +108,36 @@ pub enum TransferEvent {
 
 /// 一次复制/移动。drop 会发 `Cancel`（除非已经结束）。
 pub struct Transfer {
-    conn: Arc<Conn>,
+    /// 跨 mount 的传输由客户端自己搬字节，没有 worker 的请求号。
+    conn: Option<Arc<Conn>>,
     rx: Receiver<TransferEvent>,
     req: ReqId,
+    /// 跨 mount 时的取消标志。
+    cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     finished: bool,
 }
 
 impl Transfer {
     pub(crate) fn new(conn: Arc<Conn>, rx: Receiver<TransferEvent>, req: ReqId) -> Self {
         Self {
-            conn,
+            conn: Some(conn),
             rx,
             req,
+            cancel: None,
+            finished: false,
+        }
+    }
+
+    /// 跨 mount 的传输：没有 worker 请求，靠一个共享标志取消。
+    pub(crate) fn detached(
+        rx: Receiver<TransferEvent>,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        Self {
+            conn: None,
+            rx,
+            req: ReqId::default(),
+            cancel: Some(cancel),
             finished: false,
         }
     }
@@ -161,16 +179,27 @@ impl Transfer {
     /// 请求取消但**继续收**终态：worker 可能已经把这一项做完了，
     /// 调用方需要知道真实结果（"取消了但文件其实已经在了"不能谎报成取消）。
     pub fn request_cancel(&mut self) {
-        if !self.finished {
-            self.conn
-                .fire(mojia_vfs_proto::Message::Cancel { target: self.req });
+        if self.finished {
+            return;
+        }
+        if let Some(conn) = &self.conn {
+            conn.fire(mojia_vfs_proto::Message::Cancel { target: self.req });
+        }
+        if let Some(cancel) = &self.cancel {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     }
 
     fn cancel_inner(&mut self) {
-        if !self.finished {
-            self.finished = true;
-            self.conn.cancel(self.req);
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        if let Some(conn) = &self.conn {
+            conn.cancel(self.req);
+        }
+        if let Some(cancel) = &self.cancel {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     }
 }

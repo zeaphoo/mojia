@@ -168,7 +168,6 @@ impl Fs {
         mode: mojia_vfs::TransferMode,
     ) -> Result<(), EntryError> {
         let (from_mounted, from_path) = self.mounted(from)?;
-        let to_address = address_of(to)?;
         let (to_mounted, to_path) = self.mounted(to)?;
         let plan = mojia_vfs::TransferPlan {
             items: vec![mojia_vfs::TransferItem {
@@ -178,8 +177,9 @@ impl Fs {
             mode,
             on_conflict: mojia_vfs::ConflictPolicy::Skip,
         };
-        let _ = to_address;
-        let report = to_mounted
+        // 走客户端而不是 to_mounted：跨 mount 时客户端要在两个 worker 之间搬字节
+        let report = self
+            .client
             .transfer(plan)
             .map_err(map_error)?
             .finish()

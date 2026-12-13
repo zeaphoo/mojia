@@ -27,6 +27,7 @@
 //! 已经定下的投递模型。
 
 mod conn;
+mod cross;
 mod file;
 mod listing;
 mod materialize;
@@ -107,6 +108,35 @@ impl Client {
             .map_err(|e| Error::new(ErrorKind::Other, format!("地址解析失败：{e}")))?;
         let mounted = self.mount(addr.spec)?;
         Ok((mounted, addr.path))
+    }
+
+    /// 复制/移动，**可能跨挂载**。逐条结果在 `Transfer::finish()` 里。
+    ///
+    /// - 同一个 mount 内：交给 worker（服务端语义）；
+    /// - 跨 mount：客户端在两个 worker 的 fd 之间搬字节（worker 之间没有中转协议），
+    ///   语义一致：临时名 + 原子改名、逐条如实、可取消、移动在复制成功后才删源。
+    pub fn transfer(&self, plan: TransferPlan) -> Result<Transfer, Error> {
+        let all_same = !plan.items.is_empty()
+            && plan
+                .items
+                .iter()
+                .all(|item| item.from.mount == item.to.mount);
+        if all_same {
+            let mount = plan.items[0].from.mount;
+            let entry = self
+                .mounts()?
+                .into_iter()
+                .find(|entry| entry.id == mount)
+                .ok_or_else(|| Error::new(ErrorKind::NotMounted, "挂载已经不在了"))?;
+            return self.mount(entry.spec)?.transfer(plan);
+        }
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let cancel = cross::flag();
+        let client = self.clone();
+        let flag = cancel.clone();
+        std::thread::spawn(move || cross::run(client, plan, flag, tx));
+        Ok(Transfer::detached(rx, cancel))
     }
 
     /// 挂载（或复用）一个 spec，并把数据面连上。
@@ -341,7 +371,7 @@ impl Mounted {
         })
     }
 
-    /// 复制/移动。**逐条结果**在 `Transfer::finish()` 里，进度在 `recv_timeout()` 里。
+    /// 复制/移动（单个挂载内）。**逐条结果**在 `Transfer::finish()` 里，进度在 `recv_timeout()` 里。
     ///
     /// `ConflictPolicy::Ask` 会被后端拒绝：要问用户就先把策略展开成
     /// `Skip`/`Rename`/`Overwrite`（`docs/25` B6）。

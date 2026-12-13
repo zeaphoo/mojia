@@ -175,8 +175,11 @@ pub async fn transfer(&self, plan: TransferPlan, prog: &mut dyn Sink, cx: &Ctx)
 ```
 
 - 复制/移动是**一等公民**，不是"客户端读一个写一个"的默认路径：
-  - 同一 mount 内：worker 走服务端语义（SMB 的 `COPY`/`MOVE`、DAV 的 `MOVE`、SFTP 的读+写）；
-  - 跨 mount：vfsd 用两个句柄中转，客户端不参与。
+  - 同一 mount 内：worker 走服务端语义（SMB 的 `rename`、SFTP 的 `rename`、local 的 rename）；
+  - 跨 mount：**worker 之间没有中转协议**（它们互不知道对方存在），所以字节由
+    `mojia-vfs` 客户端在两个 worker 的 fd 之间搬（`crates/mojia-vfs/src/cross.rs`）。
+    语义与同 mount 完全一致：目标端临时名 + 原子改名、逐条如实、可取消、
+    **移动在复制成功之后才删源**。
 - 其余变更：`mkdir / rename / delete / trash / symlink`，其中 `rename` 单独一条（不是"移动"的
   特例），因为它**改变地址**且常需原子性。
 - `materialize(path) -> LocalPath`：把远程**复制**到 staging 目录并返回本地路径。这是"路径交付"的

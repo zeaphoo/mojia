@@ -415,8 +415,25 @@ impl Backend for SftpBackend {
     async fn open(&self, path: &VfsPath, mode: OpenMode, cx: &Ctx) -> Result<Opening, Error> {
         cx.check()?;
         let os = Self::os(path);
-        let md = self.sftp.metadata(&os).await.map_err(map_error)?;
-        let info = self.info_from(path, path.name().unwrap_or("/"), &md);
+        // `CREATE` 的新文件在服务器上还不存在：`metadata` 的 `NoSuchFile` 不是错误
+        // （和 SMB 的 `CREATE` 同一条道理）。
+        let creating = mode.contains(OpenMode::WRITE) || mode.contains(OpenMode::APPEND);
+        let md = match self.sftp.metadata(&os).await {
+            Ok(md) => Some(md),
+            Err(error) => match map_error(error) {
+                e if creating && e.kind == ErrorKind::NotFound => None,
+                e => return Err(e),
+            },
+        };
+        let info = match &md {
+            Some(md) => self.info_from(path, path.name().unwrap_or("/"), md),
+            // 新文件：先给一个诚实的"空文件"形状，写完 `stat_handle` 会查真值
+            None => FileInfo::bare(
+                self.id_for(path),
+                path.name().unwrap_or("/").to_string(),
+                EntryKind::File,
+            ),
+        };
 
         let file = if mode.contains(OpenMode::WRITE) || mode.contains(OpenMode::APPEND) {
             if mode.contains(OpenMode::TRUNCATE) {
