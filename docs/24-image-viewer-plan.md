@@ -25,7 +25,7 @@
 | 编辑动作 | 撤销/重做、删除选中标注、选中后拖动/改色/改粗细 |
 | 出口 | 另存副本（PNG/JPEG/WebP/AVIF）、复制到剪贴板、设为壁纸、"标注刚截的图"（与 Shell 截图流程衔接） |
 | 信息 | 尺寸、格式、文件大小、EXIF（时间/相机/曝光）、缩放比例、"3 / 128" |
-| 可移植 | 任意 GTK ≥ 4.14 的发行版能编译能跑；**不依赖** mojia 合成器 / 私有 IPC / libadwaita |
+| 可移植 | 任意 GTK ≥ 4.12 的发行版能编译能跑；**不依赖** mojia 合成器 / 私有 IPC / libadwaita |
 | 可维护 | 纯逻辑（op 栈、D4 规范化、裁切几何、命中测试、键位、保存决策、EXIF 归一化）抽到 `mojia-image-core`，**零 GTK**，能 `cargo test` |
 | 明确不做（v1） | 图层 / 选区 / 画笔 / 曲线色阶 / RAW 解码 / 颜色管理 / 批处理 CLI / 插件系统 / PDF·EPS / 打印 / AI 抠图 |
 
@@ -89,7 +89,7 @@
 
 | 决策 | 选择 | 理由 / 实测 |
 |---|---|---|
-| UI | GTK4 **4.14+**，手写 CSS | `gtk4 0.11.5` + `glib/gio 0.22.11`（`Cargo.lock` 里现成），本机 `pkg-config gtk4` = **4.14.2** |
+| UI | GTK4 **4.12+**，手写 CSS | `gtk4 0.11.5` + `glib/gio 0.22.11`（`Cargo.lock` 里现成），本机 `pkg-config gtk4` = **4.14.2** |
 | libadwaita | **不用**（沿用 `docs/19` §2） | 本机只有 `libadwaita-1.so.0` 运行库，无 `.pc`/头文件；且 Loupe 的 Adw 强度正好是我们不需要的部分 |
 | 绘制 | **cairo（`gtk::cairo`，已被 gtk4 crate re-export，0.22.11）** | 已验证 API：`Snapshot::append_cairo(bounds) -> cairo::Context`、`Snapshot::to_node()`、`gsk::Renderer::render_texture()`、`gdk::MemoryTexture::new()`、`Texture::download()` |
 | 主解码 | **`image` 0.25**（纯 Rust，线程里跑） | 缓存里就有 `image 0.25.10` / `zune-jpeg 0.5.15` / `png 0.18` / `tiff 0.11` / `gif 0.14` / `qoi` / `exr`；支持 `image::Limits` 限内存 |

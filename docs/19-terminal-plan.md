@@ -24,7 +24,7 @@ gnome-terminal 主体约 1.5 万行 C，其中真正的终端行为是 libvte �
 
 | 决策 | 选择 | 理由 / 实测 |
 |---|---|---|
-| UI | GTK4 **4.14+**，手写 CSS | 与仓库其余部分同版本：`gtk4 0.11.5` / `glib 0.22.11`（见 `Cargo.lock`） |
+| UI | GTK4 **4.12+**，手写 CSS | 与仓库其余部分同版本：`gtk4 0.11.5` / `glib 0.22.11`（见 `Cargo.lock`） |
 | 终端控件 | **VTE 4（已定）**：`vte4 = "0.10"`（`vte-2.91-gtk4 ≥ 0.76`），见 §2.2 | 实测 `vte4 0.10.0` 依赖 `gtk ^0.11` / `glib ^0.22`，与本仓库**完全对齐**，不会出现"两份 gtk4/glib" |
 | libadwaita | **已定：不用** | ① gnome-terminal 自己也不用 Adw，抄它就用 GTK 原语；② 本机只有 `libadwaita-1.so.0`（1.5）**没有 dev 头文件**，用就得再装/再编一个系统依赖；③ `AdwTabView` 要 Adw ≥ 1.2、`AdwToolbarView` ≥ 1.4，会把可移植下限从 GTK 4.14 抬到 Adw 1.4+。后续想换观感时作为独立 PR 评估 |
 | 配置 | **TOML**（`~/.config/mojia/terminal/`） | 可移植、可 diff、可单测；GNOME 的 dconf schema 在非 GNOME 环境部署麻烦。**只读** GNOME 的 `gsettings` 作为默认值来源（字体、深色偏好、光标闪烁），不往里写 |
@@ -37,7 +37,7 @@ VTE 的 GTK4 分支在各发行版上的版本差得不小，所以把"用到的
 
 | 档位 | 系统依赖 | 能力 | 覆盖 |
 |---|---|---|---|
-| **推荐档**（默认） | GTK ≥ 4.14、VTE ≥ 0.76 | 全功能：`Pty::spawn_async`（0.76 新 spawn API）、正则搜索（`search_set_regex` + `search_find_next`）、超链接（`check_hyperlink_at`） | Ubuntu 24.04、Debian 13、Fedora 39+、Arch |
+| **推荐档**（默认） | GTK ≥ 4.12、VTE ≥ 0.76 | 全功能：`Pty::spawn_async`（0.76 新 spawn API）、正则搜索（`search_set_regex` + `search_find_next`）、超链接（`check_hyperlink_at`） | Ubuntu 24.04、Debian 13、Fedora 39+、Arch |
 | **兼容档**（`--no-default-features`） | GTK ≥ 4.10、VTE ≥ 0.70 | 失去正则搜索（退化成"纯文本查找"要自己实现）、`spawn` 用旧接口 | Debian 12、Ubuntu 22.04 |
 
 两档共用同一份 UI 代码，差异全部收在 `mojia-terminal` 的 `spawn` 与 `search` 两个小模块里，
@@ -110,7 +110,10 @@ gnome-terminal 的 `--server` 属于**第三种**（顺带满足前两种）：�
 1. `command-line` 信号里把 `--tab/--window/--working-directory/-e CMD/--` 解析成 `RunOptions`，
    交给已有实例执行；
 2. 激活 token 透传，保证新窗口能抢焦点（拿不到就退化成 `present()`）；
-3. `.desktop` 里 `DBusActivatable=true`，让 `gio launch` / 文件管理器 / Dock 都走同一实例；
+3. **（暂缓）** `.desktop` 里加 `DBusActivatable=true`，让 `gio launch` / 文件管理器 / Dock
+   都走同一实例。启用前必须同时有：`data/dbus-1/services/org.mojia.Terminal.service`
+   （绝对路径，装的时候生成）+ 应用接住 `GApplication::open`。缺任一样就不能写这个键——
+   否则 `xdg-open` 会走 D-Bus 然后把文件扔掉（`docs/26` §9 有说明）；
 4. **可选**：真需要"关窗口不杀 shell"时再做守护，且优先做成 systemd user socket activation
    （闲置可回收），而不是自己搞常驻。
 

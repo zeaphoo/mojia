@@ -14,7 +14,7 @@
 | 1 | 引擎 = **WebKitGTK 6.0**（GTK4 API），本机 2.52.6 | 唯一"能跑现代网站 + 许可干净（LGPL/BSD）+ 与 GTK4 同源"的引擎；§2 |
 | 2 | 绑定 = **`webkit6 = "0.6"`**（gtk-rs 官方，MIT） | 它的 `gtk4 ^0.11 / glib ^0.22` 与本仓库**完全对齐**，不会有第二份 GTK；§2.2 |
 | 3 | 系统依赖 = 免 root 抽 `libwebkitgtk-6.0-dev` 的 `.pc`（脚本化，§2.4） | 本机没装 dev 包 → `pkg-config webkitgtk-6.0` 失败 → `webkit6-sys` 编译期报错；抽出来就好，不需要 root |
-| 4 | UI = **GTK4 4.14 + 手写 CSS**，不用 libadwaita；**横排标签栏**（不做竖排） | 与仓库其余部分一致；本机没有 adw dev 头（docs/19 §2 论证过） |
+| 4 | UI = **GTK4 4.12 + 手写 CSS**，不用 libadwaita；**横排标签栏**（不做竖排） | 与仓库其余部分一致；本机没有 adw dev 头（docs/19 §2 论证过） |
 | 5 | 架构 = **core（纯逻辑）/ engine（webkit6）/ ui（GTK4）**，依赖纪律同 `mojia-files` | `webkit6` 只许出现在 engine；core 零 GTK、可无显示单测；engine 层是**安全代码**（无需自己写 unsafe） |
 | 6 | UI 形态 = **横排标签 + 标签组 + 平铺分屏 + 侧栏面板 + 命令面板** | 保留 Vivaldi 的"分组/平铺/侧栏/命令"，去掉竖排与工作区（见 §5.2） |
 | 7 | 进程模型 = 单实例 `GtkApplication`；多进程由 WebKit 自己管 | 我们**不**自研进程模型（§3） |
@@ -28,7 +28,7 @@
 |---|---|
 | 功能 | 多窗口 / 多标签 / **标签组** / **平铺分屏** / 地址栏补全 / 书签 / 历史 / 下载 / 查找 / 缩放 / 打印 / DevTools / 隐私窗口 |
 | 形态 | 对着 Vivaldi 抄骨架，但**标签栏横排**：标签组、侧栏面板（书签/下载/历史/笔记）、快速命令（F2）、状态栏 |
-| 可移植 | 任意带 GTK4 ≥ 4.14 + WebKitGTK 6.0 ≥ 2.44 的发行版能编译能跑；不依赖 mojia 合成器私有协议，只**可选**增强 |
+| 可移植 | 任意带 GTK4 ≥ 4.12 + WebKitGTK 6.0 ≥ 2.44 的发行版能编译能跑；不依赖 mojia 合成器私有协议，只**可选**增强 |
 | 可维护 | URL 判定/补全/会话/标签组/命令/手势 全是**纯函数**，能 `cargo test`；UI 层薄；engine 层只有一份 WebKit 知识 |
 | 安全 | 权限默认拒绝、下载要确认、外链不在内部打开、隐私窗口用临时网络会话 |
 | 明确不做 | 自研排版/JS/网络栈、同步账号、邮件/日历/RSS、扩展商店、内置 VPN、密码管理器（只调 libsecret 存，不自研） |
@@ -126,8 +126,8 @@ webkit6 0.6.1 → gtk4 0.11 · gdk4 0.11 · glib 0.22 · gio 0.22
 
 | 档位 | 系统依赖 | crate feature | 能力 |
 |---|---|---|---|
-| **推荐档**（默认） | GTK ≥ 4.14、WebKitGTK 6.0 ≥ **2.44** | `webkit6 = { version = "0.6", features = ["v2_44"] }` | 全功能：`NetworkSession::new_ephemeral`、`WebView::snapshot`、`hardware-acceleration-policy` |
-| **兼容档** | GTK ≥ 4.14、WebKitGTK 6.0 ≥ **2.40** | `features = []`（sys 的基线就是 2.40） | 缺 `v2_44+` 的几个新 API：隐私窗口退化成"独立数据目录 + 退出清目录"，缩略图退化成标题首字母 |
+| **推荐档**（默认） | GTK ≥ 4.12、WebKitGTK 6.0 ≥ **2.44** | `webkit6 = { version = "0.6", features = ["v2_44"] }` | 全功能：`NetworkSession::new_ephemeral`、`WebView::snapshot`、`hardware-acceleration-policy` |
+| **兼容档** | GTK ≥ 4.12、WebKitGTK 6.0 ≥ **2.40** | `features = []`（sys 的基线就是 2.40） | 缺 `v2_44+` 的几个新 API：隐私窗口退化成"独立数据目录 + 退出清目录"，缩略图退化成标题首字母 |
 
 两档差异只允许出现在 `mojia-web-engine/src/compat.rs` 一处，别把 `cfg` 撒满仓库。
 `webkit6-sys` 用 `system-deps` 在**编译期**校验 `pkg-config webkitgtk-6.0 >= 2.40`（feature 档抬得更高），
@@ -160,7 +160,8 @@ webkit6 0.6.1 → gtk4 0.11 · gdk4 0.11 · glib 0.22 · gio 0.22
 3. **一切 WebKit 调用只能在 GTK 主线程**（GObject 不是线程安全的）。core 里的重活（历史查询）走
    `async-channel` + 后台线程，结果回主线程 —— 与 `mojia-files` 的 reader 线程同款。
 4. **不做常驻守护**：一个 `GtkApplication` 管所有窗口，`--new-window` / `--new-tab` 走 GApplication
-   单实例转发（`.desktop` 里 `DBusActivatable=true`，与 `org.mojia.Files` 一致）。
+   单实例转发（`--new-window` / `--new-tab` 走 GApplication）。**注意**：`.desktop` 里**不写**
+   `DBusActivatable=true` —— 见 `docs/20` §9.3 的说明，没有 `.service` + `::open` 处理时它是负资产。
 5. **空闲 CPU = 0** 是硬指标：没有轮询定时器；进度条信号驱动；动画用 `gtk::Revealer` + 一次性
    `frame-clock` tween（不用 libadwaita，就没有 `AdwAnimation`）。
 6. **崩溃隔离**：`web-process-terminated` → 在该标签位置显示"页面崩溃，重新加载"，不影响其它标签。
@@ -609,7 +610,7 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 cargo run -p mojia-web -- https://example.com
 W0 会把它整理成 `mojia-web-engine` 的第一个冒烟测试。
 
 ```rust
-// Cargo.toml:  gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+// Cargo.toml:  gtk = { package = "gtk4", version = "0.11", features = ["v4_12"] }
 //              webkit6 = "0.6"
 //              glib = "0.22"
 use gtk::prelude::*;
@@ -928,7 +929,7 @@ mojia-web http://127.0.0.1:8123/index.html
 | **隐私窗口** | `--private`（`-p`）启动，或 `Ctrl+Shift+N` 新开；`Profile::private` → `NetworkSession::new_ephemeral()`；**不写历史**、**不进 `session.json`**、权限弹窗**没有"记住"**、标题带 `[隐私]` | `--private example.com` → 标题 `Example Domain [隐私]`、`state/` 目录空、`history.sqlite` 里 0 行；正常窗口里 `Ctrl+Shift+N` 后 `session.json` 仍只有 1 个窗口 |
 | **页内查找（Ctrl+F）** | 工具栏下方的查找条：输入即查（`FindOptions::CASE_INSENSITIVE \| WRAP_AROUND \| AT_WORD_STARTS`），Enter/↓ 下一个、Shift+Enter/↑ 上一个、Esc 收起；`counted-matches` → 「共 N 处 / 无匹配 / 超过 1000 处」 | 在 example.com 搜 `domain` → 查找条显示「共 2 处」（截图 `w6-web-find.png`） |
 | **DevTools** | `F12` / 命令面板 → `web_view.inspector().show()`（WebKit 自己的 inspector 窗口） | **受构建限制**：Ubuntu 的 `libwebkitgtk-6.0` 没打包 inspector 前端资源（`/usr/share/webkitgtk-6.0` 下没有 webinspector，`strings` 里也搜不到），所以这里是空操作；换带 inspector 的发行版/自编译 WebKit 就能出窗口。命令本身已接通 |
-| **默认浏览器** | `data/applications/org.mojia.Web.desktop`（`MimeType=` http/https/html、`DBusActivatable=true`、`StartupWMClass=mojia-web`）+ `scripts/install-web.sh`（`~/.local/bin` + `~/.local/share/applications`，可选 `--set-default` 调 `xdg-settings`） | `desktop-file-validate` 通过；脚本可 `--uninstall` |
+| **默认浏览器** | `data/applications/org.mojia.Web.desktop`（`MimeType=` http/https/html、`StartupWMClass=mojia-web`；**不**写 `DBusActivatable`）+ `scripts/install-web.sh`（`~/.local/bin` + `~/.local/share/applications`，可选 `--set-default` 调 `xdg-settings`） | `desktop-file-validate` 通过；脚本可 `--uninstall` |
 
 ### 21.2 验收（XTEST）
 

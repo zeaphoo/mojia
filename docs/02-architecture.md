@@ -269,6 +269,55 @@ mojia/
 | 杂项 | `tracing`, `thiserror`, `fuzzy-matcher`(Overview 搜索), `image`, `notify` |
 | 测试 | `insta`(快照), `proptest`(几何), `serial_test` |
 
+### 12.1 依赖版本策略（floor-first）
+
+项目目标是**通用 Linux 桌面**，所以版本声明取“通用最低”，**不**取“本机装得上的最新”：
+本机只需要能编能跑，发行版上的可达性才是验收面。
+
+三条规则：
+
+1. **Cargo 的 `vX_Y` feature = 代码真正用到的最高 API 引入版本**，不是本机库版本。
+   gtk-rs 的 `v4_12`/`v5_12` 是“开了哪些 API”，不是一个可以随便写高的上限；
+   它实际就是**运行时最低版本要求**（调用了 4.12 的符号，4.10 的系统上跑不了）。
+2. **这个声明必须由编译验证**，不能靠记忆：把 feature 降到候选值再 `cargo check`，
+   编译不过就说明有价值更高的 API（错误信息里直接给出符号名）。升级声明时要写一句
+   “为什么是这级”。
+3. 如果结论覆盖不到想支持的发行版，就**改代码**（换旧 API / 去掉功能），
+   而不是反过来把版本声明拉高。`eval` 结论用容器验，不用本机验。
+
+当前实测（`cargo check --workspace --all-targets`，2026-12）：
+
+| 依赖 | 声明 | 真的被什么卡住 |
+|---|---|---|
+| `gtk4` | **`v4_12`** | `GtkCssProvider::load_from_string`（6 处：shell / files / terminal ×2 / settings / viewer）、`GtkColumnView::scroll_to` + `GtkGridView::scroll_to` + `gtk::ListScrollFlags`（`mojia-files/src/tab.rs:380`）——全是 4.12 API。之前写的 `v4_14` 是虚高，实测降到 `v4_12` 全绿 |
+| `vte4` | `v0_76` | VTE 的 GTK4 分支就是从 0.76 开始，**不可降** |
+| `sourceview5` | **`v5_2`** ✅ 已实测 | 只用 5.0 级别的 `GtkSourceFileLoader/Saver`、`SearchContext`、`StyleSchemeManager`、`LanguageManager`；用 `v5_2` 编了一个小程序逐个点过这些 API，`cargo build` 绿（见 `docs/26` §4.2） |
+| `gtk4-layer-shell` | 源码编译（`scripts/setup-deps.sh`） | 上游无发行版包，只能自带 |
+
+由 `gtk4 v4_12` 推出来的**发行版矩阵**（结论，不是输入；表内版本落地前用容器核实）：
+
+| 发行版 | GTK4 | 在矩阵里？ |
+|---|---|---|
+| Ubuntu 24.04 LTS / Debian 13 | 4.14 / 4.18 | ✅ |
+| Fedora 39+ | 4.12+ | ✅ |
+| Debian 12（支持到 2026-06） | 4.8 | ❌ 需换掉 4.10 的 `FileDialog`/`AlertDialog`/`ColorDialog`/`FontDialog` + 4.12 的 `load_from_string`/`scroll_to` |
+| Ubuntu 22.04 LTS | 4.6 | ❌ 同上 + 更多 |
+
+想支持 Debian 12 的话：`GtkFileDialog` → `GtkFileChooserNative`、`AlertDialog` → `GtkMessageDialog`、
+`ColorDialog`/`FontDialog` → `ColorChooserDialog`/`FontChooserDialog`、
+`load_from_string` → `load_from_data(&[u8])`、`scroll_to` → 自己算行高设 `vadjustment`。
+这是一次单独的工作项（约 1–2 天），不混在别的功能里做。
+
+验证命令（本机装什么版本无所谓，只要 `pkg-config gtk4` 能编）：
+
+```sh
+# 1) 声明是不是虚高：把 feature 降到候选值，能编就说明真码只用到那级
+sed -i 's/v4_12/v4_10/' crates/*/Cargo.toml && cargo check --workspace --all-targets
+# 2) 容器里验发行版（不改本机）
+#    podman run --rm -v $PWD:/w -w /w debian:trixie sh -c 'apt-get update && \
+#      apt-get install -y cargo libgtk-4-dev pkg-config && cargo check --workspace'
+```
+
 ## 13. 测试与调试
 
 | 手段 | 说明 |

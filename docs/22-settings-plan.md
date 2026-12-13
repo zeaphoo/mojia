@@ -374,9 +374,9 @@ mojia-settings
 ### 5.1 不用 libadwaita（沿用 docs/19 §2 / docs/20 §2 / docs/21 §4 的决定）
 
 本机只有 `libadwaita-1.so.0`（1.5）运行库，**没有 dev 头文件**；引进它就多一个系统依赖，
-还要把可移植下限从 GTK 4.14 抬到 Adw 1.4+。而 adw 里真正省事的六个控件，GTK 4.14 自己都有：
+还要把可移植下限从 GTK 4.12 抬到 Adw 1.4+。而 adw 里真正省事的六个控件，GTK 4.14 自己都有：
 
-| GNOME（Adw） | 我们（GTK 4.14 + CSS） |
+| GNOME（Adw） | 我们（GTK 4.12 + CSS） |
 |---|---|
 | `AdwPreferencesPage/Group/Row` | `GtkScrolledWindow` + `GtkBox` + 自写 `PrefsGroup`/`PrefsRow`（CSS 类） |
 | `AdwNavigationSplitView` | 侧栏 `GtkListBox` + `GtkStack`（窗口默认 960×700，最小 640） |

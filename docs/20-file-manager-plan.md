@@ -21,7 +21,7 @@
 |---|---|
 | 功能 | 浏览 / 导航（后退前进上级、地址栏、标签页）/ 双视图（图标网格 + 详情列表）/ 排序筛选 / 选择 / 重命名 / 新建 / 删除到回收站 / 复制移动 / 搜索 / 缩略图 / 拖拽 / 在文件间打开 |
 | 样式 | **对着 Nautilus 46 抄布局**：headerbar（后退/前进 + 面包屑 + 搜索 + 视图切换 + 汉堡菜单）、左侧 Places 侧栏、内容区两套视图、路径栏副标题带 "N 项" |
-| 可移植 | 任意带 **GTK ≥ 4.14** 的发行版能编译能跑；**不依赖** mojia 合成器 / mojia 私有 IPC / Tracker（可选增强）/ libadwaita |
+| 可移植 | 任意带 **GTK ≥ 4.12** 的发行版能编译能跑；**不依赖** mojia 合成器 / mojia 私有 IPC / Tracker（可选增强）/ libadwaita |
 | 可维护 | 纯逻辑（排序、过滤、路径、历史、键位、格式化、open-with 策略）抽到 `mojia-files-core`，**零 GTK**，能 `cargo test` |
 | 明确不做（v1） | 自研 VFS / gvfs 后端 / 压缩包当目录浏览 / 批量重命名 / 权限与属主编辑 / 扩展或插件系统 / 星标（要 Tracker metadata）/ "最近使用"写回 |
 
@@ -37,7 +37,7 @@
 
 | 决策 | 选择 | 理由 / 实测 |
 |---|---|---|
-| UI 工具包 | **GTK4 4.14+，手写 CSS** | 与 `mojia-shell` / `mojia-terminal` 同版本：`gtk4 0.11.5`（`features = ["v4_14"]`）、`glib/gio 0.22.11`；本机 `pkg-config gtk4` = **4.14.2** |
+| UI 工具包 | **GTK4 4.12+，手写 CSS** | `gtk4 0.11.5`（`features = ["v4_12"]`）、`glib/gio 0.22.11`。**地板是 4.12**：`CssProvider::load_from_string`、`GtkColumnView::scroll_to` 都是 4.12 API（实测降到 `v4_10` 编不过）。版本策略见 [`docs/02` §12.1](02-architecture.md) |
 | libadwaita | **不用**（沿用 `docs/19` §2 的决定） | 本机只有 `libadwaita-1.so.0` 运行库，**没有 `.pc` / 头文件**；用就得再编一个系统依赖。Nautilus 46 本身也重度使用 GTK 原生控件 + 自绘，抄它不需要 Adw |
 | 文件系统层 | **`mojia-vfs`（自研），见 [`docs/25-vfs-plan.md`](25-vfs-plan.md)**；`gio` 不再承担文件系统语义（C1 起迁移） | 初版曾定 `gio`（理由见 §2.1/§2.4）；该决定已由 `docs/25` 反转——mojia 有自己的文件管理器与桌面，不需要寄生 GIO/gvfs。分层见 §4.1 与 docs/25 §8.1，纪律见 §4.6 与 docs/25 §8.4 |
 | 视图控件 | **`GtkGridView`（图标）+ `GtkColumnView`（列表）**，共用同一个 `gio::ListStore` | 虚拟化、复用、无障碍、键盘导航全部免费；**不**用 `GtkFixed`/自绘（那是 2000 行起） |
@@ -571,8 +571,8 @@ Nautilus 实现了它，浏览器"在文件夹中显示"、终端里 `xdg-open .
 
 ### 9.3 `.desktop` + 图标
 
-`data/applications/org.mojia.Files.desktop`（`DBusActivatable=true`、
-`MimeType=inode/directory;`、`Categories=System;FileManager;`），
+`data/applications/org.mojia.Files.desktop`（`MimeType=inode/directory;`、
+`Categories=System;FileManager;`），
 图标先放 symbolic 占位，后续换品牌资源（`brand/`）。
 
 ### 9.4 剪贴板与拖拽互操作（不自己发明格式）
@@ -973,7 +973,7 @@ F2 开发过程中每次图形操作后都跑了这两条，真实回收站**全
 | `org.freedesktop.FileManager1` | `ShowFolders` / `ShowItems` / `ShowItemProperties`；浏览器"在文件夹中显示"、`gdbus call`、`xdg-open` 都能用 |
 | `--select FILE` | 打开父目录并选中该文件（桌面集成与脚本用）|
 | 侧栏"设备" | `GVolumeMonitor` 的可见卷（含已挂载/未挂载），行可导航，可卸载/弹出的卷带弹出按钮；插拔时自动刷新 |
-| `.desktop` | `data/applications/org.mojia.Files.desktop`，`MimeType=inode/directory`、`DBusActivatable=true` |
+| `.desktop` | `data/applications/org.mojia.Files.desktop`，`MimeType=inode/directory`。**有意不写 `DBusActivatable`**：没有 `.service` 文件，`mojia-files` 也没接 `GApplication::open`，写了只会让 `xdg-open` 静默失败 |
 
 ![F5](images/f5-files.png)
 
