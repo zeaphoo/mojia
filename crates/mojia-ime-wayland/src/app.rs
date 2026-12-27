@@ -140,16 +140,28 @@ impl App {
         state.update_key(xkb_key, direction);
         let sym = state.key_get_one_sym(xkb_key);
 
-        let mut mods = self.mods & (MOD_SHIFT | MOD_LOCK | MOD_CONTROL | MOD_MOD1 | MOD_MOD4);
+        // Use the effective modifiers from the xkb state we just updated.
+        // The compositor's `modifiers` event arrives *after* the key event,
+        // so relying on the cached value made Shift presses/releases use the
+        // previous event's modifier set. Lock is still taken from the
+        // compositor-reported state because it is a server-side latch.
+        let xkb_mods = state.serialize_mods(xkbcommon::xkb::STATE_MODS_EFFECTIVE);
+        let mut mods = (xkb_mods & (MOD_SHIFT | MOD_CONTROL | MOD_MOD1 | MOD_MOD4))
+            | (self.mods & MOD_LOCK);
         if !pressed {
             mods |= MOD_RELEASE;
         }
+        let mode_before = self.session.mode().0;
         let action = self.session.key(sym.raw(), mods, pressed);
+        let mode_changed = self.session.mode().0 != mode_before;
         match action {
             Action::Forward => {
                 // 输入法不认这个键：把它交还应用。协议没有"转发按键"的请求，
                 // 所以只能通过"空提交"让应用自己收不到 —— 真正的转发由合成器
                 // 在 text-input 不可用时代劳（见 docs/18）。
+                if mode_changed {
+                    self.flush_ui();
+                }
                 tracing::trace!(keysym = sym.raw(), "输入法未处理，等待合成器转发");
             }
             Action::Consumed => self.flush_ui(),

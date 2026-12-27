@@ -18,6 +18,7 @@
 //! 都会让两边的行为慢慢漂移，而这类 bug 用户会立刻发现。
 
 pub mod dict;
+mod mode_switch;
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -26,6 +27,8 @@ use mojia_ime_core::algo::punctuation::{punctuation, to_full_width, QuoteState};
 use mojia_ime_core::dict::user_dictionary::UserDictionary;
 use mojia_ime_core::gear::SharedPersonalGrammar;
 use mojia_ime_core::{DictionarySet, Engine as _, KeyAction, PinyinEngine};
+
+use mode_switch::{ModeSwitch, Observation};
 
 // `IBusInputPurpose` / `IBusInputHints` values we care about (ibus 1.5).
 // Wayland's `zwp_text_input_v3.content_hint` uses the *same* numbers for
@@ -107,6 +110,8 @@ pub struct Session {
     sensitive_override: Option<bool>,
     /// Mode to restore once a password field loses focus.
     ascii_before_sensitive: Option<bool>,
+    /// High-priority Shift-tap detector (independent of composition).
+    mode_switch: ModeSwitch,
 }
 
 impl Session {
@@ -124,6 +129,9 @@ impl Session {
             None => PinyinEngine::with_schema_shared(None, schema_from_config(&config_snapshot)),
         };
         apply_context_options(&mut engine, &config_snapshot);
+        engine
+            .context_mut()
+            .set_option("ascii_mode", config_snapshot.switches.ascii_mode);
         if let Some(user_dict) = &user_dict {
             engine.set_user_dictionary(Arc::clone(user_dict));
         }
@@ -139,6 +147,7 @@ impl Session {
             content_type: (0, 0),
             sensitive_override: None,
             ascii_before_sensitive: None,
+            mode_switch: ModeSwitch::default(),
         }
     }
 
@@ -173,16 +182,25 @@ impl Session {
     }
 
     /// Pick up changes written by the settings dialog.
+    ///
+    /// The runtime Chinese/ASCII mode is session state, not a config option:
+    /// reloading settings must not reset a mode the user switched with Shift.
     pub fn reload_config(&mut self) {
         let loaded = Config::load();
         *lock(&self.config) = loaded.clone();
         apply_context_options(&mut self.engine, &loaded);
     }
 
+    /// Set the runtime Chinese/ASCII mode. The context option is kept in sync
+    /// for the core's processors, but `Session` is where the mode lives.
+    pub fn set_ascii_mode(&mut self, ascii: bool) {
+        self.engine.context_mut().set_option("ascii_mode", ascii);
+    }
+
     /// Flip between 中 and A (the panel's `InputMode` property).
     pub fn toggle_ascii(&mut self) -> (bool, String) {
         let ascii = !self.engine.context().get_option("ascii_mode");
-        self.engine.context_mut().set_option("ascii_mode", ascii);
+        self.set_ascii_mode(ascii);
         (ascii, self.engine.schema().schema_name.clone())
     }
 
@@ -212,14 +230,13 @@ impl Session {
     /// and put back when the field goes away.
     pub fn apply_forced_ascii(&mut self) {
         let sensitive = self.is_sensitive();
-        let ctx = self.engine.context_mut();
         if sensitive {
             if self.ascii_before_sensitive.is_none() {
-                self.ascii_before_sensitive = Some(ctx.get_option("ascii_mode"));
+                self.ascii_before_sensitive = Some(self.engine.context().get_option("ascii_mode"));
             }
-            ctx.set_option("ascii_mode", true);
+            self.set_ascii_mode(true);
         } else if let Some(previous) = self.ascii_before_sensitive.take() {
-            ctx.set_option("ascii_mode", previous);
+            self.set_ascii_mode(previous);
         }
     }
 
@@ -259,6 +276,15 @@ impl Session {
     /// * `state`   – IBus modifier bits (`1<<0` shift, `1<<2` control, …)
     /// * `is_press`– releases matter: `ascii_composer` toggles on lone Shift
     pub fn key(&mut self, keyval: u32, state: u32, is_press: bool) -> Action {
+        // Mode switching is deliberately first: it must not be affected by
+        // pending punctuation, composition, the processor chain or config.
+        let mode = self.observe_mode_event(keyval, state, is_press);
+        if mode.handled {
+            // Keep the application seeing the Shift key itself; the mode
+            // change is projected through `mode()` / `InputMode`.
+            return Action::Forward;
+        }
+
         // A queued punctuation only makes sense at the end of the pending text:
         // selection keys commit it through the normal path, anything that would
         // add to the input commits the phrase first (see `finalize_pending`).
@@ -305,8 +331,38 @@ impl Session {
     }
 
     pub fn reset(&mut self) {
+        self.mode_switch.reset();
         self.drop_pending_punct();
         self.engine.reset();
+    }
+
+    /// Focus left this input context: drop any half-finished Shift tap so it
+    /// cannot leak into the next field/window.
+    pub fn focus_out(&mut self) {
+        self.mode_switch.reset();
+    }
+
+    /// Feed a key event to the high-priority mode detector without running the
+    /// composition pipeline. Used by frontends for events they already know
+    /// belong to the application (shortcuts, ignored modifiers).
+    /// Returns `true` when the mode changed.
+    pub fn observe_key(&mut self, keyval: u32, state: u32, is_press: bool) -> bool {
+        self.observe_mode_event(keyval, state, is_press).toggled
+    }
+
+    /// Drop a pending Shift tap without toggling (e.g. while a sensitive field
+    /// has focus and keys are not passed to the engine at all).
+    pub fn cancel_mode_gesture(&mut self) {
+        self.mode_switch.reset();
+    }
+
+    fn observe_mode_event(&mut self, keyval: u32, state: u32, is_press: bool) -> Observation {
+        let observation = self.mode_switch.observe(keyval, state, is_press);
+        if observation.toggled {
+            let next = !self.engine.context().get_option("ascii_mode");
+            self.set_ascii_mode(next);
+        }
+        observation
     }
 
     // ── Read-only access for tests and advanced frontends ──────────────
@@ -592,8 +648,10 @@ pub fn render(engine: &PinyinEngine, pending_punct: Option<&str>) -> View {
 }
 
 pub fn apply_context_options(engine: &mut PinyinEngine, config: &Config) {
+    // `ascii_mode` is runtime session state, initialized once in `Session::new`
+    // and owned by Shift / the InputMode property; reloading config must not
+    // overwrite it (see `Session::reload_config`).
     let ctx = engine.context_mut();
-    ctx.set_option("ascii_mode", config.switches.ascii_mode);
     ctx.set_option("full_shape", config.switches.full_shape);
     ctx.set_option("ascii_punct", config.switches.ascii_punct);
     ctx.set_option("traditionalization", config.switches.traditionalization);
@@ -965,5 +1023,113 @@ mod tests {
     fn ascii_punctuation_without_a_composition_goes_to_the_app() {
         let mut session = mini_session(true);
         assert_eq!(session.key(b',' as u32, 0, true), Action::Forward);
+    }
+
+    // ── Shift mode switch is a high-priority, self-healing machine ────
+
+    const SHIFT_L: u32 = 0xffe1;
+    const SHIFT_MASK: u32 = 1 << 0;
+
+    fn shift_tap(session: &mut Session) {
+        assert_eq!(session.key(SHIFT_L, 0, true), Action::Forward);
+        assert_eq!(session.key(SHIFT_L, SHIFT_MASK, false), Action::Forward);
+    }
+
+    #[test]
+    fn shift_tap_toggles_mode_without_time_limit() {
+        let mut session = mini_session(false);
+        assert!(!session.mode().0);
+
+        assert_eq!(session.key(SHIFT_L, 0, true), Action::Forward);
+        // Holding Shift for a while and releasing without typing anything is
+        // still a lone tap; there is no 500 ms timeout.
+        std::thread::sleep(std::time::Duration::from_millis(550));
+        assert_eq!(session.key(SHIFT_L, SHIFT_MASK, false), Action::Forward);
+        assert!(session.mode().0);
+
+        shift_tap(&mut session);
+        assert!(!session.mode().0);
+    }
+
+    #[test]
+    fn shift_mode_switch_runs_before_composition_and_punctuation() {
+        let mut session = mini_session(false);
+        type_keys(&mut session, "nihao");
+        assert_eq!(session.key(b',' as u32, 0, true), Action::Consumed);
+        assert_eq!(session.view().preedit, "ni hao，");
+
+        shift_tap(&mut session);
+        assert!(session.mode().0, "Shift must switch even while composing");
+        assert_eq!(
+            session.view().preedit,
+            "ni hao，",
+            "the composition and queued punctuation stay editable"
+        );
+    }
+
+    #[test]
+    fn shift_plus_letter_does_not_toggle_mode() {
+        let mut session = mini_session(false);
+        assert_eq!(session.key(SHIFT_L, 0, true), Action::Forward);
+        session.key(b'a' as u32, SHIFT_MASK, true);
+        session.key(b'a' as u32, SHIFT_MASK, false);
+        assert_eq!(session.key(SHIFT_L, 0, false), Action::Forward);
+        assert!(!session.mode().0);
+        // The next lone tap is unaffected by the cancelled one.
+        shift_tap(&mut session);
+        assert!(session.mode().0);
+    }
+
+    #[test]
+    fn lost_shift_release_is_reconciled_by_the_next_key() {
+        let mut session = mini_session(false);
+        // Shift goes down, its release event never arrives, then the user
+        // types the next key whose modifier state reports Shift is up.
+        assert_eq!(session.key(SHIFT_L, 0, true), Action::Forward);
+        let action = session.key(b'a' as u32, 0, true);
+        assert!(session.mode().0, "the pending tap must complete");
+        assert_eq!(action, Action::Forward, "'a' goes to the app in ASCII mode");
+    }
+
+    #[test]
+    fn duplicate_shift_press_and_stray_release_do_not_poison_state() {
+        let mut session = mini_session(false);
+        assert_eq!(session.key(SHIFT_L, 0, true), Action::Forward);
+        assert_eq!(session.key(SHIFT_L, 0, true), Action::Forward);
+        assert_eq!(session.key(SHIFT_L, SHIFT_MASK, false), Action::Forward);
+        assert!(session.mode().0);
+
+        // A stray release with no pending press must be harmless.
+        assert_eq!(session.key(SHIFT_L, 0, false), Action::Forward);
+        assert!(session.mode().0);
+        shift_tap(&mut session);
+        assert!(!session.mode().0);
+    }
+
+    #[test]
+    fn focus_out_cancels_pending_shift_tap() {
+        let mut session = mini_session(false);
+        assert_eq!(session.key(SHIFT_L, 0, true), Action::Forward);
+        session.focus_out();
+        assert_eq!(session.key(SHIFT_L, 0, false), Action::Forward);
+        assert!(!session.mode().0, "focus change must not leak a tap");
+
+        shift_tap(&mut session);
+        assert!(session.mode().0);
+    }
+
+    #[test]
+    fn context_option_reload_does_not_reset_runtime_mode() {
+        let mut session = mini_session(false);
+        shift_tap(&mut session);
+        assert!(session.mode().0);
+
+        let default_config = Config::default();
+        assert!(!default_config.switches.ascii_mode);
+        apply_context_options(&mut session.engine, &default_config);
+        assert!(
+            session.mode().0,
+            "config reload must keep the mode the user switched to"
+        );
     }
 }

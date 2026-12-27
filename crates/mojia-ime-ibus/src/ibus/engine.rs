@@ -382,7 +382,7 @@ impl MojiaEngine {
     }
 
     /// Keep the `InputMode` / punctuation properties in sync with the core
-    /// (Shift/CapsLock toggles `ascii_mode` inside `ascii_composer`).
+    /// (Shift/CapsLock toggles `ascii_mode`).
     async fn sync_properties(&self, emitter: &SignalEmitter<'_>) {
         let (ascii_mode, schema_name) = self.mode_snapshot();
         if self.set_ascii_mode(ascii_mode) {
@@ -443,27 +443,34 @@ impl MojiaEngine {
 /// The key path, kept out of the `#[zbus::interface]` block so the macro does
 /// not export it as a D-Bus method.
 impl MojiaEngine {
+    /// Handles one key event. The caller must hold `self.gate` so key events,
+    /// focus changes and resets are processed strictly in arrival order.
     async fn handle_key_event(&self, keyval: u32, state: u32, emitter: &SignalEmitter<'_>) -> bool {
-        // Super/Hyper/Meta shortcuts always belong to the application.
+        let is_press = state & wire::IBUS_RELEASE_MASK == 0;
+
+        // Super/Hyper/Meta shortcuts always belong to the application, but
+        // the mode state machine still observes them so a Shift release can
+        // never leave a stale pending tap behind.
         if state & wire::IBUS_IGNORED_MODIFIERS != 0 {
+            if self.session().observe_key(keyval, state, is_press) {
+                self.sync_properties(emitter).await;
+            }
             return false;
         }
         // Ctrl/Alt + letter is an application shortcut, not composition input.
         let chord = state & (wire::IBUS_CONTROL_MASK | wire::IBUS_MOD1_MASK);
         if chord != 0 && keyval < 0x100 && (keyval as u8).is_ascii_graphic() {
+            if self.session().observe_key(keyval, state, is_press) {
+                self.sync_properties(emitter).await;
+            }
             return false;
         }
-
-        // Releases are passed to the core: ascii_composer toggles on the
-        // release of a lone Shift/CapsLock key.
-        let is_press = state & wire::IBUS_RELEASE_MASK == 0;
-
-        let _gate = self.gate.lock().await;
 
         // Password / PIN fields: let the application insert the character.
         // Composing there would both leak the reading to the panel and give
         // the user Chinese text in a field that expects a password.
         if self.is_sensitive() {
+            self.session().cancel_mode_gesture();
             self.sync_ui(emitter).await;
             self.sync_properties(emitter).await;
             return false;
@@ -495,11 +502,18 @@ impl MojiaEngine {
         // which the user experiences as "按键没反应，过几秒才动"，and the input
         // context stays dead for every later key. Answer anyway.
         use futures_util::FutureExt as _;
-        let body = async { self.handle_key_event(keyval, state, &emitter).await };
+        let body = async {
+            // Acquire the gate before looking at any part of the event: this
+            // preserves press/release event order even if zbus dispatches the
+            // two method calls as concurrent tasks.
+            let _gate = self.gate.lock().await;
+            self.handle_key_event(keyval, state, &emitter).await
+        };
         match std::panic::AssertUnwindSafe(body).catch_unwind().await {
             Ok(handled) => handled,
             Err(_) => {
                 tracing::error!(keyval, "panic in the key path; dropping the composition");
+                let _gate = self.gate.lock().await;
                 self.session().reset();
                 let _ = self.sync_ui(&emitter).await;
                 false
@@ -509,10 +523,10 @@ impl MojiaEngine {
 
     async fn focus_in(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
         let _gate = self.gate.lock().await;
-        // Pick up changes written by the settings dialog.
+        // Pick up changes written by the settings dialog. Runtime mode is
+        // owned by the session and is not overwritten by config reload.
         self.reload_config();
-        // `reload_config` re-reads `ascii_mode` from the config; a password
-        // field that still has focus must stay in ASCII.
+        // A password field that still has focus must stay in ASCII.
         self.apply_forced_ascii();
         let (ascii_mode, schema_name) = self.mode_snapshot();
         self.set_ascii_mode(ascii_mode);
@@ -525,7 +539,12 @@ impl MojiaEngine {
         self.sync_ui(&emitter).await;
     }
 
-    async fn focus_out(&self) {}
+    async fn focus_out(&self) {
+        let _gate = self.gate.lock().await;
+        // A Shift tap interrupted by focus change must not leak into the next
+        // input context.
+        self.session().focus_out();
+    }
 
     async fn reset(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) {
         self.reset_and_hide(&emitter).await;
